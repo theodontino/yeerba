@@ -1,3 +1,4 @@
+import {requireBuiltin} from "@/lib/analysis-mode";
 import OpenAI from "openai";
 import { getEffectiveLLMSettings, type LLMProfileRole } from "./llm-settings";
 import { llmCacheFetch } from "@/services/llm-cache-service";
@@ -22,6 +23,7 @@ async function fetchWithModelCompatibility(
   init: RequestInit | undefined,
   role: string,
 ) {
+  requireBuiltin();
   const response = await llmCacheFetch(input, init, role);
   if (![400, 404, 422].includes(response.status) || typeof init?.body !== "string") return response;
 
@@ -44,6 +46,7 @@ async function fetchWithModelCompatibility(
 
 /** Creates the configured OpenAI-compatible client and fails fast without a key. */
 export function createLLMClient(role?: LLMProfileRole, profileId?: string) {
+  requireBuiltin();
   const { apiKey, apiBaseUrl } = getEffectiveLLMSettings(role, profileId);
   const isFeedbackRole = role === "feedbackDraft" || role === "feedbackReview";
 

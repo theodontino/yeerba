@@ -75,6 +75,10 @@ async function catalog(name) {
 }
 
 function mcpResult(value) {
+  if(value.ok && value.data.operation==="grade_papers" && typeof value.data.resource?.imageJpeg==="string"){
+    const {imageJpeg,...resource}=value.data.resource;
+    return {content:[{type:"text",text:JSON.stringify({...value.data,resource})},{type:"image",mimeType:"image/jpeg",data:imageJpeg}],isError:false};
+  }
   return { content: [{ type: "text", text: JSON.stringify(value.data) }], isError: !value.ok };
 }
 
@@ -100,7 +104,7 @@ async function mcp() {
     intakeTool,
     { name: "student_track_catalog", description: "List available 叶儿粑 operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
-    { name: "student_track_call", description: "独立组卷使用 paper_draft，按名称查找、读取、创建可编辑卷和按题续改。只交草稿，教师定稿。批量录入首选 student_track_intake。按小问检索已共享的跨卷候选用 get_question_collection 的 query；用返回的 target 查验原题、证据和答题位置。正式题库用 research_question_bank。仅明确委托交回选题时用 submit_question_selection 存待核对建议。课堂录音用 list_session_recordings、read_recording_chunk，明确委托后 submit_recording_analysis 仅交回候选。题库标注先 get_annotation_guide，再 find_annotation_terms 复用教师标签，read_annotation_batch 读题。仅明确委托交回时 submit_annotation_candidates 提交待审标签，submit_question_relations 提交待审关系。题库关联、考试来源与相似题用 research_question_bank。Run one 叶儿粑 operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
+    { name: "student_track_call", description: "答题卡批改使用 grade_papers，先 list、read 再 page、submit。独立组卷使用 paper_draft，按名称查找、读取、创建可编辑卷和按题续改。只交草稿，教师定稿。批量录入首选 student_track_intake。按小问检索已共享的跨卷候选用 get_question_collection 的 query；用返回的 target 查验原题、证据和答题位置。正式题库用 research_question_bank。仅明确委托交回选题时用 submit_question_selection 存待核对建议。课堂录音用 list_session_recordings、read_recording_chunk，明确委托后 submit_recording_analysis 仅交回候选。题库标注先 get_annotation_guide，再 find_annotation_terms 复用教师标签，read_annotation_batch 读题。仅明确委托交回时 submit_annotation_candidates 提交待审标签，submit_question_relations 提交待审关系。题库关联、考试来源与相似题用 research_question_bank。Run one 叶儿粑 operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
     { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling 叶儿粑's internal LLM.",
       inputSchema: {

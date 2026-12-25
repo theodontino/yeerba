@@ -1,5 +1,6 @@
 "use client";
 
+import {useBuiltinFallback,AgentHandoff} from "@/features/system/AgentHandoff";
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { Button, Select, StatusBanner, Textarea } from "@/components/ui";
 import {
@@ -92,6 +93,7 @@ function apiPath(sessionId: string) {
 }
 
 function TranscriptAnalysisPanelForSession({ sessionId, onConfirmed }: Props) {
+  const fallback=useBuiltinFallback();
   const panelId = useId();
   const [expanded, setExpanded] = useState(false);
   const [workspace, setWorkspace] = useState<TranscriptWorkspace | null>(null);
@@ -413,9 +415,9 @@ function TranscriptAnalysisPanelForSession({ sessionId, onConfirmed }: Props) {
         </div>
         {overLimit && <p className={styles.fieldError} role="alert">逐字稿超过字符上限，请缩短后再分析。</p>}
         <div className={styles.analysisAction}>
-          <Button onClick={() => void analyzeTranscript()} disabled={pending !== null || !rawText.trim() || overLimit}>
+          {fallback?<Button onClick={() => void analyzeTranscript()} disabled={pending !== null || !rawText.trim() || overLimit}>
             {pending === "analysis" ? "分析中…" : "分析逐字稿"}
-          </Button>
+          </Button>:<AgentHandoff label="复制整理任务" task={"请整理叶儿粑课次 "+sessionId+" 的逐字稿。优先读取本课已转写录音并交回带证据的待审草稿。若没有录音，请使用我另附的逐字稿，按原话标出处，不审批。"}/>}
           {draft?.analysis.state === "failed" && <small>重新分析会建立一份新草案；失败原文仍保留在历史中。</small>}
         </div>
       </section>

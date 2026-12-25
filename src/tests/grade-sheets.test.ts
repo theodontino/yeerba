@@ -1,0 +1,109 @@
+import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
+import sharp from "sharp";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {prisma} from "@/lib/prisma";
+import {approveDraft,readDraft,saveTeacherDraft} from "@/services/editable-paper-service";
+import {gradePapers,ingestSheets,sheetDesk,teacherSheet} from "@/services/grading";
+import {drawCard,bubble} from "@/services/answer-sheet";
+import {gradeOp} from "@/lib/contracts/grading";
+import type {SheetDesk} from "@/lib/contracts/grading";
+
+const id="test-yeerba-cards",who={role:"teacher",actorId:"local_teacher"};
+let root="",paperId="",draftId="";
+const item=(i:number)=>({kind:"original",stem:"合成反应练习 "+i,points:2,lines:3,
+  ...(i===1?{options:["甲","乙","丙","丁"],answer:"B"}:{answer:"合成答案 "+i})});
+beforeAll(async()=>{
+  root=await mkdtemp(join(tmpdir(),"test-yeerba-cards-"));
+  vi.stubEnv("STUDENT_TRACK_MEDIA_ROOT",root);
+  await prisma.semester.create({data:{id,name:id,startDate:"2091-01-01",endDate:"2091-06-30",classes:{create:{code:id,id}}}});
+  for(const i of [1,2])await prisma.student.create({data:{name:"合成学生"+i,id:id+i,studentId:id+i,gender:"未知",
+    enrollments:{create:{semesterId:id,classId:id}}}});
+  const d=await saveTeacherDraft(prisma,{expectedRevision:0,requestKey:id+"-draft",shared:true,body:{title:"合成小测",items:[item(1),item(2)]}});
+  draftId=d.draftId;
+  const view=await readDraft(prisma,draftId,"teacher");
+  const p=await approveDraft(prisma,{draftId,expectedRevision:view.revision,digest:view.digest,requestKey:id+"-publish",collect:[]},who);
+  paperId=p.id;
+});
+afterAll(async()=>{
+  const batchIds=(await prisma.sheetBatch.findMany({where:{classId:id}})).map(r=>r.id);
+  await prisma.sheetPage.deleteMany({where:{batchId:{in:batchIds}}});
+  await prisma.sheetResult.deleteMany({where:{batchId:{in:batchIds}}});
+  await prisma.sheetBatch.deleteMany({where:{classId:id}});
+  if(paperId)await prisma.paperSetRevision.deleteMany({where:{id:paperId}});
+  if(draftId)await prisma.questionBasketRevision.deleteMany({where:{basketKey:"editable-"+draftId}});
+  await prisma.student.deleteMany({where:{studentId:{startsWith:id}}});
+  await prisma.class.deleteMany({where:{id}});
+  await prisma.semester.deleteMany({where:{id}});
+  if(root)await rm(root,{recursive:true,force:true});
+  vi.unstubAllEnvs();
+});
+async function batch(key:string){
+  const b=await teacherSheet(prisma,{action:"create",paperId,classId:id,requestKey:id+key,spares:1,shared:true});
+  return sheetDesk(prisma,b.id);
+}
+async function photo(d:SheetDesk,i:number,options:number[],rotation=0){
+  const [boxes]=d.layout;
+  const svg=drawCard(d,d.roster[i],boxes,1,d.layout.length);
+  const ink=options.map(j=>{const p=bubble(boxes[0],j);return '<rect fill="black" x="'+(p.x-14)+'" y="'+(p.y-10)+'" width="28" height="20"/>'}).join("");
+  return sharp(Buffer.from(svg.replace(/<\/svg>$/,ink+"</svg>"))).rotate(rotation).jpeg({quality:84}).toBuffer();
+}
+describe("统一答题卡",()=>{
+  it("reads only handwriting for a clear fill, rejects stale changes and confirms ready students alone",async()=>{
+    const d=await batch("-regular");
+    const img=await photo(d,0,[1],180);
+    const first=await ingestSheets(prisma,d.id,img);
+    expect(first.added).toBe(1);
+    expect((await ingestSheets(prisma,d.id,img)).duplicates).toBe(1);
+    await ingestSheets(prisma,d.id,await photo(d,1,[0,1]));
+    const r=await sheetDesk(prisma,d.id);
+    const p=r.pages[0];
+    expect(p.marks[0]).toMatchObject({answer:"B",score:2,uncertain:false});
+    expect(p.needed).toEqual([2]);
+    expect(r.pages[1].issue).toMatch(/多涂/);
+    const req={operation:"grade_papers",batchId:d.id,pageId:p.id};
+    const crop=await gradePapers(prisma,gradeOp.parse({...req,action:"page"}));
+    expect(crop).toMatchObject({questions:[2],identityStrip:false});
+    const op=gradeOp.parse({...req,action:"submit",expectedRevision:p.revision,proposal:{marks:[{no:2,score:1,answer:"合成答案",reason:"缺少依据"}]}});
+    await expect(gradePapers(prisma,{...op,proposal:{issue:"",marks:[{...op.proposal!.marks[0],score:3}]}})).rejects.toMatchObject({status:400});
+    await gradePapers(prisma,op);
+    expect(await gradePapers(prisma,op)).toMatchObject({replayed:true});
+    const v=await sheetDesk(prisma,d.id);
+    expect(v.students[0]).toMatchObject({score:3,state:"ready"});
+    const pass={action:"confirm" as const,batchId:d.id,expectedRevision:v.revision,students:[id+"1"]};
+    await expect(teacherSheet(prisma,{...pass,students:[id+"1",id+"2"]})).rejects.toMatchObject({status:409});
+    await teacherSheet(prisma,pass);
+    await expect(teacherSheet(prisma,pass)).rejects.toMatchObject({status:409});
+    const done=await sheetDesk(prisma,d.id);
+    expect(done.students.map(s=>s.state)).toEqual(["confirmed","review"]);
+    expect(done.students[0].score).toBe(3);
+    expect(done.students[1].score).toBeNull();
+    await teacherSheet(prisma,{action:"share",batchId:d.id,expectedRevision:done.revision,shared:false});
+    await expect(gradePapers(prisma,gradeOp.parse({...req,action:"read"}))).rejects.toMatchObject({status:404});
+    expect(gradeOp.safeParse({...req,action:"confirm"}).success).toBe(false);
+  });
+  it("keeps unknown identity, duplicates and wrong editions out of the gradebook",async()=>{
+    const d=await batch("-spare"),other=await batch("-other");
+    await ingestSheets(prisma,d.id,await photo(other,0,[1]));
+    await ingestSheets(prisma,d.id,await photo(d,2,[0]));
+    const v=await sheetDesk(prisma,d.id);
+    expect(v.pages[0].issue).toMatch(/卷号/);
+    expect(v.students.every(s=>s.state==="missing")).toBe(true);
+    await teacherSheet(prisma,{action:"bind",batchId:d.id,expectedRevision:v.revision,token:d.roster[2].token,studentId:id+"2"});
+    await ingestSheets(prisma,d.id,await photo(d,1,[1]));
+    const changed=await sheetDesk(prisma,d.id);
+    expect(changed.students[1].reasons.join()).toMatch(/重复页/);
+    expect(changed.students[1].score).toBeNull();
+  });
+
+  it("retains missing pages and wrong sheet codes as exceptions and never counts missing work as zero",async()=>{
+    const d=await batch("-missing");
+    const other=await batch("-invalid");
+    await ingestSheets(prisma,d.id,await photo(other,0,[1]));
+    const v=await sheetDesk(prisma,d.id);
+    expect(v.pages[0].issue).toMatch(/卷号/);
+    expect(v.students.every(s=>s.state==="missing"&&s.score===null)).toBe(true);
+    await expect(teacherSheet(prisma,{action:"confirm",batchId:v.id,expectedRevision:v.revision,students:[v.students[0].studentId]})).rejects.toMatchObject({status:409});
+  });
+});

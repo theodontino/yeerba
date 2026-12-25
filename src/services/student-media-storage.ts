@@ -75,6 +75,14 @@ async function writeContentAddressed(relativeLocator: string, bytes: Uint8Array)
   return { destination, created: true };
 }
 
+// Answer sheets share the private media backup, never the reusable question library.
+export async function saveSheetMedia(bytes: Uint8Array, extension: "pdf" | "jpeg" | "png" | "webp" | "heif") {
+  const hash = sha256(bytes);
+  const locator = path.posix.join(MEDIA_PREFIX, "answer-sheets", hash + "." + extension);
+  await writeContentAddressed(locator, bytes);
+  return { hash, locator };
+}
+
 export async function readStudentMedia(relativeLocator: string) {
   return fs.readFile(mediaDestination(relativeLocator));
 }

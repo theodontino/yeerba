@@ -1,3 +1,4 @@
+import {requireBuiltin} from "@/lib/analysis-mode";
 import { z } from "zod";
 import type { Prisma, PrismaClient, DraftRecord } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -77,6 +78,7 @@ async function extractTranscript(text: string, students: TranscriptStudent[], st
 }
 
 export async function analyzeClassroomTranscript(sessionId: string, raw: unknown, db: PrismaClient = prisma, extract: TranscriptExtractor = extractTranscript) {
+  if(extract===extractTranscript) requireBuiltin();
   const input = z.string().max(TRANSCRIPT_MAX_CHARS).refine((text) => text.trim().length > 0).safeParse(raw);
   if (!input.success) throw new ServiceError(`请输入非空逐字稿，最多 ${TRANSCRIPT_MAX_CHARS} 个字符`, 400);
   const rawText = input.data;

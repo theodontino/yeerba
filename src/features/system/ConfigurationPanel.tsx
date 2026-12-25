@@ -1,5 +1,6 @@
 "use client";
 
+import {FallbackControl} from "./AgentHandoff";
 import { ConfirmDialog, PageHeader } from "@/components/ui";
 import { LLMProfileEditor } from "./LLMProfileEditor";
 import { LLMProfileList } from "./LLMProfileList";
@@ -12,7 +13,8 @@ export default function ConfigurationPanel() {
   const deletingAll = workspace.deleteMode === "all";
   return (
     <main className="system-configuration-workspace">
-      <PageHeader title="LLM 配置" description="管理本地与备用模型连接。配置只用于本机工作区。" />
+      <PageHeader title="LLM 配置" description="兼容旧流程的备用连接。试卷录入保持独立。" />
+      <FallbackControl/>
       <div className="system-configuration-grid"><LLMProfileList workspace={workspace} /><LLMProfileEditor workspace={workspace} /></div>
       <LLMRoleAssignmentsPanel workspace={workspace} showWecom={getProductCapabilities().wecomExtraction} />
       <ConfirmDialog

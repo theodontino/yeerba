@@ -1,3 +1,5 @@
+import type {DraftStructuredResult} from "@/lib/types";
+import {requireBuiltin} from "@/lib/analysis-mode";
 import { ApiError } from "@/lib/api-errors";
 import { isStepClassroomExport } from "@/lib/step-classroom-format";
 import { isRegularSession } from "@/lib/session-semantics";
@@ -9,7 +11,7 @@ import { compactHotGenerationRecordsForClass, recordSuccessfulGeneration } from 
 import { withLLMCacheOperation } from "@/services/llm-cache-service";
 import { createStepClassroomDraft } from "@/services/step-classroom-import-service";
 
-export async function createClassroomInputDraft(input: { rawText: string; sessionCode: string; draftId?: string }) {
+export async function createClassroomInputDraft(input: { rawText: string; sessionCode: string; draftId?: string; parsedResult?:DraftStructuredResult }) {
   const session = await prisma.classSession.findUnique({
     where: { code: input.sessionCode },
     select: { id: true, classId: true, semesterId: true, type: true },
@@ -36,6 +38,21 @@ export async function createClassroomInputDraft(input: { rawText: string; sessio
     select: { id: true, name: true },
     orderBy: { studentId: "asc" },
   });
+  if(input.parsedResult){
+    const known=new Set<string>();
+    for(const row of input.parsedResult.students){
+      const matches=students.filter(s=>s.name===row.name&&(!row.studentId||row.studentId===s.id));
+      if(matches.length!==1||known.has(matches[0].id))throw new ApiError("请核对本班学生身份和重复记录",400,"invalid_request",false);
+      known.add(matches[0].id);
+    }
+    const draft=await prisma.draftRecord.create({data:{
+      id:input.draftId,rawText:input.rawText,sessionCode:input.sessionCode,
+      parsedResult:JSON.stringify(input.parsedResult),status:"pending",
+    }});
+    return {draftId:draft.id,status:draft.status,rawText:input.rawText,parsedResult:input.parsedResult,
+      reviewResult:null,sessionCode:input.sessionCode,createdAt:draft.createdAt,corrections:[],warnings:[]};
+  }
+  requireBuiltin();
   const studentNames = students.map((student) => student.name);
   return withLLMCacheOperation("classroom-parse", "解析课堂记录", async () => {
     const nameFix = await correctNamesWithLLM(input.rawText, studentNames);

@@ -538,3 +538,9 @@ DATABASE_URL=file:/path/to/empty.db STUDENT_TRACK_MEDIA_ROOT=/path/to/student-me
 在 叶儿粑 根目录用 Node 24 运行 `node --import tsx scripts/bank-formulas.ts` 预览。只接受本地 SQLite、可信的 DOCX、Python 3.9+ 和 data/tools 下校验过的 Apple Silicon 版 mtef-go。重建来源见 scripts/mtef-go.INFO。二进制不进 Git。
 
 停止其他写入后追加 `--apply`，会在库旁 archives/before-formulas 备份。处理未修订的待修复记录和可逐字段复现的首轮机器草稿，逐题提交。仅公式问题、原文唯一对齐、结构化字段公式全部与原卷预览交叉核对、答案解析齐全的记录才转正。其余仅保存有依据的部分为草稿。原始记录保留。机器核对仅覆盖公式转写，不验证原卷化学结论。仅当修订号为 1、草稿逐字段等于首轮算法输出且能进一步减少占位符时才续写草稿。分式转写为带括号的除法，等号下方条件置于等号后的〔〕内。运行 python3 scripts/test_bank_formulas.py 检查转写规则。
+
+## 批改与备用模型
+
+在「我的题集」打开定稿卷，生成批次，打印并按姓名分发答题卡。iPhone 用备忘录或文件扫描多页 PDF，保留四角和二维码。可直接拖进批次或将 PDF 交给已授权助教。每份最多 64 MB，过大请拆分。同一张卡不要给两个人。缺失页可补交，重复扫描的不同版本由教师排除多余页，备用卡核实后再关联或建档。确认会产生独立成绩，禁止通过清库重置。
+
+服务每次启动默认使用助教。需要兼容旧生成入口时，在「系统中心 → LLM 配置」临时启用备用模型，完成后停用。内置连接不会自动接管外部助教的失败任务。该开关不影响录卷用的本机 Qwen、本机转写和 OCR。

@@ -843,7 +843,8 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
 
 // Render locally even when the optional OCR engine is not installed. Never
 // silently crop an oversized page or substitute a blank raster on failure.
-async function renderSourcePages(buffer:Buffer){
+export async function renderSourcePages(buffer:Buffer){
+ configurePdfWorker();
  const task=getDocument({data:new Uint8Array(buffer),cMapUrl:localPdfAssetDir("cmaps"),cMapPacked:true,
    standardFontDataUrl:localPdfAssetDir("standard_fonts"),wasmUrl:localPdfAssetDir("wasm"),
    useWorkerFetch:false,verbosity:0,stopAtErrors:true,maxImageSize:40000000});

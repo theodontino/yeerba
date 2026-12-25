@@ -944,6 +944,43 @@ erDiagram
     TEXT relativeLocator
     DATETIME createdAt
   }
+  SheetBatch {
+    TEXT id PK
+    TEXT code UK
+    TEXT requestKey UK
+    TEXT paperId FK
+    TEXT classId FK
+    TEXT sessionId FK
+    TEXT rosterJson
+    TEXT layoutJson
+    BOOLEAN shared
+    INTEGER revision
+    DATETIME createdAt
+  }
+  SheetPage {
+    TEXT id PK
+    TEXT batchId FK
+    TEXT imageHash
+    TEXT imageLocator
+    TEXT originalLocator
+    INTEGER filePage
+    TEXT readingJson
+    INTEGER revision
+    TEXT proposalJson
+    TEXT editJson
+    BOOLEAN ignored
+    TEXT resultId FK
+    DATETIME createdAt
+  }
+  SheetResult {
+    TEXT id PK
+    TEXT batchId FK
+    TEXT studentId FK
+    TEXT marksJson
+    REAL score
+    REAL maxScore
+    DATETIME confirmedAt
+  }
   SourceMaterial {
     TEXT id PK
     TEXT sha256 UK
@@ -1409,6 +1446,7 @@ erDiagram
   Class o|--o{ FeedbackPlan : "classId"
   Class o|--o{ PaperIntakeBatch : "classId"
   Class o|--o{ StudentQuestionResponse : "classId"
+  Class ||--o{ SheetBatch : "classId"
   Class ||--o{ StudentClassEnrollment : "classId"
   Class ||--o{ TeacherTask : "classId"
   Class ||--o| ClassGroupMembership : "classId"
@@ -1420,6 +1458,7 @@ erDiagram
   ClassSession o|--o{ PaperIntakeBatch : "sessionId"
   ClassSession o|--o{ QuestionUsageRecord : "sessionId"
   ClassSession o|--o{ SessionMetric : "sessionId"
+  ClassSession o|--o{ SheetBatch : "sessionId"
   ClassSession o|--o{ StudentQuestionResponse : "sessionId"
   ClassSession o|--o{ TeacherObservationSource : "relatedSessionId"
   ClassSession o|--o{ TeacherTask : "dueSessionId"
@@ -1475,6 +1514,7 @@ erDiagram
   GroupLessonRevision o|--o{ FeedbackPlanBatch : "sharedLessonRevisionId"
   Label ||--o{ StudentLabel : "labelId"
   PaperIntakeBatch ||--o{ StudentPaperReceipt : "batchId"
+  PaperSetRevision ||--o{ SheetBatch : "paperId"
   Question o|--o{ Question : "parentQuestionId"
   Question ||--o{ LessonQuestionShortlistItem : "questionId"
   Question ||--o{ QuestionAnnotation : "questionId"
@@ -1520,6 +1560,9 @@ erDiagram
   SessionRecording ||--o{ FeedbackRecordingReview : "recordingId"
   SessionRecording ||--o{ SessionRecordingSegment : "recordingId"
   SessionRecording ||--o| RecordingTranscript : "recordingId"
+  SheetBatch ||--o{ SheetPage : "batchId"
+  SheetBatch ||--o{ SheetResult : "batchId"
+  SheetResult o|--o{ SheetPage : "resultId"
   SourceMaterial ||--o{ PaperIntakeBatch : "sourceMaterialId"
   SourceMaterial ||--o{ QuestionCaptureDraft : "materialId"
   SourceMaterial ||--o{ QuestionSourceAppearance : "materialId"
@@ -1542,6 +1585,7 @@ erDiagram
   Student ||--o{ RewardEntry : "studentId"
   Student ||--o{ SchoolExamResult : "studentId"
   Student ||--o{ SessionMetric : "studentId"
+  Student ||--o{ SheetResult : "studentId"
   Student ||--o{ StudentClassEnrollment : "studentId"
   Student ||--o{ StudentLabel : "studentId"
   Student ||--o{ StudentPhoto : "studentId"
@@ -2842,6 +2886,57 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`recordingId + segmentIndex`。
+
+### SheetBatch
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `code` | `TEXT` | 是 | unique |
+| `requestKey` | `TEXT` | 是 | unique |
+| `paperId` | `TEXT` | 是 | FK |
+| `classId` | `TEXT` | 是 | FK |
+| `sessionId` | `TEXT` | 否 | FK |
+| `rosterJson` | `TEXT` | 是 |  |
+| `layoutJson` | `TEXT` | 是 |  |
+| `shared` | `BOOLEAN` | 是 | default: false |
+| `revision` | `INTEGER` | 是 | default: 1 |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
+### SheetPage
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `batchId` | `TEXT` | 是 | FK |
+| `imageHash` | `TEXT` | 是 |  |
+| `imageLocator` | `TEXT` | 是 |  |
+| `originalLocator` | `TEXT` | 是 |  |
+| `filePage` | `INTEGER` | 是 |  |
+| `readingJson` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 | default: 1 |
+| `proposalJson` | `TEXT` | 否 |  |
+| `editJson` | `TEXT` | 否 |  |
+| `ignored` | `BOOLEAN` | 是 | default: false |
+| `resultId` | `TEXT` | 否 | FK |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`batchId + imageHash`。
+
+### SheetResult
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `batchId` | `TEXT` | 是 | FK |
+| `studentId` | `TEXT` | 是 | FK |
+| `marksJson` | `TEXT` | 是 |  |
+| `score` | `REAL` | 是 |  |
+| `maxScore` | `REAL` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`batchId + studentId`。
 
 ### SourceMaterial
 

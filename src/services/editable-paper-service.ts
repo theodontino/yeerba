@@ -39,6 +39,15 @@ const summary=(row:Row,s:Snapshot,paperId:string|null)=>{
   return {draftId,revision:row.revision,title:row.title,shared:s.shared,author:s.author,count:s.body.items.length,
     points:s.body.items.reduce((v,i)=>v+i.points,0),updatedAt:row.createdAt.toISOString(),paperId,url:pathFor(draftId)};
 };
+// Use immutable published content, even when the teacher has edited a later draft.
+export async function gradingPaper(db:DB,paperId:string){
+  const paper=await db.paperSetRevision.findFirst({where:{id:paperId,ownerKey},include:{basketRevision:{include:{items:pins}}}});
+  if(!paper)throw new ServiceError("请先确认试卷",404);
+  const row=paper.basketRevision;
+  if(row.contentHash!==paper.basketContentHash||paper.paperKey!==row.basketKey)conflict("定稿版本已变化");
+  return {body:snap(row).body,revision:row.revision,draftId:row.basketKey.slice("editable-".length)};
+}
+
 async function display(db:DB,row:Row):Promise<DraftView>{
   const s=snap(row);
   const current=await composePaper(db,s.body);
@@ -146,8 +155,10 @@ export async function agentPaperDraft(db:PrismaClient,raw:unknown){
       totalPoints:saved.body.items.reduce((s,i)=>s+i.points,0),published:false};
   }catch(e){if(e instanceof z.ZodError)throw new ServiceError("检查草稿的标题、题目来源、分值或题面字段",400);throw e}
 }
+export const collectedQuestionId=(draftId:string,i:DraftItem)=>
+  "paper-"+digest([draftId,i.itemId,i.kind,i.sources,i.stem,i.options,i.answer,i.analysis]);
 async function collectItem(db:DB,draftId:string,i:DraftItem,subject:string){
-  const id="paper-"+digest([draftId,i.itemId,i.kind,i.sources,i.stem,i.options,i.answer,i.analysis]);
+  const id=collectedQuestionId(draftId,i);
   if(await db.question.findUnique({where:{id}}))return id;
   const versionId=id+"-1",status=i.answer.trim()?"complete":"pending_supplement";
   const diagrams=[...new Set(imageRefs([i.stem,...i.options,i.answer,i.analysis].join("\n")))];

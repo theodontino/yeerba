@@ -111,6 +111,16 @@ def body(text, images):
 
 
 def content(data):
+    if data["mode"] == "sheets":
+        # All variable text is escaped by drawCard. No paper, answer key or analysis enters this payload.
+        yield """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>统一答题卡</title><style>@page {size:A4;margin:0}body {margin:0}
+body>svg {width:210mm;height:296.8mm;display:block;break-after:page}
+body>svg:last-child {break-after:auto}</style><body>"""
+        yield from data["sheets"]
+        yield "</body></html>"
+        return
     teacher = data["mode"] == "teacher"
     label = "教师版" if teacher else "学生版"
     title = escape(data["paperTitle"])

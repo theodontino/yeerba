@@ -6,6 +6,15 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.0.0-beta.2",
+    title: "统一答题卡与助教批改",
+    changes: [
+      "从定稿试卷按班打印专属卡和备用卡，支持多页扫描、认人、分题读图和整批确认。",
+      "清晰的单选题本机判分，主观题由助教提出建议，教师集中处理缺页和疑点。",
+      "内置分析默认关闭，旧连接仅作备用。试卷录入继续使用本机 Qwen。",
+    ],
+  },
+  {
     version: "1.0.0-beta.1",
     title: "叶儿粑首个测试版",
     changes: [

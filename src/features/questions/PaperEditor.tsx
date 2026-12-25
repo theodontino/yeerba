@@ -8,6 +8,7 @@ import type {PickedPaperQuestion} from "./IndependentPaperPanel";
 import {ItemMenu,PaperBlock,PaperItemEditor,TextBlock} from "./PaperItemEditor";
 import src from "./WorkbookSource.module.css";
 import css from "./PaperEditor.module.css";
+import {SheetPanel} from "./SheetPanel";
 import {QuestionAssetImage} from "./QuestionContent";
 
 const api="/api/questions/paper-assets";
@@ -103,6 +104,7 @@ function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;cu
 
 export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:PickedPaperQuestion[];onClose:()=>void}){
   const modal=useRef<HTMLDialogElement>(null),code=useRef<HTMLInputElement>(null);
+  const [grading,setGrading]=useState(false);
   const [saved,setSaved]=useState<Paper>();
   const [body,setBody]=useState<DraftBody>(empty);
   const [sources,setSources]=useState<Sources>({});
@@ -247,7 +249,7 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
     <div className={css.editHead}><strong>{tab==="题库"?"试题库":tab}</strong><button aria-label="收起侧栏" onClick={()=>panel(undefined)}><X size={15}/></button></div>
     {tab==="出卷"?<>
       <h3>{body.items.length} 题 · {total(body)} 分</h3>
-      {!saved?.paperId&&<p className={css.tip}>逐题核对本卷。仅勾选的摘问、改编和原创题随定稿收录，原题不变。</p>}
+      {!saved?.paperId&&<p className={css.tip}>定稿后可按班级生成答题卡、收卷和批改。逐题核对本卷。仅勾选的摘问、改编和原创题随定稿收录，原题不变。</p>}
       {body.items.map((i,n)=>{
         const issue=issues[n];
         return <div key={i.itemId} className={css.review}>
@@ -278,8 +280,8 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
         add={add} openDraft={id=>open(id)} openCopy={id=>open(id,true)}/>}
     </>}
   </aside>;
-  return <dialog ref={modal} className={css.modal+" "+src.layout} aria-label="编辑试卷" onCancel={e=>{e.preventDefault();close()}}>
-    <div className={css.frame}>
+  return <dialog ref={modal} className={css.modal+" "+src.layout} aria-label="编辑试卷" onCancel={e=>{e.preventDefault();if(!grading)close()}}>
+    {grading&&saved?.paperId?<SheetPanel paperId={saved.paperId} title={saved.body.title} back={()=>setGrading(false)}/>:<div className={css.frame}>
       <header className={css.header}><div className={css.row}>
         <button onClick={close}><ChevronLeft size={16}/>题库</button>
         <strong>{body.title}</strong><small>{dirty?"未保存":saved?"r"+saved.revision+(saved.paperId?" · 已定稿":" · 草稿"):"新试卷"} {shared?"· 已共享":"· 本机"}</small>
@@ -289,6 +291,7 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
         </select></label>}
         <button disabled={busy||!!edit} onClick={()=>{showStudent(!student);panel(undefined)}}>{student?"返回教师版":"学生版预览"}</button>
         <button disabled={busy||historic||!!edit||!body.items.length||!dirty} onClick={save}><Save size={15}/>保存草稿</button>
+        {!student&&saved?.paperId&&!dirty&&<button className={css.primary} disabled={busy} onClick={()=>setGrading(true)}>答题卡与批改</button>}
         <button disabled={busy||!!edit||!body.items.length} className={css.primary} onClick={()=>changeTab("出卷")}>{saved?.paperId&&!dirty?"下载 PDF":"核对出卷"}<ChevronRight size={14}/></button>
       </div></header>
       <nav className={css.toolbar}>
@@ -349,6 +352,6 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
         </div>
         {tab&&sidebar}
       </div>
-    </div>
+    </div>}
   </dialog>;
 }

@@ -75,7 +75,7 @@ function stateForRecording(status: string) {
 }
 
 function nextForRecording(recording: ReturnType<typeof recordingView>) {
-  if (recording.status === "transcribed") return ["get_session_recording", "process_session_recording"];
+  if (recording.status === "transcribed") return ["read_recording_chunk", "submit_recording_analysis"];
   if (recording.status === "ready" || recording.status === "failed") return ["process_session_recording", "get_session_recording"];
   if (recording.status === "review_pending") return ["get_transcript_workspace", "review_transcript_draft"];
   if (recording.status === "completed") return ["get_transcript_workspace", "list_session_facts"];

@@ -1,4 +1,6 @@
 import { after, NextRequest, NextResponse } from "next/server";
+import {prisma} from "@/lib/prisma";
+import {deliverAnswerFile} from "@/services/grading";
 import { acceptDelivery } from "@/services/intake-delivery";
 import { ServiceError } from "@/services/service-error";
 import { agentAccessState } from "@/lib/agent-access";
@@ -36,7 +38,12 @@ export async function POST(request: NextRequest) {
     if(request.headers.get("content-type")?.includes("multipart/form-data")){
       if(!context.client||Number(request.headers.get("content-length"))>129*1024*1024)
         throw new ApiError("材料交接参数无效",400,"invalid_request",false);
-      const resource=await acceptDelivery(await request.formData(),context);
+      const form=await request.formData();
+      if(form.get("kind")==="answer-sheets"){
+        const resource=await deliverAnswerFile(prisma,form,true);
+        return NextResponse.json({operation:"grade_papers",state:"completed",resource,next:["grade_papers"]},{headers:noStore});
+      }
+      const resource=await acceptDelivery(form,context);
       return NextResponse.json({operation:"work_question_intake",state:resource.state,resource,next:["work_question_intake"]},{headers:noStore});
     }
     const parsed = AgentOperationSchema.safeParse(await request.json().catch(() => null));

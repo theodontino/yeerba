@@ -49,6 +49,7 @@
 | `/api/questions/batches` | `GET`, `POST` |
 | `/api/questions/capture` | `POST` |
 | `/api/questions/duplicates` | `GET`, `POST` |
+| `/api/questions/grading` | `GET`, `POST` |
 | `/api/questions/library` | `GET`, `POST` |
 | `/api/questions/library/word` | `POST` |
 | `/api/questions/materials/[id]` | `GET`, `POST` |
@@ -95,6 +96,7 @@
 | `/api/sessions/[id]/recordings` | `GET` |
 | `/api/sessions/[id]/transcript` | `GET`, `PATCH`, `POST` |
 | `/api/sessions` | `GET` |
+| `/api/settings/llm/fallback` | `GET`, `POST` |
 | `/api/settings/llm` | `DELETE`, `GET`, `PATCH`, `POST`, `PUT` |
 | `/api/step-bridge/host/audio` | `POST` |
 | `/api/step-bridge/host/avatars` | `POST` |

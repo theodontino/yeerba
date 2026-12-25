@@ -32,6 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   fs.rmSync(tempDir, { recursive: true, force: true });
   process.env.LLM_SETTINGS_PATH = originalEnv.LLM_SETTINGS_PATH;
   process.env.LLM_API_BASE_URL = originalEnv.LLM_API_BASE_URL;
@@ -40,7 +41,14 @@ afterEach(() => {
 });
 
 describe("llm-settings", () => {
+  it("does not infer authorization for legacy analysis from an existing key", () => {
+    vi.stubEnv("YEERBA_BUILTIN_FALLBACK", "");
+    expect(()=>createLLMClient()).toThrow("请将材料交给助教处理");
+    expect(()=>createLLMClient("feedbackReview")).toThrow("内置模型已停用");
+  });
+
   it("limits feedback requests to three minutes without SDK retries", () => {
+    vi.stubEnv("YEERBA_BUILTIN_FALLBACK", "1");
     const client = createLLMClient("feedbackDraft");
 
     expect(client.timeout).toBe(180_000);
@@ -48,6 +56,7 @@ describe("llm-settings", () => {
   });
 
   it("retries without temperature when a compatible model only accepts its default", async () => {
+    vi.stubEnv("YEERBA_BUILTIN_FALLBACK", "1");
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         error: { type: "invalid_request_error", message: "invalid temperature: only 1 is allowed for this model" },

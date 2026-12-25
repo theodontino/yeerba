@@ -39,6 +39,7 @@ enum AssessmentStatus {
 
 // 0. 学期班级（每个学期使用独立班级实体；同编号可跨学期复用）
 model Class {
+  sheetBatches SheetBatch[]
   id         String @id @default(cuid())
   semesterId String
   code       String   // 班级编号，如 "G3-01"；同一学期内唯一
@@ -83,6 +84,7 @@ model StudentLabel {
 
 // 1. 学生基础档案
 model Student {
+  sheetResults SheetResult[]
   evaluationEpisodeLinks EvaluationEpisodeLink[]
   communicationAssessments CommunicationAssessment[]
   renewalRecords RenewalRecord[]
@@ -415,6 +417,7 @@ model Semester {
 
 // 7. 课次记录（v0.2 重构：编码体系 + 班级 + 学期序号）
 model ClassSession {
+  sheetBatches SheetBatch[]
   cardAssignments StepCardAssignment[]
   id             String   @id @default(cuid())
   code           String   @unique         // YYYYMMDDNN，全局唯一标识
@@ -2049,6 +2052,7 @@ model QuestionBasketItem {
   @@index([questionId])
 }
 model PaperSetRevision {
+  sheetBatches SheetBatch[]
   id String @id @default(cuid())
   paperKey String
   revision Int
@@ -2249,4 +2253,60 @@ model QuestionTagProposal {
 
   @@index([status, createdAt])
   @@index([batch])
+}
+
+// A printed packet is bound to one published revision, including uncollected items.
+model SheetBatch {
+  id            String @id @default(cuid())
+  code          String @unique
+  requestKey    String @unique
+  paperId       String
+  classId       String
+  sessionId     String?
+  rosterJson    String
+  layoutJson    String
+  shared        Boolean @default(false)
+  revision      Int @default(1)
+  createdAt     DateTime @default(now())
+  paper         PaperSetRevision @relation(fields:[paperId],references:[id],onDelete:Restrict)
+  class         Class @relation(fields:[classId],references:[id],onDelete:Restrict)
+  session       ClassSession? @relation(fields:[sessionId],references:[id],onDelete:Restrict)
+  pages         SheetPage[]
+  results       SheetResult[]
+  @@index([paperId,classId])
+}
+
+model SheetPage {
+  id             String @id @default(cuid())
+  batchId        String
+  imageHash      String
+  imageLocator   String
+  originalLocator String
+  filePage       Int
+  readingJson    String
+  revision       Int @default(1)
+  proposalJson   String?
+  editJson       String?
+  ignored        Boolean @default(false)
+  resultId       String?
+  createdAt      DateTime @default(now())
+  batch          SheetBatch @relation(fields:[batchId],references:[id],onDelete:Cascade)
+  result         SheetResult? @relation(fields:[resultId],references:[id],onDelete:Restrict)
+  @@unique([batchId,imageHash])
+  @@index([resultId])
+}
+
+model SheetResult {
+  id             String @id @default(cuid())
+  batchId        String
+  studentId      String
+  marksJson      String
+  score          Float
+  maxScore       Float
+  confirmedAt    DateTime @default(now())
+  batch          SheetBatch @relation(fields:[batchId],references:[id],onDelete:Restrict)
+  student        Student @relation(fields:[studentId],references:[id],onDelete:Restrict)
+  pages          SheetPage[]
+  @@unique([batchId,studentId])
+  @@index([studentId,confirmedAt])
 }

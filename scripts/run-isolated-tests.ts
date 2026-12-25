@@ -90,6 +90,8 @@ async function main() {
     testEnvironment.env.LLM_API_KEY = "test-course-cycle-key";
     testEnvironment.env.LLM_MODEL = "test-course-cycle-model";
     testEnvironment.env.E2E_LLM_STUB_URL = llmStub.baseUrl;
+    // This historical suite deliberately exercises the opt-in fallback against a loopback stub.
+    testEnvironment.env.YEERBA_BUILTIN_FALLBACK = "1";
     const teacherSalt = Buffer.alloc(16, 7);
     testEnvironment.env.STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER =
       `scrypt-v1$${teacherSalt.toString("hex")}$${scryptSync(TEST_TEACHER_CONFIRMATION,teacherSalt,32).toString("hex")}`;

@@ -1,5 +1,6 @@
 "use client";
 
+import {useBuiltinFallback,AgentHandoff} from "@/features/system/AgentHandoff";
 import { WorkContext } from "@/features/feedback/WorkContext";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -175,6 +176,7 @@ function FactsView({ bundle }: { bundle: TeachingSummaryBundle }) {
 }
 
 export default function DailyReportWorkspace() {
+  const fallback=useBuiltinFallback();
   const { context, hydrated: contextHydrated, setSemesterId, setClassName, setSessionCode } = useTeachingContext();
   const { semesterId, className, sessionCode } = context;
   const [semesters, setSemesters] = useState<SemesterSummary[]>([]);
@@ -318,8 +320,9 @@ export default function DailyReportWorkspace() {
         <span><strong>纳入已确认家校沟通</strong><small className="mt-1 block text-amber-800">只使用叶儿粑已确认摘要；关闭后沟通内容不会进入本次模型请求。</small></span>
       </label>
       <div className="flex flex-wrap items-center gap-3">
-        <Button disabled={!ready || generating} onClick={() => void generate(false)}>{generating ? "生成中…" : bundle?.analysis ? "使用当前缓存" : "生成 AI 教师解读"}</Button>
-        {bundle?.analysis && <Button variant="ghost" disabled={generating} onClick={() => void generate(true)}>重新生成</Button>}
+        {!fallback&&<AgentHandoff label="复制教学分析任务" task={"请用叶儿粑 get_teaching_summary 读取已确认事实，给出课堂进度、需关注的变化和下一步建议。范围 "+JSON.stringify({semesterId,scope:view,sessionCode:view==="session"?sessionCode:undefined,date:view!=="session"?date:undefined,includeCommunications})+"。只分析，不自动写入。"}/>}
+        {fallback&&<Button disabled={!ready || generating} onClick={() => void generate(false)}>{generating ? "生成中…" : bundle?.analysis ? "使用当前缓存" : "生成 AI 教师解读"}</Button>}
+        {fallback&&bundle?.analysis && <Button variant="ghost" disabled={generating} onClick={() => void generate(true)}>重新生成</Button>}
         {bundle && <span className="text-xs text-gray-500">已确认沟通输入 {bundle.facts.totals.communicationCount} 条{bundle.facts.totals.communicationInputTruncated ? "（部分历史已截断）" : ""}</span>}
       </div>
       {bundle?.cache.status === "stale" && <StatusBanner tone="warning">课堂数据或模型配置已经变化，旧 AI 解读未与新事实混合显示。请按需重新生成。</StatusBanner>}

@@ -1,4 +1,5 @@
 import {intakeWorkOp,intakeSuggestionOp} from "./contracts/question-intake";
+import {gradeOp} from "./contracts/grading";
 import {paperDraftOp} from "./contracts/editable-paper";
 import {collectionOp,selectionOp} from "./contracts/material-review";
 import {readChunk,submitAnalysis} from "./contracts/recording-analysis";
@@ -46,7 +47,7 @@ const studentRosterRow = z.object({
 }).strict();
 
 export const AgentOperationSchema = z.discriminatedUnion("operation", [
-  paperDraftOp,
+  gradeOp, paperDraftOp,
   z.strictObject({operation:z.literal("rc_metric_selection"),selectionId:id}),
   z.strictObject({operation:z.literal("rc_report"),semesterId:id,classId:id,studentId:id.optional()}),
   z.strictObject({operation:z.literal("rc_execute_approved"),batchId:id,expectedBatchHash:z.string().regex(/^[a-f0-9]{64}$/),executionKey:id}),
@@ -88,7 +89,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("step_usb_push_preset"), sessionId: id }),
   z.object({ operation: z.literal("list_step_inbox_sessions"), semesterId: id.optional(), limit: pageSize }),
   z.object({ operation: z.literal("get_step_session_bundle"), sessionId: id }),
-  z.object({ operation: z.literal("analyze_transcript"), sessionId: id, rawText: z.string().trim().min(1).max(200000), teacherAcknowledgedExternalProcessing: z.literal(true) }),
+  z.object({ operation: z.literal("analyze_transcript"), chunks:submitAnalysis.shape.chunks.optional().describe("助教按原文分块提交证据与候选，避免调用内置模型"), sessionId: id, rawText: z.string().trim().min(1).max(200000), teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("save_transcript_edits"), sessionId: id, draftId: id, edits: TranscriptEditsSchema }),
   z.object({ operation: z.literal("review_transcript_draft"), draftId: id, action: z.enum(["confirm", "reject"]), expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), edits: TranscriptEditsSchema.optional() }),
   z.object({ operation: z.literal("get_teaching_summary"), request: TeachingSummaryRequestSchema }),
@@ -123,7 +124,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("save_checkpoint_assessments"), sessionId: id, results: z.array(z.object({ studentId: id, assessmentStatus: z.enum(["RECORDED", "NOT_COLLECTED", "ABSENT"]), rawScore: z.number().finite().nullable().optional(), maxScore: z.number().finite().nullable().optional() }).strict()).min(1).max(100) }),
   z.object({ operation: z.literal("update_session_configuration"), sessionId: id, expectedConfigFingerprint: z.string().regex(/^[a-f0-9]{64}$/), config: SessionConfigSchema }),
   z.object({ operation: z.literal("list_drafts"), status: z.enum(["pending", "confirmed", "rejected", "superseded"]).optional(), semesterId: id.optional(), classId: id.optional(), limit: pageSize, cursor: id.optional() }),
-  z.object({ operation: z.literal("parse_classroom_text"), sessionCode: id, requestKey: SessionCreationRequestKeySchema, rawText: z.string().trim().min(1).max(300000), teacherAcknowledgedExternalProcessing: z.literal(true) }),
+  z.object({ operation: z.literal("parse_classroom_text"), parsedResult:DraftStructuredResultSchema.optional().describe("优先由助教解析并附带结构化候选，保留原话，仅提交待审稿"), sessionCode: id, requestKey: SessionCreationRequestKeySchema, rawText: z.string().trim().min(1).max(300000), teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("get_draft"), draftId: id }),
   z.object({ operation: z.literal("review_draft"), draftId: id, action: z.enum(["confirm", "reject"]), expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), edits: DraftStructuredResultSchema.optional() }),
   z.object({ operation: z.literal("list_observations"), semesterId: id.optional(), classId: id.optional(), studentIds: z.array(id).min(1).max(100).optional(), statuses: z.array(ObservationStatusSchema).min(1).max(5).optional(), limit: pageSize, cursor: id.optional() }),
@@ -202,6 +203,7 @@ export const agentCapabilities = {
     {name:"b5_propose_intervention",input:{semesterId:"required",classId:"required",studentId:"required",workKey:"stable candidate identity",title:"required",plan:"required",dueAt:"optional ISO instant"},effect:"record an unapproved candidate only; teacher must approve and confirm execution/effect",next:["b5_student_work"]},
     {name:"work_question_intake",input:z.toJSONSchema(intakeWorkOp,{io:"input"}).properties,effect:"共用收题进度。find 查单卷。跨卷用 get_question_collection 的 query 和 target。教师委托后，suggest 传 materialId、target、suggestion 只交回待核意见。复杂卷 local 先看原页定位。用 status 查、take 领余题（最多5题）、submit 按 no 和 ref 交回、release 归还。新附件可让 local 本机处理，pause 在当前题后停下。只存待审。",next:["work_question_intake"]},
     {name:"submit_intake_annotations",input:z.toJSONSchema(intakeSuggestionOp,{io:"input"}).properties,effect:"对教师已共享的收题候选按原题号交回结构化待核标注及同卷关系。part 为原文小问号或空串，evidence 需摘自题面或答案。不直接入库。",next:["get_question_collection"]},
+    {name:"grade_papers",input:z.toJSONSchema(gradeOp,{io:"input"}).properties,effect:"批改已共享答题卡。list 查批次，read 取卷面、评分依据和待处理清单，page 取需要看的题框，submit 按页提交建议。仅教师可确认、认领身份和记分。",next:["grade_papers"]},
     {name:"paper_draft",input:z.toJSONSchema(paperDraftOp,{io:"input"}).properties,effect:"独立组卷交回 叶儿粑 可编辑草稿。list 用 search 找最近的共享卷，read 传 draftId。create 提交 title、items、requestKey。patch 提交 draftId、expectedRevision、requestKey 和 changes（用 itemId 定位）。保留原题及小问来源。返回教师打开链接。仅草稿，不能批准或收录。",next:["paper_draft","get_question_detail"]},
     {name:"submit_question_selection",input:z.toJSONSchema(selectionOp,{io:"input"}).properties,effect:"仅按教师明确交回要求，使用读取所得 revision 和已共享原题号，按顺序交回小问、变式及建议理由。只存一份待核对建议，不能替教师采用。",next:["get_question_collection"]},
     {name:"get_question_collection",input:z.toJSONSchema(collectionOp,{io:"input"}).properties,effect:"用 query 跨卷查已共享候选的具体设问，单独传回命中的 target 核对原题、答案与待核事项。翻页带本次 revision。search 仍查卷名与备注；仅传 materialId 按教师题序读取。候选不等于正式题。",next:["submit_intake_annotations","submit_question_selection"]},
@@ -249,7 +251,7 @@ export const agentCapabilities = {
     { name: "step_usb_push_preset", input: { sessionId: "required regular class session ID" }, effect: "generate and push a STEP classroom preset JSON to the connected Android STEP inbox via USB", next: ["step_usb_status", "list_step_inbox_sessions"] },
     { name: "list_step_inbox_sessions", input: { semesterId: "optional", limit: "1..100, default 30" }, effect: "list sessions that have received STEP classroom data, audio recordings, or element encounters across iOS and Android channels", next: ["get_step_session_bundle", "step_usb_pull_and_ingest"] },
     { name: "get_step_session_bundle", input: { sessionId: "required 叶儿粑 session ID or code" }, effect: "read one session's complete STEP transfers, audio recording segments, and element encounters", next: ["get_draft", "list_session_recordings", "process_session_recording"] },
-    { name: "analyze_transcript", input: { sessionId: "required", rawText: "classroom transcript", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "create a reviewable transcript draft using the configured model", next: ["get_transcript_workspace", "review_transcript_draft"] },
+    { name: "analyze_transcript", input: { chunks:"外部助教按顺序提交候选及原文引用",sessionId: "required", rawText: "classroom transcript", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "create a reviewable transcript draft using the configured model", next: ["get_transcript_workspace", "review_transcript_draft"] },
     { name: "save_transcript_edits", input: { sessionId: "required", draftId: "required", edits: "complete reviewed candidates" }, effect: "revise pending transcript candidates without changing confirmed facts", next: ["get_transcript_workspace", "review_transcript_draft"] },
     { name: "review_transcript_draft", input: { draftId: "required", action: "confirm | reject", expectedFingerprint: "from current draft", edits: "optional complete candidates" }, effect: "confirm or reject a transcript draft with source revision protection", next: ["get_transcript_workspace", "list_session_facts"] },
     { name: "get_teaching_summary", input: { request: "session or date scope and communication flag" }, effect: "read deterministic facts and valid cached teacher analysis", next: ["generate_teaching_summary", "list_observations"] },
@@ -284,7 +286,7 @@ export const agentCapabilities = {
     { name: "save_checkpoint_assessments", input: { sessionId: "CHECKPOINT session ID", results: "1..100 raw results or absence states" }, effect: "save raw scores and derived A in one transaction; same-value retry is unchanged", next: ["get_checkpoint_assessments"] },
     { name: "update_session_configuration", input: { sessionId: "required", expectedConfigFingerprint: "fingerprint from get_session", config: "session type, label, disabled metrics or descriptors" }, effect: "update session configuration if its fingerprint is current; existing facts constrain type changes", next: ["get_session"] },
     { name: "list_drafts", input: { status: "pending | confirmed | rejected | superseded, default pending", semesterId: "optional", classId: "optional with semesterId", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read a bounded review queue without raw text", next: ["get_draft"] },
-    { name: "parse_classroom_text", input: { sessionCode: "required regular class session", requestKey: "stable retry identity", rawText: "teacher classroom notes", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "parse natural-language classroom notes into one recoverable pending draft; no teaching fact is written before review", next: ["get_draft", "review_draft"] },
+    { name: "parse_classroom_text", input: { parsedResult:"助教根据原文提取的候选，仅提及的学生",sessionCode: "required regular class session", requestKey: "stable retry identity", rawText: "teacher classroom notes", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "parse natural-language classroom notes into one recoverable pending draft; no teaching fact is written before review", next: ["get_draft", "review_draft"] },
     { name: "get_draft", input: { draftId: "required" }, effect: "read one draft with raw text, parsed result and fingerprint", next: ["review_draft"] },
     { name: "review_draft", input: { draftId: "required", action: "confirm | reject", expectedFingerprint: "fingerprint from get_draft", edits: "optional reviewed structured result for pending confirmation" }, effect: "confirm or reject a pending draft once; re-read after an uncertain response", next: ["get_draft", "list_session_facts"] },
     { name: "list_observations", input: { semesterId: "optional", classId: "optional with semesterId", studentIds: "optional 1..100 IDs", statuses: "optional new | read | deferred | handled | ignored", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read confirmed teacher communication observations with their evidence", next: ["get_observation"] },
@@ -300,7 +302,7 @@ export const agentCapabilities = {
     { name: "confirm_intake", input: { runId: "required", studentIds: "explicit active roster IDs" }, effect: "confirm only an issue-free run and its explicit recipient scope", next: ["create_plan"] },
     { name: "create_plan", input: { runId: "single confirmed run ID (or use runIds)", runIds: "1..20 confirmed class intake run IDs for one multi-session student plan", requestKey: "stable retry identity", type: "feedback type", outputRequirement: "teacher-delegated instruction", generationApproach: "restricted | free" }, effect: "create or reuse one frozen plan", next: ["get_feedback_items", "get_plan", "start_generation"] },
     { name: "list_plans", input: { semesterId: "optional", classId: "optional", sessionId: "optional", studentId: "optional", date: "YYYY-MM-DD, optional", status: "optional", archived: "default false", type: "optional feedback type", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read bounded plan history summaries without final text", next: ["get_plan", "get_plan_item"] },
-    { name: "get_plan", input: { planId: "required", includeText: "optional, false by default" }, effect: "read current result and progress", next: ["start_generation", "pause_generation", "continue_generation", "retry_generation", "get_plan_item"] },
+    { name: "get_plan", input: { planId: "required", includeText: "optional, false by default" }, effect: "read current result and progress", next: ["get_feedback_items", "pause_generation", "continue_generation", "retry_generation", "get_plan_item"] },
     { name: "update_plan_draft", input: { planId: "required", patch: "draft changes with expectedPlanRevision from get_plan" }, effect: "revise plan scope or generation settings before generation freezes it", next: ["get_plan"] },
     { name: "rename_plan", input: { planId: "required", expectedPlanRevision: "revision from get_plan", displayName: "new plan name" }, effect: "rename a plan at the read revision; same-name retry is unchanged", next: ["get_plan"] },
     { name: "clone_plan_draft", input: { planId: "source plan", requestKey: "stable retry identity", expectedPlanRevision: "revision from get_plan", displayName: "optional", generationApproach: "required when copying a legacy plan" }, effect: "create one new draft from frozen facts and settings, without generated text or approvals", next: ["get_plan", "update_plan_draft"] },

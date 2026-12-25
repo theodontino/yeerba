@@ -1,4 +1,5 @@
 "use client";
+import {useBuiltinFallback,AgentHandoff} from "@/features/system/AgentHandoff";
 import { useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import { Button } from "@/components/ui";
@@ -29,6 +30,7 @@ export function RecordingIntake({
   open: (id: string) => void;
   disabled: boolean;
 }) {
+  const fallback=useBuiltinFallback();
   const [rows, set] = useState<Recording[]>([]),
     [busy, wait] = useState(false),
     [message, say] = useState("");
@@ -90,14 +92,15 @@ export function RecordingIntake({
               仅本机转写
             </Button>
           )}
-          {["ready", "failed", "transcribed"].includes(r.status) && (
+          {r.status==="transcribed"&&<AgentHandoff label="复制课堂整理任务" task={"请读取叶儿粑录音 "+r.id+" 的全部转写分块，按原文证据整理实际教学进度、方法、作业和点名事件，交回待审草稿。存疑处留待核，不推断考勤或掌握度，不审批。"}/>}
+          {fallback&&["ready", "failed", "transcribed"].includes(r.status) && (
             <Button
               disabled={busy || disabled}
               onClick={() => void run(r.id, false)}
             >
               {r.status === "transcribed"
-                ? "用内置模型整理"
-                : "本机转写并用内置模型整理"}
+                ? "用备用模型整理"
+                : "本机转写并用备用模型整理"}
             </Button>
           )}
           {r.transcriptDraftId && (

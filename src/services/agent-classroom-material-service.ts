@@ -1,7 +1,7 @@
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { draftFingerprint } from "@/lib/draft-fingerprint";
-import { TranscriptAnalysisSchema } from "@/lib/classroom-transcript";
+import { splitTranscript,TranscriptAnalysisSchema } from "@/lib/classroom-transcript";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
 import { getTranscriptWorkspace, analyzeClassroomTranscript, saveTranscriptEdits } from "@/services/classroom-transcript-service";
@@ -68,7 +68,12 @@ export async function runAgentClassroomMaterialOperation(input: MaterialOperatio
       ["analyze_transcript", "save_transcript_edits", "review_transcript_draft"]);
     }
     if (input.operation === "analyze_transcript") {
-      const draft = await analyzeClassroomTranscript(input.sessionId, input.rawText);
+      const parts=input.chunks;
+      if(parts&&(parts.length!==splitTranscript(input.rawText).length||parts.some((p,i)=>p.index!==i)))
+        throw new ServiceError("请按原文分块顺序交回课堂整理结果",400);
+      let index=0;
+      const draft = await analyzeClassroomTranscript(input.sessionId, input.rawText,prisma,
+        parts?async()=>{const part=parts[index++];return {lessonFacts:part.lessonFacts,studentEvents:part.studentEvents}}:undefined);
       await audit(input.operation, "DraftRecord", draft.id);
       return result(input.operation, { draftId: draft.id, sessionCode: draft.sessionCode, status: draft.status,
         analysisState: draft.analysis.state }, ["get_transcript_workspace"], draft.analysis.state !== "ready");
@@ -92,7 +97,7 @@ export async function runAgentClassroomMaterialOperation(input: MaterialOperatio
         warnings: reviewed.warnings ?? [] }, ["get_transcript_workspace", "list_session_facts"], Boolean(reviewed.warnings?.length));
     }
     if (input.operation === "get_teaching_summary") {
-      return result(input.operation, await getTeachingSummary(input.request), ["generate_teaching_summary", "list_observations"]);
+      return result(input.operation, await getTeachingSummary(input.request), ["list_session_facts", "list_observations"]);
     }
     const summary = await generateTeachingSummary(input.request);
     await audit(input.operation, "TeachingSummary", input.request.scope.type === "session"

@@ -244,3 +244,9 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 4. 运行 `npm run bank -- lesson-word student|teacher <output.docx> <sessionId> [revision]` 导出已保存教案的学生版或教师版（导出前会对全部槽位的锁定版本重跑上述核查，任一槽位失效或同步课未确认先备范围时均拒绝导出并返回 409；备选清单另用 `shortlist-word`）。学生讲义导出受严格资产与公式边界约束：`image_semantics` 仅用于核查题图在讲义中的可读性与图意（不用于对学生手写答卷做 OCR 扫描），学生版讲义拒绝嵌入 `response_crop`、`page_raster`、`source_material` 等作答裁剪或整页原卷资产，也拒绝未经教师核验或标为 `unreadable_diagram` 的题图以及 `[IMAGE]`/`[原图]`/`[SEE_IMAGE]`/`[OCR待补]` 等未解析占位符；公式方面直接阻断 `[FORMULA]`/`[UNRECOVERABLE_FORMULA]`，Word 排版仅解析由 `$...$`、`$$...$$`、`\( ... \)`、`\[ ... \]` 显式定界的 LaTeX/mhchem 公式，遇到未闭合定界符、悬空 `\)`/`\]`、未闭合花括号或不支持的命令时直接以 400 失败（fail closed），未加定界符的裸/歧义 LaTeX 片段不会被启发式猜成公式（需显式定界，若含悬空定界符或占位符同样触发阻断）。教案保存与导出均不代表已上课；课后需先用 `review_lesson`（`action: "get"`）核对计划槽位，再在宿主实际取得教师确认后用 `action: "confirm"`（必须提供 `teacherConfirmed: true`、`items` 和 `requestKey`；`teacherConfirmed: true` 为调用方声明而非独立真人身份凭据）一次性记录实际使用、跳过或换题，学生作答另走 `record_question_responses`。
 
 本机 HTTP 和 Agent 共用单教师权限。get_fixed_report 提供 viewId 时使用收藏范围，不能用临时 filters 缩小授权。受限服务调用拒绝冻结快照和不能安全重算的实时视图。
+
+## 批改与课堂分析
+
+通过 grade_papers 的 list、read、page、submit 依次定位已共享批次、读取评分依据、取得待判图、按页提交建议。需要收取答题卡时用 student_track_intake 的 sheets，传 batchId 与授权的 paths。勿以 import 导入学生作答。教师可随时撤回共享。使用 item 的 no 精确对应定稿题号。工具没有批量批准、登记学生和改动已确认成绩的权限。
+
+默认使用外部助教。录音只转写后使用 read_recording_chunk 和 submit_recording_analysis。口述原文可附 parsedResult，逐字稿可附 chunks。反馈使用 get_feedback_items 和 submit_feedback_drafts。教师未启用兼容备用时，涉及内置生成的旧请求返回引导，不应重试。

@@ -1,3 +1,4 @@
+import {requireBuiltin} from "@/lib/analysis-mode";
 import { getFeedbackGenerationCapacity } from "@/services/feedback-plan/generation";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -159,6 +160,7 @@ export async function POST(request: NextRequest, context: Context) {
         },
       });
     }
+    if (["start_generation","continue_generation","retry_generation","retry_with_free"].includes(String(body.action))) requireBuiltin();
     if (body.action === "start_generation") {
       const itemIds = Array.isArray(body.itemIds) ? body.itemIds.filter((value): value is string => typeof value === "string") : undefined;
       const assessmentEvidence = FeedbackPlanAssessmentEvidenceSchema.safeParse(body.assessmentEvidence ?? {});

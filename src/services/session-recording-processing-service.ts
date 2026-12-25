@@ -1,3 +1,4 @@
+import {builtinEnabled,requireBuiltin} from "@/lib/analysis-mode";
 import { promises as fs } from "node:fs";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -66,9 +67,11 @@ export async function processSessionRecording(
   } = {},
   db: PrismaClient = prisma,
 ) {
+  const transcribeOnly = options.transcribeOnly ?? (!options.analyze && !builtinEnabled());
+  if (!transcribeOnly && !options.analyze) requireBuiltin();
   const recording = await getSessionRecording(recordingId, db);
   if (recording.status === "review_pending" || recording.status === "completed") return recording;
-  if (options.transcribeOnly && recording.status === "transcribed") return recording;
+  if (transcribeOnly && recording.status === "transcribed") return recording;
   if (recording.receivedSegments !== recording.totalSegments || recording.status === "receiving") {
     throw new ServiceError("录音分片尚未收齐，不能开始处理", 409);
   }
@@ -101,7 +104,7 @@ export async function processSessionRecording(
     }
     const transcript = cached?.transcript ?? transcriptParts.join("\n\n");
     if (!cached) await db.recordingTranscript.create({ data: { recordingId, transcript } });
-    if (options.transcribeOnly) {
+    if (transcribeOnly) {
       await db.sessionRecording.update({ where: { id: recordingId }, data: { status: "transcribed" } });
       return getSessionRecording(recordingId, db);
     }

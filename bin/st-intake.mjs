@@ -8,9 +8,10 @@ import path from "node:path";
 const formats={pdf:"application/pdf",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg"};
 export const intakeTool={
   name:"student_track_intake",
-  description:"批量收题与按小问核对。跨会话选题先用 find + query 查所有已共享候选，翻页带 revision。将命中的 target 原样传给 inspect，核对原题、答案和缺口。刚上传的私有卷仅用 find + materialId + query 在当前连接查询。已授权目录或 WCG file-stage 已选附件直接 import，其他附件先放副本到 inbox。试卷与解析卷一起交。默认本机 Qwen 整理，mode=agent 可自己领。status 不传编号查本次整批，take 领余题，submit 按 ticket 交回，release 归还，local 续跑，pause 暂停。只到教师待审。",
+  description:"已作答扫描件只用 sheets + batchId + paths，勿用 import。批量收题与按小问核对。跨会话选题先用 find + query 查所有已共享候选，翻页带 revision。将命中的 target 原样传给 inspect，核对原题、答案和缺口。刚上传的私有卷仅用 find + materialId + query 在当前连接查询。已授权目录或 WCG file-stage 已选附件直接 import，其他附件先放副本到 inbox。试卷与解析卷一起交。默认本机 Qwen 整理，mode=agent 可自己领。status 不传编号查本次整批，take 领余题，submit 按 ticket 交回，release 归还，local 续跑，pause 暂停。只到教师待审。",
   inputSchema:{type:"object",additionalProperties:false,required:["action"],properties:{
-    action:{type:"string",enum:["inbox","import","status","take","submit","release","local","pause","find","inspect","suggest"]},
+    batchId:{type:"string",description:"已共享的收卷批次 ID。先用 grade_papers list 查看。"},
+    action:{type:"string",enum:["inbox","sheets","import","status","take","submit","release","local","pause","find","inspect","suggest"]},
     suggestion:{type:"object",additionalProperties:false,required:["field","reason","proposedText"],description:"教师明确委托时，suggest 连同 target 提交待核意见，原题和答案不变。",properties:{
       field:{type:"string",enum:["stem","answer","diagram","tag"]},reason:{type:"string",minLength:1,maxLength:500},proposedText:{type:"string",minLength:1,maxLength:3000}
     }},
@@ -70,6 +71,18 @@ const solution=f=>/解析|答案|详解|教师版/.test(path.basename(f));
 const pairKey=f=>path.basename(f).replace(/\.pdf$/i,"").replace(/含答案|答案解析|原卷版|题目版|学生版|解析版|教师版|详解|解析|答案|原卷|试题版|[\s()（）_—-]/g,"").normalize("NFC");
 export async function handleIntake(args,request){
   if(!args||typeof args!=="object"||(args.operation&&args.operation!=="work_question_intake"))throw error();
+  if(args.action==="sheets"){
+    if(!args.batchId||!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100)throw error();
+    const receipts=[];
+    for(const file of args.paths){
+      const form=new FormData();
+      form.append("kind","answer-sheets");form.append("batchId",args.batchId);form.append("file",await read(file));
+      const res=await request("POST",form,180000);
+      if(!res.ok)return res;
+      receipts.push(res.data.resource);
+    }
+    return {ok:true,data:{batchId:args.batchId,receipts,next:"grade_papers read"}};
+  }
   if(args.action==="inbox")return {ok:true,data:{directory:await deliveryFolder(),instruction:"请宿主自行放入本次用户指定的材料副本，勿复制无关资料。用 import 传相对文件名或目录名。"}};
   if(args.action==="inspect"){
     if(!args.target||Object.keys(args).some(k=>k!=="action"&&k!=="target"))throw new Error("核对时请原样传回一条命中的 target");
