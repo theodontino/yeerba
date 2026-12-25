@@ -1,0 +1,330 @@
+import { answerNumbers } from "@/lib/question-bank/intake-analysis";
+import { createHash } from "node:crypto";
+import { inspectSharedTask, searchSharedTasks, reviewKey } from "./shared-candidate-search";
+export {reviewKey} from "./shared-candidate-search";
+import { prisma } from "@/lib/prisma";
+import { collectionOp, reviewAction, selectionOp } from "@/lib/contracts/material-review";
+import { detectStudentAnswerLeakMarkers, type ParsedQuestionCandidate } from "@/lib/question-bank/paper-parser";
+import { readQuestionAsset } from "./question-asset-storage";
+import {
+  ingestSourceMaterial,
+  parseStoredMaterialMeta,
+  type StoredMaterialPagesMeta,
+} from "./question-capture-service";
+import { ServiceError } from "./service-error";
+
+const stale = () => new ServiceError("材料已变更，请重新读取后继续", 409);
+async function load(id: string) {
+  const row = await prisma.sourceMaterial.findUnique({ where: { id } });
+  if (!row) throw new ServiceError("未找到来源材料", 404);
+  return row;
+}
+const clean = (s: string) => s.normalize("NFC").replace(/\s+/g, "");
+const titleKey = (title: string) =>
+  clean(title)
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(
+      /(含答案|答案解析|题目版|试题版|解析版|原卷版|学生版|教师版|补救|参考答案|详解|答案|解析|[()【】_—-])/g,
+      "",
+    );
+export async function companions(title: string, id: string) {
+  const key = titleKey(title);
+  if (key.length < 3) return [];
+  const rows = await prisma.sourceMaterial.findMany({
+    where: { mimeType: "application/pdf", id: { not: id } },
+    select: { id: true, title: true, pageCount: true },
+    orderBy: { title: "asc" },
+  });
+  return rows.filter((x) => titleKey(x.title) === key && /解析|答案|详解|教师版/.test(x.title)).slice(0, 20);
+}
+
+export function pairQuestions(base: ParsedQuestionCandidate[], solution: ParsedQuestionCandidate[]) {
+  const signature = (q: ParsedQuestionCandidate) =>
+    JSON.stringify([q.questionNo, clean(q.sharedStemText ?? ""), clean(q.stemText), q.options.map(clean)]);
+  if (
+    !base.length ||
+    base.length !== solution.length ||
+    new Set(base.map((q) => q.questionNo)).size !== base.length ||
+    base.some(
+      (q, i) =>
+        !q.stemText.trim() ||
+        signature(q) !== signature(solution[i]) ||
+        q.hasLeakMarkers ||
+        solution[i].hasLeakMarkers ||
+        q.requiresManualCrop ||
+        solution[i].requiresManualCrop,
+    )
+  )
+    throw new ServiceError("两份材料的题序、题干或选项不一致，已保留各自原件，请分别核对。", 409);
+  if (!solution.some((q) => q.answerText?.trim())) throw new ServiceError("未找到可对应的答案，暂不关联", 409);
+  return base.map((q, i) => {
+    const sol = solution[i];
+    if (!sol.answerText?.trim()) return q;
+    if (
+      (q.answerText && clean(q.answerText) !== clean(sol.answerText)) ||
+      (q.analysisText && clean(q.analysisText) !== clean(sol.analysisText ?? ""))
+    )
+      throw new ServiceError("已有答案不同，请保留原稿并人工核对", 409);
+    return {
+      ...q,
+      answerText: sol.answerText,
+      analysisText: sol.analysisText,
+      answerTop: sol.answerTop,
+      answerPages: sol.answerPages ?? ([sol.pageStart, sol.pageEnd] as [number, number]),
+      analysisStatus: sol.analysisStatus,
+      reviewRequired: true,
+    };
+  });
+}
+
+async function ensureParsed(row: Awaited<ReturnType<typeof load>>) {
+  const prior = parseStoredMaterialMeta(row.pagesJson);
+  if (prior.questions.length) return row;
+  if (row.mimeType !== "application/pdf") throw new ServiceError("当前仅支持继续识别已归档的 PDF", 400);
+  if (prior.review || prior.intake) throw stale();
+  const { buffer } = await readQuestionAsset(row.fileAssetId);
+  if (createHash("sha256").update(buffer).digest("hex") !== row.sha256)
+    throw new ServiceError("原件校验失败，请核对文件", 409);
+  const parsed = await ingestSourceMaterial({
+    title: row.title,
+    mimeType: row.mimeType,
+    ensureRasters: true,
+    buffer,
+  });
+  if (parsed.material.id !== row.id) throw stale();
+  const next = await load(row.id);
+  if (!parseStoredMaterialMeta(next.pagesJson).questions.length)
+    throw new ServiceError("未识别到大题，请核对原件、OCR 或人工定位", 409);
+  return next;
+}
+function validateNos(meta: StoredMaterialPagesMeta) {
+  const nos = meta.questions.map((q) => q.questionNo);
+  if (!nos.length || new Set(nos).size !== nos.length)
+    throw new ServiceError("题号缺失或重号，请重新识别后核对", 409);
+  return nos;
+}
+export async function updateReview(id: string, raw: unknown) {
+  const input = reviewAction.parse(raw);
+  let row = await load(id);
+  if (reviewKey(row.pagesJson) !== input.revision) throw stale();
+  if (input.action === "prepare") {
+    const old = parseStoredMaterialMeta(row.pagesJson);
+    if (input.answerId && row.mimeType !== "application/pdf")
+      throw new ServiceError("仅支持 PDF 解析卷配对", 400);
+    if (input.answerId === id) throw new ServiceError("请选另一份材料作为解析", 400);
+    if (input.answerId && old.review?.companion?.id === input.answerId)
+      return { count: old.questions.length, revision: input.revision };
+    if (input.answerId && (await prisma.questionSourceAppearance.count({ where: { materialId: id } })))
+      throw new ServiceError("此材料已有正式题目，请在题库中核对答案", 409);
+    if (input.answerId && (old.review?.saved?.length || old.review?.companion))
+      throw new ServiceError("已有手工修订或解析配对，不能覆盖", 409);
+    row = await ensureParsed(row);
+    if (!input.answerId)
+      return {
+        count: parseStoredMaterialMeta(row.pagesJson).questions.length,
+        revision: reviewKey(row.pagesJson),
+      };
+  }
+  const meta = parseStoredMaterialMeta(row.pagesJson);
+  const nos = validateNos(meta);
+  if(input.action==="closeCheck"){
+    if(!meta.review?.checks?.[input.index])throw stale();
+    const stored=JSON.parse(row.pagesJson);
+    stored.review.checks.splice(input.index,1);
+    const pagesJson=JSON.stringify(stored);
+    const saved=await prisma.sourceMaterial.updateMany({where:{id,pagesJson:row.pagesJson},data:{pagesJson}});
+    if(!saved.count)throw stale();
+    return {count:nos.length,revision:reviewKey(pagesJson)};
+  }
+  const review = { ...meta.review, updatedAt: new Date().toISOString(), shared: false };
+  if (review.proposal && input.action !== "share" && input.action !== "decide") review.proposal.outdated = true;
+  if (input.action === "decide") {
+    if (!review.proposal) throw stale();
+    if (input.adopt) {
+      if (review.proposal.outdated) throw stale();
+      review.sequence = review.proposal.items.map((i) => i.no);
+      review.adopted = review.proposal.items;
+    } else review.shared = !!meta.review?.shared;
+    delete review.proposal;
+  } else if (input.action === "prepare" && input.answerId) {
+    if (meta.intake?.suggestions && Object.keys(meta.intake.suggestions).length)
+      throw new ServiceError("请先处理已交回的标注建议，再匹配解析", 409);
+    if (meta.review?.saved?.length || meta.review?.companion) throw stale();
+    const target = await load(input.answerId);
+    if (target.mimeType !== "application/pdf") throw new ServiceError("请选择 PDF 解析卷", 400);
+    const peer = await ensureParsed(target);
+    const parsed = parseStoredMaterialMeta(peer.pagesJson);
+    if (parsed.review?.companion || parsed.review?.saved?.length)
+      throw new ServiceError("解析卷已人工调整或关联其他来源，请核对原件", 409);
+    meta.questions = pairQuestions(meta.questions, parsed.questions);
+    review.companion = { id: peer.id, title: peer.title, fileAssetId: peer.fileAssetId, sha256: peer.sha256 };
+  } else if (input.action === "edit") {
+    const saved = new Set(review.saved);
+    const taken = await prisma.questionSourceAppearance.findMany({
+      where: { materialId: id },
+      select: { questionNo: true },
+    });
+    if (new Set(input.items.map((i) => i.questionNo)).size !== input.items.length)
+      throw new ServiceError("同一题不能重复提交", 400);
+    for (const { focus, ...item } of input.items) {
+      const q = meta.questions.find((q) => q.questionNo === item.questionNo);
+      if (!q || taken.some((t) => t.questionNo === item.questionNo)) throw stale();
+      if (
+        detectStudentAnswerLeakMarkers(
+          [focus, item.sharedStemText, item.stemText, ...item.options, item.answerText, item.analysisText].join(
+            "\n",
+          ),
+        ).length
+      )
+        throw new ServiceError("候选含学生信息，请先移除", 400);
+      const contentChanged =
+        item.stemText !== q.stemText ||
+        item.analysisText !== q.analysisText ||
+        item.answerText !== q.answerText ||
+        (item.sharedStemText !== undefined && item.sharedStemText !== q.sharedStemText) ||
+        JSON.stringify(item.options) !== JSON.stringify(q.options);
+      if (contentChanged && meta.intake?.work) delete meta.intake.work[item.questionNo];
+      if (contentChanged && meta.intake?.suggestions) delete meta.intake.suggestions[item.questionNo];
+      if (contentChanged && meta.intake?.notes?.[item.questionNo]) {
+        const note = meta.intake.notes[item.questionNo];
+        note.imageNotes = [];
+        note.duplicate = null;
+        if (!note.labels.some((t) => t.dimension === "prerequisite_knowledge")) note.noPrerequisites = false;
+      }
+      if (item.sharedStemText !== undefined) q.hasSharedStem = !!item.sharedStemText;
+      Object.assign(q, item, {
+        reviewRequired: true,
+        analysisStatus: item.answerText && item.analysisText ? "complete" : "pending_supplement",
+      });
+      if (focus !== undefined) review.focus = { ...review.focus, [item.questionNo]: focus };
+      review.lastEdited = item.questionNo;
+      saved.add(item.questionNo);
+    }
+    review.saved = [...saved];
+  } else if (input.action === "sequence") {
+    if (
+      input.sequence.some((no) => !nos.includes(no)) ||
+      new Set(input.sequence).size !== input.sequence.length
+    )
+      throw stale();
+    review.sequence = input.sequence;
+  } else if (input.action === "share") {
+    if (
+      input.shared &&
+      (detectStudentAnswerLeakMarkers(
+        [row.title, review.companion?.title, ...Object.values(review.focus ?? {})].join("\n"),
+      ).length ||
+        meta.questions.some(
+          (q) =>
+            q.hasLeakMarkers ||
+            detectStudentAnswerLeakMarkers(
+              [q.sharedStemText, q.stemText, ...q.options, q.answerText, q.analysisText].join("\n"),
+            ).length,
+        ))
+    )
+      throw new ServiceError("检测到学生信息，请勿共享此材料", 400);
+    review.shared = input.shared;
+  }
+  const pagesJson = JSON.stringify({ ...meta, review });
+  const changed = await prisma.sourceMaterial.updateMany({
+    where: { id, pagesJson: row.pagesJson },
+    data: { pagesJson },
+  });
+  if (!changed.count) throw stale();
+  return { count: nos.length, revision: reviewKey(pagesJson) };
+}
+
+// Only the host submission path can create an unreviewed recommendation.
+// It cannot change the teacher's chosen order or the question text.
+export async function submitSelection(raw: unknown) {
+  const input = selectionOp.parse(raw);
+  const row = await load(input.materialId),
+    meta = parseStoredMaterialMeta(row.pagesJson);
+  const review = meta.review;
+  if (!review?.shared) throw new ServiceError("该材料未向助教共享", 403);
+  const pending = review.proposal;
+  if (
+    pending?.fromRevision === input.revision &&
+    !pending.outdated &&
+    JSON.stringify(input.items) === JSON.stringify(pending.items)
+  )
+    return { state: "pending", count: input.items.length, deduplicated: true, materialId: row.id };
+  if (input.revision !== reviewKey(row.pagesJson)) throw stale();
+  if (pending) throw new ServiceError("已有一份待核对选题，请先由教师处理", 409);
+  const allowed = new Set(review.sequence ?? validateNos(meta));
+  for (const item of input.items) {
+    if (!allowed.delete(item.no)) throw new ServiceError("只能选用已共享的原题号，每题限一次", 400);
+    if (detectStudentAnswerLeakMarkers([item.focus, item.reason].join("\n")).length)
+      throw new ServiceError("请移除学生信息", 400);
+  }
+  review.proposal = { items: input.items, fromRevision: input.revision };
+  const changed = await prisma.sourceMaterial.updateMany({
+    where: { id: row.id, pagesJson: row.pagesJson },
+    data: { pagesJson: JSON.stringify(meta) },
+  });
+  if (!changed.count) throw stale();
+  return { state: "pending", count: input.items.length, deduplicated: false, materialId: row.id };
+}
+export async function readCollection(raw: unknown) {
+  const input = collectionOp.parse(raw);
+  if (input.target) {
+    if (input.search || input.query || input.materialId || input.revision || input.offset)
+      throw new ServiceError("核对时只传回命中的 target，不混用其他查询条件", 400);
+    return inspectSharedTask(input.target);
+  }
+  if (input.query) {
+    if (input.search) throw new ServiceError("查询设问用 query，查询材料名称用 search", 400);
+    return searchSharedTasks(input.query,input.offset,input.limit,input.revision,input.materialId);
+  }
+  if (!input.materialId) {
+    const rows = await prisma.$queryRaw<Array<{ id: string; title: string; count: bigint }>>`
+   SELECT id,title,coalesce(json_array_length(pagesJson,'$.review.sequence'),json_array_length(pagesJson,'$.questions')) AS count FROM SourceMaterial
+   WHERE CASE WHEN json_valid(pagesJson) THEN json_extract(pagesJson,'$.review.shared')=1 ELSE 0 END
+     AND (instr(lower(title),lower(${input.search ?? ""}))>0 OR EXISTS (
+       SELECT 1 FROM json_each(pagesJson,'$.review.focus') f
+       WHERE instr(lower(f.value),lower(${input.search ?? ""}))>0 AND (json_type(pagesJson,'$.review.sequence') IS NULL
+         OR f.key IN (SELECT value FROM json_each(pagesJson,'$.review.sequence')))))
+   ORDER BY title,id LIMIT ${input.limit + 1} OFFSET ${input.offset}`;
+    return {
+      items: rows.slice(0, input.limit).map((r) => ({ ...r, count: Number(r.count) })),
+      nextOffset: rows.length > input.limit ? input.offset + input.limit : null,
+    };
+  }
+  const row = await load(input.materialId),
+    meta = parseStoredMaterialMeta(row.pagesJson);
+  if (!meta.review?.shared) throw new ServiceError("该材料未向助教共享", 403);
+  if (input.revision && input.revision !== reviewKey(row.pagesJson)) throw stale();
+  const byNo = new Map(meta.questions.map((q) => [q.questionNo, q]));
+  const sequence = meta.review.sequence ?? validateNos(meta);
+  const questions = sequence.slice(input.offset, input.offset + input.limit).map((no) => {
+    const q = byNo.get(no);
+    if (!q) throw stale();
+    return {
+      no,
+      parts: answerNumbers(q),
+      focus: meta.review?.focus?.[no],
+      annotationPending: Boolean(meta.intake?.suggestions?.[no]),
+      stem: q.stemText,
+      sharedStem: q.sharedStemText,
+      options: q.options,
+      answer: q.answerText,
+      analysis: q.analysisText,
+      pages: [q.pageStart, q.pageEnd],
+      answerPages: q.answerPages,
+      needsVisualReview: !!(q.visualCount || q.diagramRefs.length || q.requiresManualCrop),
+      edited: meta.review?.saved?.includes(no) ?? false,
+    };
+  });
+  return {
+    materialId: row.id,
+    title: row.title,
+    revision: reviewKey(row.pagesJson),
+    status: "review_only",
+    hasPendingSelection: !!meta.review.proposal,
+    notice: "文字由原件提取，公式上下标、箭头及配图均需核对原页。选用小问为备课备注，不代表教师核验。",
+    answerSource: meta.review.companion?.title,
+    sequence,
+    questions,
+    nextOffset: input.offset + questions.length < sequence.length ? input.offset + questions.length : null,
+  };
+}

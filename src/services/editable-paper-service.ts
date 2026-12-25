@@ -1,0 +1,197 @@
+import {randomUUID} from "node:crypto";
+import {z} from "zod";
+import type {Prisma,PrismaClient} from "@/generated/prisma/client";
+import {paperDraftOp,paperBody,savePaperDraft,approvePaperDraft,paperItem,
+  type DraftView,type DraftBody,type DraftItem,type PaperDraftOp} from "@/lib/contracts/editable-paper";
+import {composePaper,digest} from "./paper-composition";
+import {ServiceError} from "./service-error";
+import {imageRefs} from "@/lib/question-bank/paper-images";
+import {printPaper} from "./paper-print";
+
+// A distinct namespace keeps legacy whole-question baskets readable without migration.
+// The source pins protect the originals. The full paper is an immutable basket snapshot.
+export const EDITOR_OWNER="local_teacher:editable";
+const ownerKey=EDITOR_OWNER;
+type DB=PrismaClient|Prisma.TransactionClient;
+type Author=DraftView["author"];
+type Snapshot={shared:boolean;author:Author;body:DraftBody;changed:string[];sourceDigest:string;issues:DraftView["issues"]};
+const conflict=(message:string):never=>{throw new ServiceError(message,409)};
+const fail=(message:string):never=>{throw new ServiceError(message,400)};
+const pathFor=(id:string)=>"/questions/library?draft="+encodeURIComponent(id);
+const pinFields={questionId:true,versionId:true,versionHash:true,position:true,sourceRefsJson:true} as const;
+const pins={select:pinFields,orderBy:{position:"asc" as const}};
+const basketKeyOf=(id:string)=>"editable-"+id;
+const hashOf=(key:string,revision:number,selectionJson:string,items:unknown)=>digest({key,revision,selectionJson,items});
+const latest=(db:DB,id:string)=>db.questionBasketRevision.findFirst({
+  where:{ownerKey,basketKey:basketKeyOf(id)},orderBy:{revision:"desc"},include:{items:pins},
+});
+type Row=NonNullable<Awaited<ReturnType<typeof latest>>>;
+function snap(row:Row):Snapshot {
+  if(hashOf(row.basketKey,row.revision,row.selectionJson,row.items)!==row.contentHash)conflict("当前组卷快照校验失败，请打开其他修订");
+  return JSON.parse(row.selectionJson);
+}
+function visible(row:Row|null,actor:Author):Row{
+  if(!row||(actor==="agent"&&!snap(row).shared))throw new ServiceError("未找到可访问的组卷草稿",404);
+  return row;
+}
+const summary=(row:Row,s:Snapshot,paperId:string|null)=>{
+  const draftId=row.basketKey.slice("editable-".length);
+  return {draftId,revision:row.revision,title:row.title,shared:s.shared,author:s.author,count:s.body.items.length,
+    points:s.body.items.reduce((v,i)=>v+i.points,0),updatedAt:row.createdAt.toISOString(),paperId,url:pathFor(draftId)};
+};
+async function display(db:DB,row:Row):Promise<DraftView>{
+  const s=snap(row);
+  const current=await composePaper(db,s.body);
+  if(digest(current.rows)!==digest(row.items)||current.sourceDigest!==s.sourceDigest)
+    conflict("来源版本、图片或出处有变动，请重新核对");
+  const paper=await db.paperSetRevision.findFirst({where:{ownerKey,basketRevisionId:row.id}});
+  const issues=current.issues.map((i,index)=>({...i,warnings:[...new Set([...i.warnings,...s.issues[index].warnings])]}));
+  return {...summary(row,s,paper?.id??null),body:s.body,changed:s.changed,issues,
+    sources:current.sources,digest:digest([row.contentHash,issues])};
+}
+export async function listDrafts(db:DB,actor:Author,search="",offset=0,limit=50) {
+  const keys=await db.questionBasketRevision.groupBy({by:["basketKey"],where:{ownerKey},_max:{revision:true}});
+  const rows:Row[]=[];
+  for(let i=0;i<keys.length;i+=100)rows.push(...await db.questionBasketRevision.findMany({
+    where:{ownerKey,OR:keys.slice(i,i+100).map(a=>({basketKey:a.basketKey,revision:a._max.revision!}))},
+    include:{items:pins},
+  }));
+  const matches=rows.sort((a,b)=>+b.createdAt-+a.createdAt).filter(row=>{
+    const s=snap(row);
+    return (actor==="teacher"||s.shared)&&[row.title,s.body.instructions,...s.body.items.flatMap(i=>[i.title,i.stem])]
+      .some(x=>x.toLowerCase().includes(search.trim().toLowerCase()));
+  });
+  const page=matches.slice(offset,offset+limit);
+  const published=await db.paperSetRevision.findMany({where:{ownerKey,basketRevisionId:{in:page.map(r=>r.id)}}});
+  return {total:matches.length,items:page.map(r=>summary(r,snap(r),published.find(p=>p.basketRevisionId===r.id)?.id??null))};
+}
+export async function readDraft(db:DB,id:string,actor:Author,revision?:number){
+  const last=visible(await latest(db,id),actor);
+  const row=revision===undefined?last:visible(await db.questionBasketRevision.findFirst({
+    where:{ownerKey,basketKey:last.basketKey,revision},include:{items:pins},
+  }),actor);
+  return {...await display(db,row),latestRevision:last.revision};
+}
+function changeItems(body:DraftBody,p:PaperDraftOp){
+  const items=body.items.slice();
+  for(const c of p.changes??[]){
+    const index=items.findIndex(i=>i.itemId===c.itemId);
+    if(c.action!=="insert"&&index<0)conflict("找不到指定卷内题目，请重新读取草稿");
+    if(c.action==="remove"){items.splice(index,1);continue}
+    if(c.action==="move"||c.action==="insert"){
+      const row=c.action==="move"?items.splice(index,1)[0]:{...paperItem.parse(c.item),itemId:randomUUID()};
+      if(c.action==="move"&&c.afterId===undefined)fail("移动请指定 afterId，null 为卷首");
+      const at=c.afterId===undefined?items.length-1:c.afterId===null?-1:items.findIndex(i=>i.itemId===c.afterId);
+      if(c.afterId&&at<0)conflict("插入位置已变化，请重新读取草稿");
+      items.splice(at+1,0,row);
+    }else{
+      if(!c.item||!Object.keys(c.item).length)fail("请传入需要改动的字段");
+      const old=items[index];
+      const next=c.action==="replace"
+        ?{title:old.title,section:old.section,points:old.points,lines:old.lines,columns:old.columns,pageBreak:old.pageBreak,...c.item}
+        :{...old,...c.item};
+      items[index]={...paperItem.parse(next),itemId:old.itemId};
+    }
+  }
+  return paperBody.parse({...body,title:p.title??body.title,instructions:p.instructions??body.instructions,minutes:p.minutes??body.minutes,items});
+}
+type Save=z.infer<typeof savePaperDraft>;
+async function write(db:PrismaClient,p:Save|PaperDraftOp,actor:Author){
+  const agent="operation" in p;
+  if(!p.requestKey)fail("写入草稿需提供 requestKey，重试沿用同一个值");
+  const requestKey="paper:"+actor+":"+p.requestKey;
+  const requestHash=digest(p);
+  return db.$transaction(async tx=>{
+    const replay=await tx.questionBasketRevision.findUnique({where:{requestKey},include:{items:pins}});
+    if(replay){
+      if(replay.ownerKey!==ownerKey||replay.requestHash!==requestHash)conflict("这个请求已用于不同的组卷内容");
+      const id=replay.basketKey.slice("editable-".length);
+      visible(await latest(tx,id),actor);
+      return display(tx,visible(replay,actor));
+    }
+    const old=p.draftId?visible(await latest(tx,p.draftId),actor):null;
+    if((p.expectedRevision??0)!==(old?.revision??0))conflict("老师或另一位助教已保存新稿，请重新读取后只改指定题");
+    const prev=old?snap(old):null;
+    const body=agent?(prev?changeItems(prev.body,p):paperBody.parse({title:p.title,minutes:p.minutes,
+      instructions:p.instructions,selection:p.selection,items:p.items})):p.body;
+    const composed=await composePaper(tx,body,prev?.body);
+    const before=new Map(prev?.body.items.map(i=>[i.itemId,i]));
+    const changed=composed.body.items.filter((i,index)=>digest(before.get(i.itemId)??null)!==digest(i)||
+      prev?.body.items[index]?.itemId!==i.itemId).map(i=>i.itemId);
+    const stored:Snapshot={author:actor,shared:agent?true:p.shared,body:composed.body,changed,sourceDigest:composed.sourceDigest,issues:composed.issues};
+    const selectionJson=JSON.stringify(stored),basketKey=old?.basketKey??basketKeyOf(randomUUID()),revision=(old?.revision??0)+1;
+    const row=await tx.questionBasketRevision.create({data:{ownerKey,basketKey,revision,requestKey,requestHash,title:body.title,selectionJson,
+      contentHash:hashOf(basketKey,revision,selectionJson,composed.rows),items:{create:composed.rows}},include:{items:pins}});
+    return display(tx,row);
+  },{timeout:30000});
+}
+export async function saveTeacherDraft(db:PrismaClient,raw:unknown){
+  return write(db,savePaperDraft.parse(raw),"teacher");
+}
+export async function agentPaperDraft(db:PrismaClient,raw:unknown){
+  const p=paperDraftOp.parse(raw);
+  if(p.items?.some(i=>i.webRef))throw new ServiceError("网页题集由教师在题库中导入后共享",403);
+  if(p.action==="list")return listDrafts(db,"agent",p.search,p.offset,p.limit);
+  if(p.action==="read"){
+    if(!p.draftId)throw new ServiceError("read 需要 draftId",400);
+    const {sources,...paper}=await readDraft(db,p.draftId,"agent",p.revision);
+    return {...paper,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
+  }
+  if(p.action==="create"&&(!p.title||!p.items?.length||p.draftId||p.expectedRevision||p.changes))fail("create 需要 title、items 和 requestKey");
+  if(p.action==="patch"&&(!p.draftId||!p.expectedRevision||p.items||p.selection||p.revision||!(p.changes?.length||p.title||p.minutes||p.instructions!==undefined)))fail("patch 需指定 draftId、expectedRevision 和 changes，不能整体覆盖或改变选题约束");
+  try{
+    const saved=await write(db,p,"agent");
+    return {draftId:saved.draftId,revision:saved.revision,title:saved.body.title,action:"draft_saved",url:saved.url,
+      items:saved.body.items.map((_,i)=>({position:i+1,...saved.issues[i]})),changed:saved.changed,
+      totalPoints:saved.body.items.reduce((s,i)=>s+i.points,0),published:false};
+  }catch(e){if(e instanceof z.ZodError)throw new ServiceError("检查草稿的标题、题目来源、分值或题面字段",400);throw e}
+}
+async function collectItem(db:DB,draftId:string,i:DraftItem,subject:string){
+  const id="paper-"+digest([draftId,i.itemId,i.kind,i.sources,i.stem,i.options,i.answer,i.analysis]);
+  if(await db.question.findUnique({where:{id}}))return id;
+  const versionId=id+"-1",status=i.answer.trim()?"complete":"pending_supplement";
+  const diagrams=[...new Set(imageRefs([i.stem,...i.options,i.answer,i.analysis].join("\n")))];
+  await db.question.create({data:{id,currentVersionId:versionId,subject,analysisStatus:status,
+    parentQuestionId:i.sources[0]?.questionId??null,
+    versions:{create:{id:versionId,versionNumber:1,stemText:i.stem,optionsJson:JSON.stringify(i.options),
+      diagramAssetIdsJson:JSON.stringify(diagrams),answerText:i.answer||null,analysisText:i.analysis||null,analysisStatus:status,
+      changeKind:i.sources.length?"adaptation":"initial_capture",createdBy:"teacher",
+      changeNote:JSON.stringify({kind:i.kind,sources:i.sources,webRef:i.webRef,draftId,itemId:i.itemId})}}}});
+  return id;
+}
+export async function approveDraft(db:PrismaClient,raw:unknown,actor:{role:string;actorId:string}){
+  if(actor.role!=="teacher"||actor.actorId!=="local_teacher")throw new ServiceError("仅教师本人可以确认出卷与收录",403);
+  const p=approvePaperDraft.parse(raw),requestKey="publish-composed:"+p.requestKey;
+  return db.$transaction(async tx=>{
+    const replay=await tx.paperSetRevision.findUnique({where:{requestKey}});
+    if(replay){
+      if(replay.ownerKey!==ownerKey||replay.requestHash!==digest(p))conflict("请求已用于另一份试卷");
+      return replay;
+    }
+    const row=visible(await latest(tx,p.draftId),"teacher");
+    if(row.revision!==p.expectedRevision)conflict("组卷草稿已更新，请先核对新稿");
+    const view=await display(tx,row);
+    if(view.digest!==p.digest)conflict("核对结果已更新，请重新检查");
+    if(view.issues.some(i=>i.blockers.length))conflict("请先处理卷面中标出的缺项");
+    if(view.paperId)conflict("本版已定稿，重新打开即可下载");
+    for(const id of new Set(p.collect)){
+      const i=view.body.items.find(x=>x.itemId===id);
+      if(!i||i.kind==="bank")throw new ServiceError("请选择本卷尚未收录的摘问、改编或原创",400);
+      await collectItem(tx,p.draftId,i,view.body.selection.subject);
+    }
+    const prior=await tx.paperSetRevision.findFirst({where:{ownerKey,paperKey:row.basketKey},orderBy:{revision:"desc"}});
+    return tx.paperSetRevision.create({data:{ownerKey,paperKey:row.basketKey,revision:(prior?.revision??0)+1,title:row.title,requestKey,
+      requestHash:digest(p),basketRevisionId:row.id,basketContentHash:row.contentHash,approvedBy:actor.actorId,approvedAt:new Date()}});
+  },{timeout:30000});
+}
+export async function exportComposedPaper(db:PrismaClient,raw:unknown,actor:{role:string;actorId:string}){
+  if(actor.role!=="teacher"||actor.actorId!=="local_teacher")throw new ServiceError("请由教师本人导出",403);
+  const p=z.strictObject({paperId:z.string().min(1),mode:z.enum(["student","teacher"])}).parse(raw);
+  const paper=await db.paperSetRevision.findFirst({where:{id:p.paperId,ownerKey}});
+  if(!paper)throw new ServiceError("找不到已定稿的试卷",404);
+  const row=await db.questionBasketRevision.findFirst({where:{id:paper.basketRevisionId,ownerKey},include:{items:pins}});
+  if(!row||row.contentHash!==paper.basketContentHash)throw new ServiceError("固定试卷已变化",409);
+  const view=await display(db,row);
+  if(view.issues.some(i=>i.blockers.length))conflict("题目或图片有缺口，请查看固定版本");
+  return printPaper(view,p.mode);
+}

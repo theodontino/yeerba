@@ -1,0 +1,74 @@
+import { z } from "zod";
+
+const id = z.string().trim().min(1).max(200);
+const revision = z.string().regex(/^[a-f0-9]{64}$/);
+export const candidateEdit = z.strictObject({
+  questionNo: id,
+  focus: z.string().trim().max(160).optional(),
+  stemText: z.string().trim().min(1).max(10000),
+  sharedStemText: z.string().trim().max(10000).nullable().optional(),
+  options: z.array(z.string().trim().max(2000)).max(20),
+  answerText: z.string().trim().max(10000).nullable(),
+  analysisText: z.string().trim().max(20000).nullable(),
+});
+const proposedItem = z.strictObject({
+  no: id,
+  focus: z.string().trim().min(1).max(160),
+  reason: z.string().trim().min(1).max(320),
+});
+export const selectionOp = z.strictObject({
+  operation: z.literal("submit_question_selection"),
+  materialId: id,
+  revision,
+  items: z.array(proposedItem).min(1).max(100),
+});
+export type MaterialReview = {
+  checks?: Array<{
+    target: SharedTaskTarget;
+    suggestion: TaskSuggestion;
+    quote: string;
+    questionHash: string;
+    outdated?: boolean;
+  }>;
+  proposal?: { items: z.infer<typeof proposedItem>[]; outdated?: boolean; fromRevision: string };
+  adopted?: z.infer<typeof proposedItem>[];
+  companion?: { id: string; title: string; fileAssetId: string; sha256: string };
+  saved?: string[];
+  focus?: Record<string, string>;
+  lastEdited?: string;
+  shared?: boolean;
+  sequence?: string[];
+  updatedAt?: string;
+};
+export const reviewAction = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("decide"), adopt: z.boolean(), revision }),
+  z.strictObject({ action: z.literal("closeCheck"), index:z.int().nonnegative(), revision }),
+  z.strictObject({ action: z.literal("prepare"), revision, answerId: id.optional() }),
+  z.strictObject({ action: z.literal("edit"), revision, items: z.array(candidateEdit).min(1).max(100) }),
+  z.strictObject({ action: z.literal("share"), revision, shared: z.boolean() }),
+  z.strictObject({ action: z.literal("sequence"), revision, sequence: z.array(id).min(1).max(200) }),
+]);
+export const sharedTaskTarget = z.strictObject({
+  materialId: id,
+  revision,
+  no: id,
+  part: z.string().max(80),
+  ref: z.string().regex(/^T[1-9]\d{0,3}$/),
+});
+export type SharedTaskTarget = z.infer<typeof sharedTaskTarget>;
+export const taskSuggestion = z.strictObject({
+  field: z.enum(["stem", "answer", "diagram", "tag"]),
+  reason: z.string().trim().min(1).max(500),
+  proposedText: z.string().trim().min(1).max(3000),
+});
+export type TaskSuggestion = z.infer<typeof taskSuggestion>;
+export const collectionOp = z.strictObject({
+  operation: z.literal("get_question_collection"),
+  search: id.optional(),
+  query: z.string().trim().min(1).max(100).optional().describe("在已共享的候选中跨卷查具体设问。可用 materialId 限定单卷。"),
+  target: sharedTaskTarget.optional().describe("原样传回一条命中的 target，按当前共享范围及来源版本核对该问"),
+  revision: revision.optional(),
+  materialId: id.optional(),
+  offset: z.int().nonnegative().default(0),
+  limit: z.int().positive().max(20).default(10),
+});

@@ -1,0 +1,2252 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum Operator {
+  quickScore @map("quick-score")
+  nlReview   @map("nl-review")
+  teacher
+  system
+}
+
+enum StudentRosterStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum DraftRecordKind {
+  standard
+  replacement
+  correction
+  classroom_transcript
+}
+
+enum ClassSessionType {
+  REGULAR
+  CHECKPOINT
+}
+
+enum AssessmentStatus {
+  RECORDED
+  NOT_COLLECTED
+  ABSENT
+}
+
+// 0. 学期班级（每个学期使用独立班级实体；同编号可跨学期复用）
+model Class {
+  id         String @id @default(cuid())
+  semesterId String
+  code       String   // 班级编号，如 "G3-01"；同一学期内唯一
+  name       String?  // 班级名称，如 "高三(1)班"，可空
+  deletedAt  DateTime?
+  nextLessonNumber Int @default(1)
+
+  semester      Semester                @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+  enrollments   StudentClassEnrollment[]
+  sessions      ClassSession[]
+  feedbackPlans FeedbackPlan[]
+  teacherTasks  TeacherTask[]
+  classGroupMembership ClassGroupMembership?
+  leadingClassGroups ClassGroup[] @relation("ClassGroupLeadClass")
+  questionResponses StudentQuestionResponse[]
+  paperIntakeBatches PaperIntakeBatch[]
+
+  @@unique([semesterId, code])
+  @@index([semesterId, name])
+  @@index([deletedAt])
+}
+
+// 0b. 标签表（v0.13: 从 JSON 迁移为关联表）
+model Label {
+  id   String @id @default(cuid())
+  name String @unique
+
+  students StudentLabel[]
+}
+
+model StudentLabel {
+  studentId String
+  labelId   String
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  label   Label   @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, labelId])
+  @@index([studentId])
+  @@index([labelId])
+}
+
+// 1. 学生基础档案
+model Student {
+  evaluationEpisodeLinks EvaluationEpisodeLink[]
+  communicationAssessments CommunicationAssessment[]
+  renewalRecords RenewalRecord[]
+  teachingWorkRecords TeachingWorkRecord[]
+  schoolIdentities StudentSchoolIdentity[]
+  schoolExamResults SchoolExamResult[]
+  evaluationOpportunityWindows EvaluationOpportunityWindow[]
+  assessments EventAssessment[]
+  commitments TeachingCommitment[]
+  creditEntries CreditLedgerEntry[]
+  rewards RewardEntry[]
+  elementResetEntries ElementResetStudentEntry[]
+  id        String   @id @default(cuid())
+  name      String
+  studentId String   @unique
+  gender    String   // "男" | "女"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  enrollments     StudentClassEnrollment[]
+  studentLabels   StudentLabel[]
+  sessionMetrics  SessionMetric[]
+  events          Event[]
+  communications  Communication[]
+  attendances     Attendance[]
+  teacherObservations TeacherObservation[]
+  weComHandoffPackages WeComHandoffPackage[]
+  feedbackPlanItems FeedbackPlanItem[]
+  teacherTasks TeacherTask[]
+  communicationPreference CommunicationPreference?
+  communicationPreferenceCandidates CommunicationPreferenceCandidate[]
+  photos StudentPhoto[]
+  stepElementEncounters StepElementEncounter[]
+  questionResponses StudentQuestionResponse[]
+  paperReceipts StudentPaperReceipt[]
+
+  @@index([studentId])
+}
+
+// 1b. 学生在某学期的唯一班级归属与名单状态
+model StudentClassEnrollment {
+  id               String              @id @default(cuid())
+  studentId        String
+  semesterId       String
+  classId          String
+  rosterStatus     StudentRosterStatus @default(ACTIVE)
+  statusEffectiveAt DateTime            @default(now())
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  student  Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  semester Semester @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+  class    Class    @relation(fields: [classId], references: [id], onDelete: Restrict)
+
+  @@unique([studentId, semesterId])
+  @@index([classId, rosterStatus])
+  @@index([semesterId, rosterStatus])
+}
+
+// 2. 课次四维评分（每课次独立评分，sessionId 可空用于无课次场景）
+model SessionMetric {
+  id        String   @id @default(cuid())
+  studentId String
+  date      String   // YYYY-MM-DD，冗余字段（sessionId 可空时仍需直接绑定日期）
+  scoreA    Float?   // null = 未录入；0 是实际零分
+  scoreB    Int?
+  scoreC    Int?
+  scoreD    Int?     // 由适用课次的明确考勤计算
+  rawScore Float?
+  maxScore Float?
+  assessmentStatus AssessmentStatus?
+  conversionRuleVersion String?
+  operator  Operator // v0.12: Prisma enum
+  sessionId String?  // 关联课次（可空，NL输入等无课次场景为null）
+  createdAt DateTime @default(now())
+
+  student Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  session ClassSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, sessionId])
+}
+
+// 2b. 评分历史存档（更新前备份，追加不覆盖）
+model SessionMetricHistory {
+  id          String   @id @default(cuid())
+  metricId    String   // 原 SessionMetric.id
+  studentId   String
+  date        String
+  scoreA      Float?
+  scoreB      Int?
+  scoreC      Int?
+  scoreD      Int?
+  rawScore Float?
+  maxScore Float?
+  assessmentStatus AssessmentStatus?
+  conversionRuleVersion String?
+  sessionConfigSnapshot String?
+  operator    Operator // v0.12: Prisma enum
+  sessionId   String?
+  archivedAt  DateTime @default(now())
+  changeType  String   // "update" | "delete" | "clear"
+
+  @@index([studentId])
+  @@index([metricId])
+}
+
+// 3. 关键事件记录（绑定课次，日期从 ClassSession.date 获取）
+model Event {
+  assessments EventAssessment[]
+  id          String   @id @default(cuid())
+  studentId   String
+  sessionId   String   // 关联课次（必填）
+  type        String   // "课堂表现" | "测验成绩" | "心理状态" | "家校沟通"
+  description String
+  rawText     String   // 原始输入文本片段
+  stepBridgeSessionId String?
+  stepBridgeRevision  Int?
+  recordingId         String?
+  audioOffsetMs       Int?
+  transcriptDraftId String?
+  transcriptCandidateId String?
+  createdAt   DateTime @default(now())
+
+  student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  recording SessionRecording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, sessionId, description])
+  @@index([sessionId, stepBridgeSessionId])
+  @@unique([transcriptDraftId, transcriptCandidateId])
+}
+
+// 4. 家校沟通记录（绑定课次）
+model Communication {
+  assessments CommunicationAssessment[]
+  id        String   @id @default(cuid())
+  studentId String
+  sessionId String   // 关联课次（必填）
+  target    String   // 沟通对象，如 "父亲"、"母亲"
+  summary   String   // 内容摘要
+  // 实际沟通发生日期或日期范围；空字符串表示旧数据没有可靠的发生时间。
+  occurredAt String   @default("")
+  sourceKey String?  @unique // 外部导入的稳定去重键；手工记录为 null
+  createdAt DateTime @default(now())
+
+  student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  observationSources TeacherObservationSource[]
+  drafts DraftRecord[]
+  revisions CommunicationRevision[]
+
+  @@unique([studentId, sessionId, summary, occurredAt])
+}
+
+// 4b. 企微增量处理账本（不复制原始聊天正文）
+model WeComImportState {
+  id                  String    @id
+  initializedAfter    DateTime
+  lastSucceededUntil  DateTime?
+  activeRunId         String?
+  activeRunStartedAt  DateTime?
+  updatedAt           DateTime  @updatedAt
+}
+
+model WeComImportRun {
+  id                 String   @id
+  status             String   // running/complete/attention_required/failed/cancelled/interrupted/rolled_back
+  windowStartedAt    DateTime
+  windowEndedAt      DateTime
+  conversationCount  Int      @default(0)
+  messageCount       Int      @default(0)
+  batchCount         Int      @default(0)
+  communicationCount Int      @default(0)
+  labelCount         Int      @default(0)
+  startedAt          DateTime @default(now())
+  completedAt        DateTime?
+  rolledBackAt       DateTime?
+  cancelRequestedAt  DateTime?
+  cancelMode         String?  // "stop" | "stop_and_rollback"
+
+  operations WeComImportOperation[]
+
+  @@index([status, startedAt])
+}
+
+model WeComImportOperation {
+  id                 String   @id @default(cuid())
+  runId              String
+  batchKey           String
+  conversationId     String
+  conversationTitle  String
+  status             String   // processing/complete/needs_review/failed/split/cancelled/interrupted/ignored/rolled_back
+  messageCount       Int
+  candidateStudentIds String   @default("[]")
+  communicationCount Int      @default(0)
+  labelCount         Int      @default(0)
+  candidateJson      String?  // 仅用于失败恢复，成功入库后清空
+  extractedAt        DateTime?
+  attemptCount       Int      @default(0)
+  failureCode        String?
+  reviewReasonCodes  String?  // JSON array of non-sensitive reason codes
+  modelName          String?
+  finishReason       String?
+  promptVersion      String?
+  promptTokens       Int?
+  reasoningTokens    Int?
+  completionTokens   Int?
+  responseCharacters Int?
+  startedAt          DateTime @default(now())
+  completedAt        DateTime?
+  rolledBackAt       DateTime?
+
+  run      WeComImportRun       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  receipts WeComMessageReceipt[]
+  changes  WeComImportChange[]
+
+  @@unique([runId, batchKey])
+  @@index([runId, status])
+  @@index([status, completedAt])
+  @@index([conversationId])
+}
+
+model WeComMessageReceipt {
+  messageId      String
+  conversationId String
+  sentAt         DateTime?
+  contentHash    String
+  status         String   // "pending" | "extracting" | "imported" | "no_value" | "needs_review" | "failed" | "ignored" | "rolled_back"
+  promptVersion  String
+  operationId    String?
+  processedAt    DateTime?
+  lastError      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  operation WeComImportOperation? @relation(fields: [operationId], references: [id], onDelete: SetNull)
+
+  @@id([conversationId, messageId])
+  @@index([conversationId, status])
+  @@index([status, updatedAt])
+}
+
+// 回滚日志只记录本批新增实体的 ID，不存整库快照。
+model WeComImportChange {
+  id          String   @id @default(cuid())
+  operationId String
+  entityType  String   // "communication" | "student_label"
+  entityId    String
+  studentId   String?
+  labelId     String?
+  createdAt   DateTime @default(now())
+
+  operation WeComImportOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@unique([operationId, entityType, entityId])
+  @@index([operationId])
+}
+
+// 5. 待复核草案
+model DraftRecord {
+  id           String   @id @default(cuid())
+  rawText      String
+  parsedResult String   // JSON
+  reviewResult String?  // JSON
+  status       String   @default("pending") // "pending" | "confirmed" | "rejected" | "superseded"
+  kind         DraftRecordKind @default(standard)
+  sessionCode  String?  // v0.7: 关联课次编码（可选）
+  studentId    String?  // v0.10: 解析时匹配到的 studentId
+  supersedesDraftId String?
+  communicationId String?
+  handoffPackageId String?
+  intakeRunId  String?  // 课后录入运行；历史数据继续通过 rawText 中的 feedback-intake:<runId> 兼容识别
+  createdAt    DateTime @default(now())
+
+  supersedesDraft DraftRecord? @relation("DraftSupersession", fields: [supersedesDraftId], references: [id], onDelete: SetNull)
+  replacementDrafts DraftRecord[] @relation("DraftSupersession")
+  communication Communication? @relation(fields: [communicationId], references: [id], onDelete: SetNull)
+  handoffPackage WeComHandoffPackage? @relation(fields: [handoffPackageId], references: [id], onDelete: SetNull)
+  communicationRevisions CommunicationRevision[]
+  stepBridgeTransfer StepBridgeTransfer?
+  sessionRecording SessionRecording?
+
+  @@index([supersedesDraftId])
+  @@index([communicationId])
+  @@index([handoffPackageId])
+  @@index([intakeRunId])
+}
+
+// 5b. 统一课后材料入口运行账本；只保存来源元数据、确定性摘要和异常，不保存原始文件。
+model FeedbackIntakeRun {
+  id                String   @id @default(cuid())
+  sessionCode       String
+  sourceFingerprint String   @unique
+  sourceManifest    String   @default("[]")
+  status            String   @default("ready") // "ready" | "applied" | "needs_review" | "failed"
+  appliedSummary    String   @default("{}")
+  issues            String   @default("[]")
+  planId            String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  session ClassSession @relation(fields: [sessionCode], references: [code], onDelete: Cascade)
+
+  @@index([sessionCode, createdAt])
+  @@index([status, updatedAt])
+}
+
+// 6. 学期
+model Semester {
+  id        String   @id @default(cuid())
+  name      String   // "2024-2025学年第一学期"
+  startDate String   // YYYY-MM-DD
+  endDate   String   // YYYY-MM-DD
+  createdAt DateTime @default(now())
+  deletedAt DateTime?
+  nextSchoolLessonNumber Int @default(1)
+  feedbackScriptLibraryName      String?
+  feedbackScriptLibraryJson      String?
+  feedbackScriptLibraryUpdatedAt DateTime?
+
+  classes Class[]
+  enrollments StudentClassEnrollment[]
+  sessions ClassSession[]
+  feedbackPlans FeedbackPlan[]
+  feedbackPlanBatches FeedbackPlanBatch[]
+  classGroups ClassGroup[]
+
+  @@index([deletedAt])
+}
+
+// 7. 课次记录（v0.2 重构：编码体系 + 班级 + 学期序号）
+model ClassSession {
+  cardAssignments StepCardAssignment[]
+  id             String   @id @default(cuid())
+  code           String   @unique         // YYYYMMDDNN，全局唯一标识
+  creationRequestKey String? @unique       // 新建课次请求幂等键；旧课次为空
+  creationRequestSnapshot String?          // 规范化请求快照；防止同一键被复用于不同课次
+  semesterId     String
+  semesterNumber Int                       // 学期内序号（1,2,3...），增删后应用层重排
+  type ClassSessionType @default(REGULAR)
+  lessonNumber Int?                        // 稳定授课编号；CHECKPOINT 不占号
+  displayLabel String?
+  disabledMetrics String @default("[]")    // 固定 ABCD 的 JSON 集合
+  metricDescriptors String @default("{}")  // 固定 ABCD 的说明覆盖，空对象沿用默认
+  date           String                    // YYYY-MM-DD，冗余，从 code 推导方便索引
+  classId        String?                   // 班级 FK；null = 全校
+  // 独立课次明确确认的学期公共材料；关联共同课后仍以 GroupLessonRevision 为准。
+  commonMaterialSnapshot   String?
+  commonMaterialConfirmedAt DateTime?
+  // 当前课次已确认的实际教学事实；与公共备课材料分开，原稿和修订留在 DraftRecord。
+  transcriptFactsSnapshot String?
+  createdAt      DateTime @default(now())
+
+  semester    Semester         @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  class       Class?           @relation(fields: [classId], references: [id], onDelete: Restrict)
+  attendances Attendance[]
+  sessionMetrics SessionMetric[]
+  events         Event[]
+  communications  Communication[]
+  observationSources TeacherObservationSource[]
+  feedbackPlans FeedbackPlan[] @relation("FeedbackPlanSession")
+  feedbackPlanRangeStarts FeedbackPlan[] @relation("FeedbackPlanRangeStart")
+  feedbackPlanRangeEnds FeedbackPlan[] @relation("FeedbackPlanRangeEnd")
+  teacherTasks TeacherTask[] @relation("TeacherTaskDueSession")
+  groupLessonSession GroupLessonSession?
+  feedbackIntakeRuns FeedbackIntakeRun[]
+  stepBridgeTransfers StepBridgeTransfer[]
+  recordings SessionRecording[]
+  stepElementEncounters StepElementEncounter[]
+  configHistory ClassSessionConfigHistory[]
+  questionResponses StudentQuestionResponse[]
+  questionShortlistItems LessonQuestionShortlistItem[]
+  questionUsageRecords QuestionUsageRecord[]
+  paperIntakeBatches PaperIntakeBatch[]
+
+  @@unique([semesterId, classId, lessonNumber])
+  @@index([semesterId, type, date])
+}
+
+// 配置修改的历史解释；不改变已冻结计划。
+model ClassSessionConfigHistory {
+  id String @id @default(cuid())
+  sessionId String
+  beforeSnapshot String
+  afterSnapshot String
+  createdAt DateTime @default(now())
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@index([sessionId, createdAt])
+}
+
+// 7a. STEP 实验性附近直连传输账本。
+// 只保存稳定传输身份、目标课次和受控状态；配对密钥、设备名、IP 与原始网络包不入库。
+model StepBridgeTransfer {
+  id             String   @id @default(cuid())
+  direction      String   // "to_step" | "from_step"
+  channel        String   @default("ios_nearby") // "ios_nearby" | "android_usb" | "manual_file"
+  bundleSha256   String?
+  pairId         String?
+  transferId     String
+  revision       Int
+  stepSessionId  String?
+  sessionId      String
+  presetSnapshot String?
+  draftId        String?  @unique
+  status         String   // "pending_send" | "sent" | "received_pending_action" | "committed" | "needs_attention"
+  resultCode     String?
+  studentCount   Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  committedAt    DateTime?
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  draft   DraftRecord? @relation(fields: [draftId], references: [id], onDelete: SetNull)
+
+  @@unique([direction, transferId, revision])
+  @@index([direction, status, createdAt])
+  @@index([stepSessionId, revision])
+  @@index([sessionId, createdAt])
+}
+
+// STEP 等课堂采集端上传的课次录音档案。原始媒体长期保存在受控文件目录，
+// 数据库只保存课次关系、完整性元数据和可恢复处理状态。
+model SessionRecording {
+  feedbackReviews FeedbackRecordingReview[]
+  transcription RecordingTranscript?
+  id                  String   @id @default(cuid())
+  sessionId           String
+  sourceType          String   @default("step")
+  sourceSessionId     String?
+  transferId          String
+  revision            Int
+  status              String   @default("receiving") // receiving/ready/processing/review_pending/completed/failed
+  totalSegments       Int
+  receivedSegments    Int      @default(0)
+  totalBytes          Int      @default(0)
+  manifestSha256      String?
+  diarizeTaskIds      String   @default("[]")
+  transcriptDraftId   String?  @unique
+  processingErrorCode String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  completedAt         DateTime?
+
+  session         ClassSession              @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  transcriptDraft DraftRecord?              @relation(fields: [transcriptDraftId], references: [id], onDelete: SetNull)
+  segments        SessionRecordingSegment[]
+  events          Event[]
+  stepElementEncounters StepElementEncounter[]
+
+  @@unique([sourceType, transferId, revision])
+  @@index([sessionId, createdAt])
+  @@index([status, updatedAt])
+}
+
+// 7b. STEP Elements 课内元素卡发放/回收/观察记录（挂课次、学生与可选录音时间轴）
+model StepElementEncounter {
+  teacherRevision Int @default(0)
+  teacherEditHistory String @default("[]")
+  assignmentId String?
+  sourceRevision Int @default(0)
+  segmentIndex Int?
+  segmentOffsetMs Int?
+  deletedAt String?
+  id            String   @id @default(cuid())
+  sessionId     String
+  studentId     String?
+  studentNumber String?
+  studentName   String?
+  stepSessionId String?
+  transferId    String?
+  encounterId   String
+  elementNumber Int
+  elementSymbol String
+  elementName   String
+  action        String   // "issued" | "collected" | "marked"
+  cardUid       String?
+  occurredAt    String
+  endedAt       String?
+  knowledgePointName String?
+  recordingId   String?
+  audioOffsetMs Int?
+  endedAudioOffsetMs Int?
+  createdAt     DateTime @default(now())
+
+  session   ClassSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student   Student?          @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  recording SessionRecording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, encounterId])
+  @@index([sessionId, occurredAt])
+  @@index([studentId, createdAt])
+}
+
+model SessionRecordingSegment {
+  id              String   @id @default(cuid())
+  recordingId     String
+  segmentIndex    Int
+  startedOffsetMs Int
+  durationMs      Int
+  mimeType        String
+  sizeBytes       Int
+  sha256          String
+  relativeLocator String
+  createdAt       DateTime @default(now())
+
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingId, segmentIndex])
+  @@index([recordingId, sha256])
+}
+
+// ST 是学生照片版本与当前采用版本的业务权威。文件使用内容哈希保存，
+// STEP/WCG 只作为来源或下游，不通过姓名自动决定学生归属。
+model StudentPhoto {
+  id              String   @id @default(cuid())
+  studentId       String
+  sourceType      String   // "step" | "wcg" | "teacher"
+  sourceId        String?
+  mimeType        String
+  sizeBytes       Int
+  width           Int?
+  height          Int?
+  sha256          String
+  relativeLocator String
+  avatarSha256    String
+  avatarRelativeLocator String
+  status          String   @default("pending") // pending/current/rejected/superseded/deleted
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  reviewedAt      DateTime?
+  deletedAt       DateTime?
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, sha256])
+  @@index([studentId, status, createdAt])
+  @@index([sha256])
+}
+
+// 7b. 同一学期内的平行班当前分组。一个班级只属于一个当前班级组；历史课次关联不随换组改写。
+model ClassGroup {
+  id         String   @id @default(cuid())
+  semesterId String
+  leadClassId String?
+  name       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  semester   Semester               @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  leadClass  Class?                 @relation("ClassGroupLeadClass", fields: [leadClassId], references: [id], onDelete: Restrict)
+  memberships ClassGroupMembership[]
+  lessons     GroupLesson[]
+
+  @@unique([semesterId, name])
+  @@index([semesterId, updatedAt])
+  @@index([leadClassId])
+}
+
+model ClassGroupMembership {
+  id        String   @id @default(cuid())
+  groupId   String
+  classId   String   @unique
+  createdAt DateTime @default(now())
+
+  class      Class      @relation(fields: [classId], references: [id], onDelete: Cascade)
+  classGroup ClassGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, classId])
+  @@index([groupId])
+}
+
+// 7c. 共同课只承载公共教学材料和真实课次之间的教师确认关系。
+model GroupLesson {
+  id               String   @id @default(cuid())
+  groupId          String
+  title            String
+  sequence         Int
+  materialSnapshot String   @default("{}")
+  revision         Int      @default(0)
+  confirmedAt      DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  group        ClassGroup            @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  revisions    GroupLessonRevision[]
+  sessionLinks GroupLessonSession[]
+
+  @@unique([groupId, sequence])
+  @@index([groupId, updatedAt])
+}
+
+model GroupLessonRevision {
+  id               String   @id @default(cuid())
+  groupLessonId    String
+  revision         Int
+  materialSnapshot String
+  confirmedAt      DateTime @default(now())
+
+  groupLesson GroupLesson @relation(fields: [groupLessonId], references: [id], onDelete: Cascade)
+  feedbackPlanBatches FeedbackPlanBatch[]
+
+  @@unique([groupLessonId, revision])
+  @@index([groupLessonId, confirmedAt])
+}
+
+model GroupLessonSession {
+  id                String   @id @default(cuid())
+  groupLessonId     String
+  sessionId         String   @unique
+  syncStatus        String   // "synced" | "partially_synced" | "diverged" | "not_applicable"
+  differenceSummary String?
+  comparable        Boolean  @default(true)
+  confirmedAt       DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  groupLesson GroupLesson @relation(fields: [groupLessonId], references: [id], onDelete: Cascade)
+  session     ClassSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@unique([groupLessonId, sessionId])
+  @@index([groupLessonId, syncStatus])
+}
+
+// 9. 系统操作日志（v0.11）
+model SystemLog {
+  id         String   @id @default(cuid())
+  action     String   // "score.updated" | "alert.triggered" | "student.deleted" | "session.created" | "session.deleted" | "data.exported"
+  targetType String   // "Student" | "Session" | "Draft" | "Class" | "System"
+  targetId   String?  // 关联实体 id
+  targetName String?  // 冗余：便于前端不 join 就能展示
+  detail     String   @default("{}") // JSON，存储变更前后值等详情
+  createdAt  DateTime @default(now())
+}
+
+// 8. 考勤记录
+model Attendance {
+  id        String   @id @default(cuid())
+  sessionId String
+  studentId String
+  present   Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, studentId])
+}
+
+// 10. 教师教学总结缓存（确定性事实实时计算，仅缓存结构化 LLM 解读）
+model TeachingSummaryCache {
+  id                    String   @id @default(cuid())
+  scopeType             String   // "session" | "date"
+  scopeKey              String
+  includeCommunications Boolean
+  sourceFingerprint     String
+  resultJson            String
+  promptVersion         String
+  modelName             String
+  generatedAt           DateTime @default(now())
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@unique([scopeType, scopeKey, includeCommunications])
+  @@index([generatedAt])
+}
+
+// 12. 教师内部家校沟通观察待办；复核页教师观察不写入本表，而是沿用 Event(type="教师处理")
+model TeacherObservation {
+  id              String   @id @default(cuid())
+  studentId       String
+  kind            String
+  topic           String
+  title           String
+  evidenceSummary String
+  status          String   @default("new")
+  analysisVersion String
+  firstDetectedAt DateTime @default(now())
+  lastDetectedAt  DateTime @default(now())
+  statusChangedAt DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  student Student                    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  sources TeacherObservationSource[]
+
+  @@unique([studentId, kind, topic])
+  @@index([status, lastDetectedAt])
+  @@index([studentId])
+}
+
+model TeacherObservationSource {
+  observationId   String
+  communicationId String
+  relatedSessionId String?
+  createdAt       DateTime @default(now())
+
+  observation   TeacherObservation @relation(fields: [observationId], references: [id], onDelete: Cascade)
+  communication Communication      @relation(fields: [communicationId], references: [id], onDelete: Cascade)
+  relatedSession ClassSession?      @relation(fields: [relatedSessionId], references: [id], onDelete: SetNull)
+
+  @@id([observationId, communicationId])
+  @@index([communicationId])
+  @@index([relatedSessionId])
+}
+
+// 12b. 成功的业务级 LLM 生成记录。热数据保留完整业务快照；压缩后只留审计摘要。
+// 不保存供应商原始响应、思维内容、凭据或 WCC 原始聊天。
+model GenerationRecord {
+  id                String   @id @default(cuid())
+  taskType          String   // "feedback" | "teaching-summary" | "classroom-parse" | "wecom-*"
+  stage             String   // "routine" | "draft" | "review" | "interpretation" | "parse" | "extraction"
+  lifecycle         String   @default("hot") // "hot" | "warm" | "purged"
+  semesterId        String?
+  classId           String?
+  sessionId         String?
+  studentId         String?
+  operationKey      String?
+  sourceRefs        String   @default("[]") // JSON；只保存内部业务 ID 与类型
+  sourceFingerprint String
+  promptVersion     String
+  modelName         String
+  modelRole         String?
+  modelProfileId    String?
+  modelSettings     String   @default("{}") // JSON；不保存 endpoint 或凭据
+  inputRevision     String?
+  parentGenerationId String?
+  feedbackPlanItemId String?
+  variantKey        String?  @unique
+  inputSnapshot     String?  // JSON；仅热数据
+  outputSnapshot    String?  // JSON；仅热数据
+  finalText         String?  // 仅热数据；教师采纳后更新
+  warmSnapshot      String?  // JSON；不可全盘复原的学期快照
+  generatedAt       DateTime @default(now())
+  adoptedAt         DateTime?
+  compactedAt       DateTime?
+  purgedAt          DateTime?
+  staleAt           DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  parentGeneration  GenerationRecord?  @relation("GenerationVariants", fields: [parentGenerationId], references: [id], onDelete: SetNull)
+  derivedGenerations GenerationRecord[] @relation("GenerationVariants")
+  feedbackPlanItem   FeedbackPlanItem? @relation("FeedbackPlanItemGenerations", fields: [feedbackPlanItemId], references: [id], onDelete: SetNull)
+  selectedPlanItems  FeedbackPlanItem[] @relation("FeedbackPlanItemSelectedGeneration")
+
+  @@index([lifecycle, generatedAt])
+  @@index([semesterId, classId, sessionId])
+  @@index([studentId, lifecycle])
+  @@index([taskType, generatedAt])
+  @@index([parentGenerationId])
+  @@index([inputRevision])
+  @@index([feedbackPlanItemId])
+}
+
+// 12c. 反馈计划：统一承载班级公共、事件微反馈、阶段趋势和结课教学总结。
+// 业务快照使用版本化 JSON，最终批准文本和导出状态独立于模型原始输出。
+model FeedbackPlan {
+  structureVersion    Int      @default(1)
+  id                  String   @id @default(cuid())
+  displayName         String?
+  basedOnPlanId       String?
+  type                String   // "class_update" | "event_micro" | "stage_trend" | "course_end"
+  outputRequirement   String
+  status              String   @default("draft")
+  semesterId          String
+  classId             String?
+  sessionId           String?
+  rangeStartSessionId String?
+  rangeEndSessionId   String?
+  inputFingerprint    String
+  inputSnapshot       String   @default("{}") // 版本化课程材料与计划输入快照
+  generationMode      String   @default("standard") // "standard" | "fast"
+  generationApproach  String   @default("legacy") // "legacy" | "restricted" | "free"
+  generationStartedAt DateTime?
+  generationCompletedAt DateTime?
+  generationElapsedMs Int      @default(0)
+  generationRunStartedAt DateTime?
+  planRevision        Int      @default(1)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  approvedAt          DateTime?
+  exportedAt          DateTime?
+  archivedAt          DateTime?
+  batchId             String?
+  batchOrder          Int?
+
+  semester          Semester      @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  class             Class?         @relation(fields: [classId], references: [id], onDelete: Restrict)
+  session           ClassSession? @relation("FeedbackPlanSession", fields: [sessionId], references: [id], onDelete: SetNull)
+  rangeStartSession ClassSession? @relation("FeedbackPlanRangeStart", fields: [rangeStartSessionId], references: [id], onDelete: SetNull)
+  rangeEndSession   ClassSession? @relation("FeedbackPlanRangeEnd", fields: [rangeEndSessionId], references: [id], onDelete: SetNull)
+  items             FeedbackPlanItem[]
+  tasks             TeacherTask[]
+  attachments       FeedbackAttachment[]
+  exportRuns        FeedbackExportRun[]
+  batch             FeedbackPlanBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  basedOnPlan       FeedbackPlan?       @relation("FeedbackPlanRevisions", fields: [basedOnPlanId], references: [id], onDelete: SetNull)
+  derivedPlans      FeedbackPlan[]      @relation("FeedbackPlanRevisions")
+
+  @@unique([batchId, batchOrder])
+  @@unique([batchId, classId])
+  @@index([basedOnPlanId])
+  @@index([classId, semesterId, archivedAt, updatedAt])
+  @@index([classId, semesterId, type, createdAt])
+  @@index([status, updatedAt])
+}
+
+// 12d.1 多班反馈批次只编排既有 FeedbackPlan；每班仍是独立计划和审核边界。
+model FeedbackPlanBatch {
+  id                     String   @id @default(cuid())
+  displayName            String?
+  basedOnBatchId         String?
+  requestKey             String   @unique
+  semesterId             String
+  type                   String   // "event_micro" | "stage_trend"
+  outputRequirement      String
+  generationMode         String   @default("standard")
+  generationApproach     String   @default("legacy") // "legacy" | "restricted" | "free"
+  status                 String   @default("draft")
+  currentPlanId          String?
+  failedPlanId           String?
+  sharedLessonRevisionId String?
+  planRevision           Int      @default(1)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  archivedAt             DateTime?
+
+  semester             Semester             @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  sharedLessonRevision GroupLessonRevision? @relation(fields: [sharedLessonRevisionId], references: [id], onDelete: SetNull)
+  plans                 FeedbackPlan[]
+  exportRuns            FeedbackPlanBatchExportRun[]
+  basedOnBatch          FeedbackPlanBatch?  @relation("FeedbackPlanBatchRevisions", fields: [basedOnBatchId], references: [id], onDelete: SetNull)
+  derivedBatches        FeedbackPlanBatch[] @relation("FeedbackPlanBatchRevisions")
+
+  @@index([basedOnBatchId])
+  @@index([semesterId, archivedAt, updatedAt])
+  @@index([status, updatedAt])
+}
+
+model FeedbackPlanItem {
+  textHistory FeedbackTextRevision[]
+  recordingReviews FeedbackRecordingReview[]
+  id                   String   @id @default(cuid())
+  planId               String
+  studentId            String?
+  classId              String?
+  sessionId            String?
+  contextSnapshot      String   @default("{}")
+  status               String   @default("evidence_ready")
+  generationError      String?
+  generationConfigSnapshot String  @default("{}") // 版本化学生独立反馈计划配置；空对象表示沿用批次公共配置
+  generationExecutionSnapshot String @default("{}") // 版本化生成方式、尝试、失败与显式降级记录
+  evidenceSnapshot     String   @default("{}")
+  compositionSnapshot  String   @default("{}")
+  auditSnapshot        String   @default("{}")
+  finalText            String?
+  finalTextHash        String?
+  selectedGenerationId String?
+  reviewMode           String   @default("model") // "model" | "teacher_edited"
+  generationStartedAt  DateTime?
+  generationCompletedAt DateTime?
+  generationDurationMs Int?
+  itemRevision         Int      @default(1)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  approvedAt           DateTime?
+  exportedAt           DateTime?
+
+  plan              FeedbackPlan       @relation(fields: [planId], references: [id], onDelete: Cascade)
+  student           Student?           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  selectedGeneration GenerationRecord? @relation("FeedbackPlanItemSelectedGeneration", fields: [selectedGenerationId], references: [id], onDelete: SetNull)
+  generations       GenerationRecord[] @relation("FeedbackPlanItemGenerations")
+  tasks             TeacherTask[]
+  attachments       FeedbackAttachment[]
+
+  @@unique([planId, studentId])
+  @@index([studentId, status])
+  @@index([classId, sessionId])
+  @@index([selectedGenerationId])
+}
+
+model TeacherTask {
+  id               String   @id @default(cuid())
+  planId           String
+  planItemId       String?
+  studentId        String?
+  classId          String
+  action           String
+  promiseExcerpt   String?
+  dueType          String   // "date" | "session"
+  dueDate          String?
+  dueSessionId     String?
+  estimatedMinutes Int?
+  status           String   @default("pending")
+  sourceHash       String?
+  createdAt        DateTime @default(now())
+  approvedAt       DateTime?
+  completedAt      DateTime?
+  updatedAt        DateTime @updatedAt
+
+  plan       FeedbackPlan       @relation(fields: [planId], references: [id], onDelete: Cascade)
+  planItem   FeedbackPlanItem?  @relation(fields: [planItemId], references: [id], onDelete: SetNull)
+  student    Student?           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  class      Class              @relation(fields: [classId], references: [id], onDelete: Restrict)
+  dueSession ClassSession?      @relation("TeacherTaskDueSession", fields: [dueSessionId], references: [id], onDelete: SetNull)
+
+  @@index([status, dueDate])
+  @@index([status, dueSessionId])
+  @@index([studentId, status])
+}
+
+model CommunicationPreference {
+  id                 String   @id @default(cuid())
+  studentId          String   @unique
+  preferenceSnapshot String   @default("{}")
+  sourceCandidateId  String?  @unique
+  confirmedAt        DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  student         Student                           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  sourceCandidate CommunicationPreferenceCandidate? @relation("PreferenceSourceCandidate", fields: [sourceCandidateId], references: [id], onDelete: SetNull)
+
+  @@index([updatedAt])
+}
+
+model CommunicationPreferenceCandidate {
+  id                 String   @id @default(cuid())
+  studentId          String
+  sourceType         String   // "communication" | "teacher"
+  sourceId           String?
+  preferenceSnapshot String   @default("{}")
+  evidenceSnapshot   String   @default("{}")
+  status             String   @default("pending")
+  createdAt          DateTime @default(now())
+  reviewedAt         DateTime?
+
+  student          Student                   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  activePreference CommunicationPreference? @relation("PreferenceSourceCandidate")
+
+  @@index([studentId, status, createdAt])
+}
+
+model FeedbackAttachment {
+  id              String   @id @default(cuid())
+  planId          String
+  planItemId      String?
+  displayName     String
+  mimeType        String
+  sizeBytes       Int
+  sha256          String
+  relativeLocator String
+  status          String   @default("available") // "available" | "missing" | "deleted"
+  createdAt       DateTime @default(now())
+  deletedAt       DateTime?
+
+  plan     FeedbackPlan       @relation(fields: [planId], references: [id], onDelete: Cascade)
+  planItem FeedbackPlanItem?  @relation(fields: [planItemId], references: [id], onDelete: SetNull)
+
+  @@index([planId, status])
+  @@index([sha256])
+}
+
+model FeedbackExportRun {
+  id           String   @id @default(cuid())
+  planId       String
+  mode         String   // "complete" | "approved_only"
+  itemManifest String   @default("[]")
+  manifestHash String
+  isRepeat     Boolean  @default(false)
+  batchExportRunId String?
+  createdAt    DateTime @default(now())
+
+  plan FeedbackPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  batchExportRun FeedbackPlanBatchExportRun? @relation(fields: [batchExportRunId], references: [id], onDelete: SetNull)
+
+  @@index([planId, createdAt])
+  @@index([batchExportRunId])
+}
+
+model FeedbackPlanBatchExportRun {
+  id             String   @id @default(cuid())
+  batchId        String
+  mode           String   // "complete" | "approved_only"
+  itemManifest   String   @default("[]")
+  manifestHash   String
+  workbookSha256 String
+  isRepeat       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  batch     FeedbackPlanBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  childRuns FeedbackExportRun[]
+
+  @@index([batchId, createdAt])
+}
+
+// 12e. 面向后续教学的受控记忆。semesterKey 为学期 ID 或 "long-term"，避免 nullable 唯一键歧义。
+model TeachingMemory {
+  id                String   @id @default(cuid())
+  scopeType         String   // "student" | "class"
+  scopeId           String
+  semesterKey       String
+  semesterId        String?
+  memoryTier        String   // "semester" | "long-term"
+  status            String   @default("confirmed") // "draft" | "confirmed" | "superseded" | "stale"
+  content           String   // JSON（semester）或短文本（long-term）
+  sourceRefs        String   @default("[]")
+  sourceFingerprint String
+  effectiveThrough  String?
+  generatedAt       DateTime @default(now())
+  confirmedAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([scopeType, scopeId, semesterKey, memoryTier])
+  @@index([scopeType, scopeId, status])
+  @@index([semesterId, memoryTier])
+}
+
+// 12e. 热/温/长期记忆压缩账本。回滚数据只在短期撤销窗口内存在。
+model MemoryCompactionRun {
+  id              String   @id @default(cuid())
+  classId         String
+  semesterId      String?
+  fromSessionId   String?
+  toSessionId     String?
+  phase           String   // "hot-to-warm" | "warm-to-long"
+  status          String   @default("pending") // "pending" | "running" | "succeeded" | "failed" | "undone"
+  sourceFingerprint String
+  affectedCount   Int      @default(0)
+  resultJson      String?
+  rollbackPayload String?
+  undoUntil       DateTime?
+  failureCode     String?
+  createdAt       DateTime @default(now())
+  completedAt     DateTime?
+  updatedAt       DateTime @updatedAt
+
+  @@unique([classId, phase, sourceFingerprint])
+  @@index([status, createdAt])
+  @@index([classId, phase, completedAt])
+}
+
+// 13. WCC 本地转交包账本；只存包标识、哈希和处理状态，不复制聊天正文。
+model WeComHandoffPackage {
+  id                String   @id @default(cuid())
+  sourceId          String
+  conversationId    String?
+  packageId         String
+  packageSha256     String
+  status            String
+  outcome           String?
+  code              String?
+  messageCount      Int
+  selectedStudentId String?
+  rootPackageId     String?
+  parentPackageId   String?
+  revisionNumber    Int      @default(1)
+  receiptId         String?
+  producedAt        DateTime
+  firstSeenAt       DateTime @default(now())
+  lastAttemptAt     DateTime?
+  processedAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  selectedStudent Student? @relation(fields: [selectedStudentId], references: [id], onDelete: SetNull)
+  drafts DraftRecord[]
+  communicationRevisions CommunicationRevision[]
+
+  @@unique([sourceId, packageId, packageSha256])
+  @@index([sourceId, packageId])
+  @@index([sourceId, conversationId])
+  @@index([status, updatedAt])
+  @@index([selectedStudentId])
+  @@index([rootPackageId, revisionNumber])
+  @@index([parentPackageId])
+}
+
+model CommunicationRevision {
+  id                   String   @id @default(cuid())
+  communicationId      String
+  draftId              String?
+  handoffPackageId     String?
+  previousTarget       String
+  nextTarget           String
+  previousSummary      String
+  nextSummary          String
+  previousOccurredAt   String?
+  nextOccurredAt       String?
+  previousSessionId    String
+  nextSessionId        String
+  confirmedAt          DateTime @default(now())
+  createdAt            DateTime @default(now())
+
+  communication  Communication       @relation(fields: [communicationId], references: [id], onDelete: Cascade)
+  draft          DraftRecord?         @relation(fields: [draftId], references: [id], onDelete: SetNull)
+  handoffPackage WeComHandoffPackage? @relation(fields: [handoffPackageId], references: [id], onDelete: SetNull)
+
+  @@unique([communicationId, draftId])
+  @@index([communicationId, confirmedAt])
+  @@index([handoffPackageId])
+}
+
+// 14. ST 2.0 题库、受控媒体与学生作答模型
+
+model BankSourceRecord {
+  materialId String @id
+  originalJson String
+}
+
+model BankIntake {
+  id String @id
+  materialId String
+  fingerprint String
+  originalJson String
+  imagesJson String
+  issues String
+  questionId String? @unique
+  draft String?
+  revision Int @default(0)
+  @@unique([materialId, fingerprint])
+  @@index([questionId, materialId])
+}
+
+model QuestionAsset {
+  id                 String   @id @default(cuid())
+  assetKind          String   // "source_material" | "page_raster" | "question_crop" | "diagram_crop" | "response_crop"
+  mimeType           String
+  sizeBytes          Int
+  width              Int?
+  height             Int?
+  sha256             String   @unique
+  relativeLocator    String
+  derivedFromAssetId String?
+  derivationMetaJson String?
+  createdAt          DateTime @default(now())
+
+  derivedFromAsset         QuestionAsset?            @relation("QuestionAssetDerivation", fields: [derivedFromAssetId], references: [id], onDelete: SetNull)
+  derivedAssets            QuestionAsset[]           @relation("QuestionAssetDerivation")
+  sourceMaterials          SourceMaterial[]
+  questionVersionOriginals QuestionVersion[]         @relation("QuestionVersionOriginalImage")
+  responseInitialImages    StudentQuestionResponse[] @relation("ResponseInitialImage")
+  responseRevisedImages    StudentQuestionResponse[] @relation("ResponseRevisedImage")
+  paperReceipts            StudentPaperReceipt[]
+
+  @@index([assetKind, createdAt])
+  @@index([derivedFromAssetId])
+}
+
+model SourceMaterial {
+  id         String   @id @default(cuid())
+  sha256     String   @unique
+  title      String
+  sourceKind String   // "pdf" | "docx" | "image" | "chem_qb_import"
+  fileAssetId String
+  mimeType   String
+  pageCount  Int?
+  usageScope String   @default("private_teaching")
+  originNote String?
+  pagesJson  String   @default("[]")
+  createdAt  DateTime @default(now())
+
+  fileAsset          QuestionAsset              @relation(fields: [fileAssetId], references: [id], onDelete: Restrict)
+  captureDrafts      QuestionCaptureDraft[]
+  appearances        QuestionSourceAppearance[]
+  paperIntakeBatches PaperIntakeBatch[]
+
+  @@index([sourceKind, createdAt])
+  @@index([fileAssetId])
+}
+
+model QuestionCaptureDraft {
+  id            String   @id @default(cuid())
+  materialId    String
+  questionNo    String
+  status        String   // "needs_manual_region" | "confirmed" | "cancelled"
+  candidateJson String
+  reason        String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  material SourceMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+
+  @@index([materialId, status])
+  @@index([status, updatedAt])
+}
+
+model Question {
+  id               String   @id @default(cuid())
+  subject          String   @default("chemistry")
+  level            String   @default("L0")
+  currentVersionId String?
+  parentQuestionId String?
+  analysisStatus   String   @default("complete") // "complete" | "pending_supplement"
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  parentQuestion   Question?                   @relation("QuestionAdaptation", fields: [parentQuestionId], references: [id], onDelete: SetNull)
+  adaptedQuestions Question[]                  @relation("QuestionAdaptation")
+  appearances      QuestionSourceAppearance[]
+  versions         QuestionVersion[]
+  annotations      QuestionAnnotation[]
+  responses        StudentQuestionResponse[]
+  basketItems      QuestionBasketItem[]
+  shortlistItems   LessonQuestionShortlistItem[]
+  usageRecords     QuestionUsageRecord[]
+
+  @@index([subject, level])
+  @@index([parentQuestionId])
+  @@index([currentVersionId])
+}
+
+model QuestionSourceAppearance {
+  examHistory ExamAttribution[]
+  id                 String   @id @default(cuid())
+  materialId         String
+  questionId         String
+  locatorFingerprint String
+  questionNo         String
+  sectionTitle       String?
+  pageStart          Int?
+  pageEnd            Int?
+  hasCrossPage       Boolean  @default(false)
+  hasSharedStem      Boolean  @default(false)
+  regionsJson        String   @default("[]")
+  maxScore           Float?
+  createdAt          DateTime @default(now())
+
+  material  SourceMaterial            @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  question  Question                  @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  responses StudentQuestionResponse[]
+
+  @@unique([materialId, locatorFingerprint])
+  @@index([questionId])
+  @@index([materialId, questionNo])
+}
+
+model QuestionVersion {
+  id                   String   @id @default(cuid())
+  questionId           String
+  versionNumber        Int
+  changeKind           String   // "initial_capture" | "ocr_correction" | "content_revision" | "adaptation"
+  sharedStemText       String?
+  stemText             String
+  optionsJson          String   @default("[]")
+  answerText           String?
+  analysisText         String?
+  analysisStatus       String   @default("complete")
+  originalImageAssetId String?
+  diagramAssetIdsJson  String   @default("[]")
+  createdBy            String   // "agent" | "teacher" | "import"
+  changeNote           String?
+  createdAt            DateTime @default(now())
+
+  question             Question                    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  originalImageAsset   QuestionAsset?              @relation("QuestionVersionOriginalImage", fields: [originalImageAssetId], references: [id], onDelete: SetNull)
+  annotations          QuestionAnnotation[]
+  responses            StudentQuestionResponse[]
+  basketItems          QuestionBasketItem[]
+  shortlistPinnedItems LessonQuestionShortlistItem[] @relation("ShortlistPinnedVersion")
+  usageRecords         QuestionUsageRecord[]
+
+  @@unique([questionId, versionNumber])
+  @@index([originalImageAssetId])
+}
+
+model QuestionAnnotation {
+  id                String   @id @default(cuid())
+  questionId        String
+  questionVersionId String?
+  dimension         String
+  tag               String
+  description       String?
+  evidence          String?
+  targetPart        String?
+  source            String   // "ai" | "teacher" | "classroom"
+  supersedesId      String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+
+  question        Question             @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionVersion QuestionVersion?     @relation(fields: [questionVersionId], references: [id], onDelete: SetNull)
+  supersedes      QuestionAnnotation?  @relation("AnnotationSupersession", fields: [supersedesId], references: [id], onDelete: SetNull)
+  supersededBy    QuestionAnnotation[] @relation("AnnotationSupersession")
+
+  @@index([questionId, isActive])
+  @@index([questionId, questionVersionId, isActive])
+  @@index([dimension, tag, isActive])
+  @@index([supersedesId])
+}
+
+model StudentQuestionResponse {
+  assessments EventAssessment[]
+  requestHash String? // null means a legacy payload cannot be verified
+  id                  String   @id @default(cuid())
+  idempotencyKey      String   @unique
+  questionId          String
+  questionVersionId   String
+  sourceAppearanceId  String?
+  studentId           String
+  classId             String?
+  sessionId           String?
+  occurredAt          String
+  submissionStatus    String   // "submitted" | "missing" | "not_assigned"
+  assistLevel         String   // "independent" | "prompted" | "unknown"
+  outcome             String   // "correct" | "wrong" | "partial" | "ungraded"
+  classification      String   // "independent_correct" | "prompted_correct" | "prompted_wrong" | "independent_wrong" | "missing" | "unknown"
+  initialAnswerText   String?
+  initialImageAssetId String?
+  initialLocatorJson  String?
+  promptsJson         String   @default("[]")
+  revisedAnswerText   String?
+  revisedImageAssetId String?
+  score               Float?
+  maxScore            Float?
+  aiDiagnosisJson     String?
+  teacherComment      String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  question          Question                  @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  questionVersion   QuestionVersion           @relation(fields: [questionVersionId], references: [id], onDelete: Restrict)
+  sourceAppearance  QuestionSourceAppearance? @relation(fields: [sourceAppearanceId], references: [id], onDelete: SetNull)
+  student           Student                   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  class             Class?                    @relation(fields: [classId], references: [id], onDelete: SetNull)
+  session           ClassSession?             @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  initialImageAsset QuestionAsset?            @relation("ResponseInitialImage", fields: [initialImageAssetId], references: [id], onDelete: SetNull)
+  revisedImageAsset QuestionAsset?            @relation("ResponseRevisedImage", fields: [revisedImageAssetId], references: [id], onDelete: SetNull)
+
+  @@index([questionId, questionVersionId])
+  @@index([studentId, occurredAt])
+  @@index([classId, sessionId])
+  @@index([sessionId, questionId])
+  @@index([classification])
+  @@index([sourceAppearanceId])
+}
+
+model LessonQuestionShortlistItem {
+  id                 String   @id @default(cuid())
+  targetSessionId    String
+  questionId         String
+  pinnedVersionId    String?
+  status             String   @default("shortlisted") // "shortlisted" | "removed"
+  sortOrder          Int      @default(0)
+  selectionReason    String?
+  selectionSourceRef String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  targetSession ClassSession     @relation(fields: [targetSessionId], references: [id], onDelete: Cascade)
+  question      Question         @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  pinnedVersion QuestionVersion? @relation("ShortlistPinnedVersion", fields: [pinnedVersionId], references: [id], onDelete: SetNull)
+
+  @@unique([targetSessionId, questionId])
+  @@index([targetSessionId, status])
+  @@index([targetSessionId, status, sortOrder])
+  @@index([questionId])
+  @@index([pinnedVersionId])
+}
+
+model QuestionUsageRecord {
+  id                String   @id @default(cuid())
+  questionId        String
+  questionVersionId String?
+  sessionId         String?
+  usageKind         String   // "taught" | "assigned" | "retested"
+  occurredAt        String
+  createdAt         DateTime @default(now())
+
+  question        Question         @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionVersion QuestionVersion? @relation(fields: [questionVersionId], references: [id], onDelete: SetNull)
+  session         ClassSession?    @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([questionId, occurredAt])
+  @@index([sessionId, usageKind])
+  @@index([questionVersionId])
+}
+
+model ReportSelectionSnapshot {
+  id                  String   @id
+  reportKind          String
+  filtersJson         String
+  selectedIdsJson     String
+  denominatorMode     String
+  dataFingerprint     String
+  snapshotSummaryJson String
+  createdAt           DateTime @default(now())
+
+  savedViews SavedReportView[]
+
+  @@index([reportKind, createdAt])
+  @@index([dataFingerprint])
+}
+
+model SavedReportView {
+  id                  String   @id @default(cuid())
+  name                String
+  reportKind          String   // "question_matrix" | "student_longitudinal" | "class_capability_comparison" | "observation_coverage" | "question_usage_history"
+  viewMode            String   // "live" | "snapshot"
+  filtersJson         String
+  denominatorMode     String   @default("submitted")
+  selectionSnapshotId String?
+  frozenSnapshotJson  String?
+  dataFingerprint     String?
+  snapshotTakenAt     DateTime?
+  createdBy           String   @default("teacher")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  selectionSnapshot ReportSelectionSnapshot? @relation(fields: [selectionSnapshotId], references: [id], onDelete: SetNull)
+  dashboardTiles    WorkspaceDashboardTile[]
+
+  @@index([reportKind, viewMode, createdAt])
+  @@index([selectionSnapshotId])
+}
+
+model RecordingTranscript {
+  recordingId String @id
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+  transcript String
+  createdAt DateTime @default(now())
+}
+
+model TeachingCommitment {
+  id String @id @default(cuid())
+  sourceKey String @unique
+  studentId String
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  action String
+  dueDate String
+  status String @default("active") // "active" | "fulfilled" | "overdue" | "cancelled"
+  faceValue Int?
+  // Null fields distinguish legacy/candidate commitments from confirmed formal promises.
+  deliverableKind String?
+  recipientKind String?
+  promisedAt DateTime?
+  promiseConfirmedAt DateTime?
+  promiseConfirmedBy String?
+  promiseEvidenceRef String?
+  deliveryEvidenceRef String?
+  cancelledBy String?
+  ruleVersion String?
+  effectiveDueAt DateTime?
+  renegotiationHistoryJson String @default("[]")
+  deliveredAt DateTime?
+  confirmedAt DateTime?
+  confirmedBy String?
+  cancelledAt DateTime?
+  cancelReason String?
+  createdAt DateTime @default(now())
+  milestones CommitmentMilestone[]
+  creditEntries CreditLedgerEntry[]
+  @@index([studentId, dueDate])
+  @@index([studentId, status])
+}
+
+model CommitmentMilestone {
+  commitmentId String
+  commitment TeachingCommitment @relation(fields: [commitmentId], references: [id], onDelete: Cascade)
+  stage String
+  reference String
+  createdAt DateTime @default(now())
+  @@id([commitmentId, stage])
+}
+
+model AgentCheckpoint {
+  jobId String
+  revision Int
+  requestKey String
+  snapshot String
+  createdAt DateTime @default(now())
+  @@id([jobId, revision])
+  @@unique([jobId, requestKey])
+}
+
+model StepCardAssignment {
+  sessionId String
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  assignmentId String
+  studentId String?
+  cardId String
+  atomicNumber Int
+  assignedAt String
+  replacedAt String?
+  returnedAt String?
+  issuedAt String?
+  sourceRevision Int
+  @@id([sessionId, assignmentId])
+}
+
+model RewardEntry {
+  settlementId String?
+  sourceEventId String? @unique
+  settlement RewardSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  id String @id @default(cuid())
+  studentId String
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  period String
+  sourceKey String
+  ruleSnapshot String
+  points Int
+  reversalOf String? @unique
+  createdAt DateTime @default(now())
+  @@unique([studentId, period, sourceKey])
+}
+
+model FeedbackTextRevision {
+  itemId String
+  item FeedbackPlanItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  revision Int
+  reviewMode String
+  finalText String
+  finalTextHash String?
+  status String
+  savedAt DateTime
+  @@id([itemId, revision])
+}
+
+model FeedbackRecordingReview {
+  itemId String
+  item FeedbackPlanItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  recordingId String
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+  itemRevision Int
+  recordingUpdatedAt DateTime
+  decision String
+  createdAt DateTime @default(now())
+  @@id([itemId, recordingId, itemRevision, recordingUpdatedAt])
+}
+
+model RewardSettlement {
+  id String @id @default(cuid())
+  classId String
+  period String
+  ruleVersion String
+  ruleSnapshot String
+  previewHash String @unique
+  confirmedAt DateTime @default(now())
+  entries RewardEntry[]
+  @@unique([classId, period])
+}
+
+model PaperIntakeBatch {
+  id                  String   @id @default(cuid())
+  idempotencyKey      String   @unique
+  title               String
+  sourceMaterialId    String
+  classId             String?
+  sessionId           String?
+  status              String   @default("open") // "open" | "split_partial" | "split_complete" | "archived"
+  splitCheckpointJson String   @default("{}")
+  createdBy           String   @default("teacher")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  sourceMaterial SourceMaterial        @relation(fields: [sourceMaterialId], references: [id], onDelete: Restrict)
+  class          Class?                @relation(fields: [classId], references: [id], onDelete: SetNull)
+  session        ClassSession?         @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  receipts       StudentPaperReceipt[]
+
+  @@index([sourceMaterialId])
+  @@index([classId, sessionId])
+}
+
+model StudentPaperReceipt {
+  id                    String   @id @default(cuid())
+  batchId               String
+  studentId             String?
+  claimedName           String?
+  status                String   // "received" | "missing_pages" | "blurry" | "unclaimed" | "missing_paper"
+  fileAssetId           String?
+  expectedPages         Int?
+  receivedPagesJson     String   @default("[]")
+  missingPagesJson      String   @default("[]")
+  issueNote             String?
+  archivedResponseCount Int      @default(0)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  batch     PaperIntakeBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  student   Student?         @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  fileAsset QuestionAsset?   @relation(fields: [fileAssetId], references: [id], onDelete: SetNull)
+
+  @@index([batchId, status])
+  @@index([batchId, studentId])
+}
+
+// Experimental candidates only. SQLite guards in 20261215190000_b4_assessment_versions
+// enforce lifecycle, source, partial-unique and deferred lineage constraints.
+model ScoringRuleVersion {
+  id               String   @id @default(cuid())
+  version          String   @unique
+  algorithmVersion String
+  configJson       String
+  contentHash      String
+  createdAt        DateTime @default(now())
+  assessments      EventAssessment[]
+  activations      ScoringRuleActivation[]
+  activationHistory ScoringRuleActivationHistory[]
+  communicationAssessments CommunicationAssessment[]
+}
+
+model EventAssessment {
+  id                  String @id @default(cuid())
+  studentId           String
+  episodeKey          String
+  eventId             String?
+  responseId          String?
+  sourceHash          String
+  sourceVersion       String
+  dimension           String
+  revision            Int
+  rulesId             String
+  rubricVersion       String
+  signedGrade         Int?
+  baseWeight          Float @default(1)
+  proposedMultiplier  Float?
+  effectiveMultiplier Float?
+  assessorKind        String
+  status              String @default("pending")
+  supersedesId        String?
+  previousRevision    Int?
+  createdAt           BigInt
+  effectiveAt         BigInt?
+  revokedAt           BigInt?
+  rejectedAt          BigInt?
+  approvalRef         String?
+  closureRef          String?
+  invalidated         Boolean @default(false)
+  productionJson      String?
+  effectiveReason     String?
+
+  student  Student @relation(fields: [studentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  event    Event? @relation(fields: [eventId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  response StudentQuestionResponse? @relation(fields: [responseId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  rules    ScoringRuleVersion @relation(fields: [rulesId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  previous EventAssessment? @relation("AssessmentChain", fields: [supersedesId, studentId, episodeKey, dimension, rulesId, previousRevision], references: [id, studentId, episodeKey, dimension, rulesId, revision], onDelete: NoAction, onUpdate: NoAction)
+  next     EventAssessment[] @relation("AssessmentChain")
+
+  @@unique([studentId, episodeKey, dimension, rulesId, revision], map: "assessment_revision")
+  @@unique([id, studentId, episodeKey, dimension, rulesId, revision], map: "assessment_chain")
+  @@index([studentId, dimension, rulesId, effectiveAt], map: "assessment_projection")
+  @@index([eventId])
+  @@index([responseId])
+}
+
+model ScoringRuleActivation {
+  id          String   @id @default(cuid())
+  scopeKey    String   @unique
+  rulesId     String
+  activatedBy String
+  activatedAt DateTime @default(now())
+  note        String?
+
+  rules ScoringRuleVersion @relation(fields: [rulesId], references: [id], onDelete: Restrict)
+}
+
+model ApprovalBatch {
+  id                  String    @id @default(cuid())
+  batchType           String    // "assessment_publish" | "credit_settlement" | "element_reset" | "wcg_prefill" | "external_send"
+  title               String
+  batchHash           String
+  frozenItemsJson     String
+  itemCount           Int
+  status              String    @default("frozen") // "frozen" | "approved" | "rejected" | "executed" | "partially_invalidated"
+  requiresHumanSend   Boolean   @default(false)
+  noSendOnly          Boolean   @default(false)
+  createdBy           String
+  frozenBy            String
+  frozenAt            DateTime  @default(now())
+  approvedBy          String?
+  approvedAt          DateTime?
+  rejectedBy          String?
+  rejectedAt          DateTime?
+  rejectionReason     String?
+  executionKey        String?   @unique
+  executedBy          String?
+  executedAt          DateTime?
+  executionResultJson String?
+
+  creditEntries CreditLedgerEntry[]
+  elementResets ElementResetExecution[]
+
+  @@index([batchType, status, frozenAt])
+}
+
+model CreditLedgerEntry {
+  id              String   @id @default(cuid())
+  studentId       String
+  commitmentId    String?
+  entryKind       String   // "delivery_settlement" | "manual_adjustment" | "reversal"
+  delta           Int
+  faceValue       Int?
+  ruleVersion     String
+  idempotencyKey  String   @unique
+  reversalOfId    String?  @unique
+  occurredAt      DateTime
+  confirmedBy     String
+  confirmedAt     DateTime @default(now())
+  note            String?
+  approvalBatchId String?
+
+  student       Student             @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  commitment    TeachingCommitment? @relation(fields: [commitmentId], references: [id], onDelete: Restrict)
+  approvalBatch ApprovalBatch?      @relation(fields: [approvalBatchId], references: [id], onDelete: Restrict)
+  reversalOf    CreditLedgerEntry?  @relation("CreditLedgerReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy    CreditLedgerEntry?  @relation("CreditLedgerReversal")
+
+  @@index([studentId, occurredAt])
+  @@index([commitmentId])
+}
+
+model ElementResetExecution {
+  id              String   @id @default(cuid())
+  quarterKey      String
+  nodeId          String
+  scopeKey        String
+  mode            String   // "manual_confirm" | "preauthorized_auto"
+  cutoffAt        DateTime
+  completedAt     DateTime
+  configHash      String
+  previewHash     String
+  idempotencyKey  String   @unique
+  authorizedBy    String
+  authorizedAt    DateTime
+  approvalBatchId String?
+
+  approvalBatch ApprovalBatch?            @relation(fields: [approvalBatchId], references: [id], onDelete: Restrict)
+  entries       ElementResetStudentEntry[]
+
+  @@unique([quarterKey, nodeId, scopeKey])
+}
+
+model ElementResetStudentEntry {
+  id             String   @id @default(cuid())
+  executionId    String
+  studentId      String
+  entryKind      String   // "reset_clear" | "zero_balance_complete" | "late_entry_reversal"
+  balanceBefore  Int
+  clearedAmount  Int
+  balanceAfter   Int
+  reversalOfId   String?  @unique
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  execution  ElementResetExecution     @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  student    Student                   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  reversalOf ElementResetStudentEntry? @relation("ElementResetReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy ElementResetStudentEntry? @relation("ElementResetReversal")
+
+  @@index([studentId, createdAt])
+  @@index([executionId, studentId])
+}
+
+model WorkspaceDashboardTile {
+  id              String   @id @default(cuid())
+  ownerKey        String   @default("local_teacher")
+  tabIndex        Int      @default(0)
+  slotIndex       Int
+  width           Int      @default(1)
+  height          Int      @default(1)
+  title           String
+  queryId         String
+  scopeParamsJson String
+  savedViewId     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  savedView SavedReportView? @relation(fields: [savedViewId], references: [id], onDelete: SetNull)
+
+  @@index([ownerKey, tabIndex, slotIndex])
+}
+
+model WorkspaceOutlinerPreference {
+  ownerKey  String   @id @default("local_teacher")
+  prefsJson String
+  updatedAt DateTime @updatedAt
+}
+
+// School facts are separate from ST enrollment and class/session IDs.
+model School {
+  id String @id @default(cuid())
+  name String
+  region String
+  identities StudentSchoolIdentity[]
+  @@unique([region, name])
+}
+
+model StudentSchoolIdentity {
+  id String @id @default(cuid())
+  studentId String
+  schoolId String
+  grade String
+  administrativeClass String
+  effectiveFrom String
+  effectiveThrough String
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  exams SchoolExamResult[]
+  @@index([studentId, effectiveFrom, effectiveThrough])
+}
+
+model SchoolExamResult {
+  id String @id @default(cuid())
+  studentId String
+  identityId String
+  examKey String
+  revision Int
+  status String
+  examDate String
+  examType String
+  subject String
+  cohortScope String?
+  cohortKey String?
+  rankConvention String?
+  rank Int?
+  participantCount Int?
+  rawScore Float?
+  rawMaxScore Float?
+  assignedScore Float?
+  assignedMaxScore Float?
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  identity StudentSchoolIdentity @relation(fields: [identityId], references: [id], onDelete: Cascade)
+  @@unique([studentId, examKey, revision])
+  @@index([studentId, confirmedAt])
+}
+
+// A teacher-attested complete opportunity manifest over a declared observation window.
+// Session identities are evidence references, not a second enrollment roster.
+model EvaluationOpportunityWindow {
+  id String @id @default(cuid())
+  studentId String
+  dimension String
+  revision Int
+  status String
+  semesterId String
+  classId String
+  from String
+  through String
+  manifestJson String
+  scopeFingerprint String
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  invalidation OpportunityWindowInvalidation?
+  @@unique([studentId, dimension, revision])
+  @@index([studentId, dimension, confirmedAt])
+}
+
+// Renewal membership is a teacher-reviewed frozen cohort, not live ACTIVE status.
+model RenewalCycle {
+  id String @id @default(cuid())
+  requestKey String @unique
+  requestHash String
+  semesterId String
+  name String
+  startsOn String
+  endsOn String
+  targetCount Int
+  scopeJson String
+  rosterFingerprint String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  records RenewalRecord[]
+  targetRevisions RenewalTargetRevision[]
+  @@index([semesterId, confirmedAt])
+}
+model RenewalRecord {
+  id String @id @default(cuid())
+  cycleId String
+  studentId String
+  classId String
+  revision Int
+  included Boolean
+  intent String
+  paymentStatus String
+  intentRef String?
+  paymentRef String?
+  changeReason String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  cycle RenewalCycle @relation(fields:[cycleId],references:[id],onDelete:Restrict)
+  student Student @relation(fields:[studentId],references:[id],onDelete:Restrict)
+  @@unique([cycleId,studentId,revision])
+  @@index([cycleId,revision])
+}
+// Independent teaching is not a ClassSession. Intervention evidence is kept
+// separately from feedback-plan tasks and never implies automatic scoring.
+model TeachingWorkRecord {
+  id String @id @default(cuid())
+  workKey String
+  revision Int
+  semesterId String
+  studentId String
+  kind String
+  status String
+  title String
+  plan String
+  dueAt DateTime?
+  actualStart DateTime?
+  actualEnd DateTime?
+  executionRef String?
+  reviewRef String?
+  outcome String?
+  changeReason String
+  actorKind String
+  actorId String
+  recordedAt DateTime @default(now())
+  student Student @relation(fields:[studentId],references:[id],onDelete:Cascade)
+  @@unique([workKey,revision])
+  @@index([semesterId,studentId,recordedAt])
+}
+
+model RenewalTargetRevision {
+  id String @id @default(cuid())
+  cycleId String
+  revision Int
+  targetCount Int
+  reason String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  cycle RenewalCycle @relation(fields:[cycleId],references:[id],onDelete:Restrict)
+  @@unique([cycleId,revision])
+}
+
+// Independent teaching assets. No session, enrollment or usage rows.
+model QuestionBasketRevision {
+  id String @id @default(cuid())
+  basketKey String
+  revision Int
+  requestKey String @unique
+  requestHash String
+  title String
+  selectionJson String
+  contentHash String
+  ownerKey String
+  createdAt DateTime @default(now())
+  items QuestionBasketItem[]
+  papers PaperSetRevision[]
+  @@unique([basketKey, revision])
+  @@index([ownerKey, createdAt])
+}
+model QuestionBasketItem {
+  id String @id @default(cuid())
+  basketRevisionId String
+  position Int
+  questionId String
+  versionId String
+  versionHash String
+  sourceRefsJson String
+  basketRevision QuestionBasketRevision @relation(fields:[basketRevisionId], references:[id], onDelete:Cascade)
+  question Question @relation(fields:[questionId], references:[id], onDelete:Restrict)
+  version QuestionVersion @relation(fields:[versionId], references:[id], onDelete:Restrict)
+  @@unique([basketRevisionId, position])
+  @@unique([basketRevisionId, questionId])
+  @@index([versionId])
+  @@index([questionId])
+}
+model PaperSetRevision {
+  id String @id @default(cuid())
+  paperKey String
+  revision Int
+  requestKey String @unique
+  requestHash String
+  title String
+  basketRevisionId String
+  basketContentHash String
+  ownerKey String
+  approvedBy String
+  approvedAt DateTime @default(now())
+  basketRevision QuestionBasketRevision @relation(fields:[basketRevisionId], references:[id], onDelete:Restrict)
+  @@unique([paperKey,revision])
+  @@index([ownerKey,approvedAt])
+  @@index([basketRevisionId])
+}
+
+model ScoringRuleActivationHistory {
+  id String @id @default(cuid())
+  scopeKey String
+  rulesId String
+  activatedBy String
+  activatedAt DateTime
+  note String?
+  rules ScoringRuleVersion @relation(fields:[rulesId],references:[id],onDelete:Restrict)
+  @@index([scopeKey,activatedAt])
+}
+// Teacher-confirmed identity of one behavior, not fuzzy text matching.
+model EvaluationEpisodeLink {
+  id String @id @default(cuid())
+  studentId String
+  groupKey String
+  revision Int
+  status String
+  canonicalKey String
+  membersJson String
+  invalidated Boolean @default(false)
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields:[studentId],references:[id],onDelete:Cascade)
+  @@unique([studentId,groupKey,revision])
+  @@index([studentId,confirmedAt])
+}
+// Real customer communication uses its own occurredAt, not a fabricated event.
+model CommunicationAssessment {
+  id String @id @default(cuid())
+  studentId String
+  communicationId String
+  rulesId String
+  revision Int
+  status String
+  grade Int?
+  invalidated Boolean @default(false)
+  sourceHash String
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  communication Communication @relation(fields:[communicationId],references:[id],onDelete:Cascade)
+  student Student @relation(fields:[studentId],references:[id],onDelete:Cascade)
+  rules ScoringRuleVersion @relation(fields:[rulesId],references:[id],onDelete:Restrict)
+  @@unique([communicationId,rulesId,revision])
+  @@index([studentId,rulesId,confirmedAt])
+}
+
+model OpportunityWindowInvalidation {
+  windowId String @id
+  invalidatedAt DateTime @default(now())
+  reason String
+  window EvaluationOpportunityWindow @relation(fields:[windowId],references:[id],onDelete:Cascade)
+}
+
+model TeachingDecision {
+  id String @id @default(cuid())
+  kind String
+  scopeKey String
+  revision Int
+  factsJson String
+  batchId String
+  approvedBy String
+  approvedAt DateTime
+  recordedAt DateTime @default(now())
+  @@unique([kind,scopeKey,revision])
+  @@index([batchId])
+}
+
+// One versioned, scoped execution. No raw tool responses or model credentials.
+model TeachingSkillRun {
+  id          String @id
+  requestKey  String @unique
+  inputHash   String
+  semesterId  String
+  classId     String
+  revision    Int
+  recordJson  String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([semesterId, classId, updatedAt])
+}
+
+// One document can contain several papers. Each occurrence keeps its own attribution history.
+model ExamAttribution {
+  id String @id @default(cuid())
+  appearanceId String
+  revision Int
+  versionId String
+  paperKey String
+  school String
+  district String
+  year Int
+  kind String
+  createdAt DateTime @default(now())
+  appearance QuestionSourceAppearance @relation(fields:[appearanceId],references:[id],onDelete:Cascade)
+  @@unique([appearanceId,revision])
+  @@index([district,year,kind,school])
+}
+
+// A concept is addressed by dimension and immutable original wording. Aliases are search-only.
+model QuestionConcept {
+  id String @id @default(cuid())
+  dimension String
+  tag String
+  definition String
+  aliasesJson String
+  revision Int
+  createdAt DateTime @default(now())
+  @@unique([dimension,tag,revision])
+}
+
+// Endpoints are compound concept keys or [questionId,versionId]. Removing a link adds a revision.
+model QuestionResearchLink {
+  id String @id @default(cuid())
+  kind String
+  leftKey String
+  rightKey String
+  revision Int
+  active Boolean @default(true)
+  note String
+  createdAt DateTime @default(now())
+  @@unique([kind,leftKey,rightKey,revision])
+  @@index([leftKey])
+  @@index([rightKey])
+}
+
+model TeachingDocument {
+  id String @id @default(cuid())
+  sha256 String
+  kind String
+  title String
+  originalAssetId String
+  createdAt DateTime @default(now())
+  sections TeachingSection[]
+  @@unique([sha256,kind])
+}
+model TeachingSection {
+  id String @id @default(cuid())
+  documentId String
+  document TeachingDocument @relation(fields:[documentId],references:[id],onDelete:Cascade)
+  ordinal Int
+  locator String
+  originalText String
+  revisions TeachingSectionRevision[]
+  @@unique([documentId,ordinal])
+}
+model TeachingSectionRevision {
+  id String @id @default(cuid())
+  sectionId String
+  section TeachingSection @relation(fields:[sectionId],references:[id],onDelete:Cascade)
+  revision Int
+  title String
+  body String
+  depth Int
+  status String
+  tagsJson String
+  questionsJson String
+  createdAt DateTime @default(now())
+  @@unique([sectionId,revision])
+}
+
+// Agent suggestions stay outside all active annotation queries until teacher review.
+model QuestionTagProposal {
+  id String @id
+  batch String
+  questionId String
+  versionId String
+  dimension String
+  tag String
+  part String?
+  evidence String
+  status String @default("pending")
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  acceptedTag String?
+  peerQuestionId String?
+  peerVersionId String?
+  annotationId String?
+
+  @@index([status, createdAt])
+  @@index([batch])
+}
