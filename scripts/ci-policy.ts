@@ -8,7 +8,6 @@ export const CI_SCOPES = [
   "app",
   "browser",
   "build",
-  "windows",
   "macos",
   "database",
   "contract",
@@ -54,7 +53,6 @@ export interface CiCheckPlan {
   chromiumFull: boolean;
   webkitFull: boolean;
   productionBuild: boolean;
-  windowsCore: boolean;
   macosFull: boolean;
   databaseUpgrade: boolean;
   contractCheck: boolean;
@@ -97,7 +95,6 @@ const MIN_LEVEL_BY_FORCED_SCOPE: Record<CiScope, CiLevel> = {
   app: "L1",
   browser: "L2",
   build: "L2",
-  windows: "L2",
   macos: "L2",
   database: "L3",
   contract: "L3",
@@ -156,12 +153,12 @@ const TEST_INFRASTRUCTURE_FILES = new Set([
 ]);
 
 const PLATFORM_PRODUCT_FILES = new Map<string, CiScope[]>([
-  ["src/lib/runtime-paths.ts", ["app", "windows", "macos"]],
-  ["src/lib/sqlite-file-url.ts", ["app", "windows"]],
-  ["src/lib/product-edition.ts", ["app", "build", "windows"]],
-  ["src/lib/product-api-access.ts", ["app", "build", "windows"]],
-  ["src/lib/product-capability-guard.ts", ["app", "build", "windows"]],
-  ["src/proxy.ts", ["app", "build", "windows"]],
+  ["src/lib/runtime-paths.ts", ["app", "macos"]],
+  ["src/lib/sqlite-file-url.ts", ["app", "macos"]],
+  ["src/lib/product-edition.ts", ["app", "build", "macos"]],
+  ["src/lib/product-api-access.ts", ["app", "build", "macos"]],
+  ["src/lib/product-capability-guard.ts", ["app", "build", "macos"]],
+  ["src/proxy.ts", ["app", "build", "macos"]],
 ]);
 
 function normalizeRepoPath(value: string) {
@@ -226,10 +223,7 @@ function classifyPath(rawPath: string): PathImpact {
     if (path.endsWith("/documentation.yml") || path.endsWith("/documentation.yaml")) scopes.push("docs");
     if (path.endsWith("/webkit.yml") || path.endsWith("/webkit.yaml")) scopes.push("browser");
     if (path.endsWith("/ci.yml") || path.endsWith("/ci.yaml")) {
-      scopes.push("browser", "build", "windows", "macos");
-    }
-    if (path.endsWith("/windows-offline-package.yml") || path.endsWith("/windows-offline-package.yaml")) {
-      scopes.push("windows");
+      scopes.push("browser", "build", "macos");
     }
     if (path.endsWith("/macos-offline-package.yml") || path.endsWith("/macos-offline-package.yaml")) {
       scopes.push("macos");
@@ -242,22 +236,13 @@ function classifyPath(rawPath: string): PathImpact {
   }
 
   if (path.startsWith("e2e/")) {
-    const scopes: CiScope[] = ["browser"];
-    if (path === "e2e/core-edition.spec.ts") scopes.push("windows");
-    return { level: "L2", scopes, reasons: ["browser integration coverage"] };
+    return { level: "L2", scopes: ["browser"], reasons: ["browser integration coverage"] };
   }
 
   if (TEST_INFRASTRUCTURE_FILES.has(path)) {
     const scopes: CiScope[] = ["ci"];
     if (path === "playwright.config.ts" || path.startsWith("scripts/")) scopes.push("browser");
-    if (path === "vitest.config.ts" || path === "scripts/test-environment.ts" || path === "scripts/run-isolated-tests.ts") {
-      scopes.push("windows");
-    }
     return { level: "L2", scopes, reasons: ["test execution infrastructure"] };
-  }
-
-  if (path.startsWith("scripts/windows/") || path === "src/tests/windows-core-scripts.test.ts") {
-    return { level: "L2", scopes: ["windows"], reasons: ["Windows Core runtime"] };
   }
 
   if (path.startsWith("scripts/macos/") || path === "src/tests/macos-full-scripts.test.ts") {
@@ -270,13 +255,13 @@ function classifyPath(rawPath: string): PathImpact {
 
   const platformScopes = PLATFORM_PRODUCT_FILES.get(path);
   if (platformScopes) {
-    return { level: "L2", scopes: platformScopes, reasons: ["cross-platform product boundary"] };
+    return { level: "L2", scopes: platformScopes, reasons: ["macOS product boundary"] };
   }
 
   if (BUILD_CONFIG.has(path)) {
     const scopes: CiScope[] = ["build"];
     if (path === "package.json" || path === "package-lock.json" || path === "next.config.ts" || path === ".nvmrc") {
-      scopes.push("windows", "macos");
+      scopes.push("macos");
     }
     if (path === "prisma.config.ts") scopes.push("database");
     return { level: "L2", scopes, reasons: ["build or dependency configuration"] };
@@ -374,7 +359,6 @@ export function planCiChecks(classification: CiClassification): CiCheckPlan {
     chromiumFull: fullBrowser,
     webkitFull: fullBrowser,
     productionBuild: release || scopes.has("build") || scopes.has("unknown"),
-    windowsCore: release || scopes.has("windows"),
     macosFull: release || scopes.has("macos"),
     databaseUpgrade: release || scopes.has("database"),
     contractCheck: release || scopes.has("contract"),
@@ -399,7 +383,6 @@ export function planCiExecution(
     chromiumFull: false,
     webkitFull: false,
     productionBuild: false,
-    windowsCore: false,
     macosFull: false,
     databaseUpgrade: false,
     contractCheck: false,

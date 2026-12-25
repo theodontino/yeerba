@@ -85,7 +85,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "product_sha=$product_sha" >> "$GITHUB_OUTPUT"
 
-      - name: Locate successful L3 artifacts
+      - name: Locate verified macOS bundle
         id: artifacts
         if: steps.release.outputs.skip != 'true'
         shell: bash
@@ -100,45 +100,31 @@ jobs:
             exit 1
           fi
 
-          windows_artifact="yeerba-core-windows-x64-${PRODUCT_SHA}"
           macos_artifact="yeerba-full-macos-${PRODUCT_SHA}"
           artifact_names="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" --jq '.artifacts[].name')"
-          grep -Fxq "$windows_artifact" <<<"$artifact_names" || { echo "Missing artifact $windows_artifact" >&2; exit 1; }
           grep -Fxq "$macos_artifact" <<<"$artifact_names" || { echo "Missing artifact $macos_artifact" >&2; exit 1; }
 
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "windows_artifact=$windows_artifact" >> "$GITHUB_OUTPUT"
           echo "macos_artifact=$macos_artifact" >> "$GITHUB_OUTPUT"
 
-      - name: Download verified packages
+      - name: Download verified macOS bundle
         if: steps.release.outputs.skip != 'true'
         shell: bash
         env:
           RUN_ID: ${{ steps.artifacts.outputs.run_id }}
-          WINDOWS_ARTIFACT: ${{ steps.artifacts.outputs.windows_artifact }}
           MACOS_ARTIFACT: ${{ steps.artifacts.outputs.macos_artifact }}
           VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
           assets="$RUNNER_TEMP/release-assets"
-          mkdir -p "$assets/windows" "$assets/macos" "$assets/final"
+          mkdir -p "$assets/macos" "$assets/final"
 
-          gh run download "$RUN_ID" -n "$WINDOWS_ARTIFACT" -D "$assets/windows"
           gh run download "$RUN_ID" -n "$MACOS_ARTIFACT" -D "$assets/macos"
 
-          windows_zip="$(find "$assets/windows" -maxdepth 2 -type f -name "YeerbaCore-Windows-x64-${VERSION}.zip" -print -quit)"
           macos_zip="$(find "$assets/macos" -maxdepth 2 -type f -name "YeerbaFull-macOS-*-${VERSION}.zip" -print -quit)"
-          [[ -n "$windows_zip" && -f "$windows_zip" ]] || { echo "Verified Windows ZIP not found." >&2; exit 1; }
           [[ -n "$macos_zip" && -f "$macos_zip" ]] || { echo "Verified macOS ZIP not found." >&2; exit 1; }
 
-          cp "$windows_zip" "$assets/final/"
           cp "$macos_zip" "$assets/final/"
-          git show "${TAG}:scripts/windows/Install-YeerbaCore.cmd" > "$assets/final/Install-YeerbaCore.cmd"
-          git show "${TAG}:scripts/windows/Install-YeerbaCore.ps1" > "$assets/final/Install-YeerbaCore.ps1"
-
-          grep -Fq "$TAG" "$assets/final/Install-YeerbaCore.cmd"
-          grep -Fq "$TAG" "$assets/final/Install-YeerbaCore.ps1"
           find "$assets/final" -maxdepth 1 -type f -printf '%f\n' | sort
 
       - name: Publish missing assets without replacing mismatches
@@ -183,8 +169,5 @@ jobs:
         run: |
           set -euo pipefail
           names="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.assets[].name')"
-          grep -Fxq "Install-YeerbaCore.cmd" <<<"$names"
-          grep -Fxq "Install-YeerbaCore.ps1" <<<"$names"
-          grep -Fxq "YeerbaCore-Windows-x64-${VERSION}.zip" <<<"$names"
           grep -Eq "^YeerbaFull-macOS-.+-${VERSION}\.zip$" <<<"$names"
-          echo "Release $TAG now contains the verified Windows Core and macOS Full distribution assets."
+          echo "Release $TAG contains the verified macOS Full bundle."

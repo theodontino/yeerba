@@ -52,7 +52,6 @@ jobs:
       run_chromium_full: ${{ steps.classify.outputs.run_chromium_full }}
       run_webkit_full: ${{ steps.classify.outputs.run_webkit_full }}
       run_production_build: ${{ steps.classify.outputs.run_production_build }}
-      run_windows_core: ${{ steps.classify.outputs.run_windows_core }}
       run_macos_full: ${{ steps.classify.outputs.run_macos_full }}
       run_database_upgrade: ${{ steps.classify.outputs.run_database_upgrade }}
       run_contract_check: ${{ steps.classify.outputs.run_contract_check }}
@@ -208,63 +207,6 @@ jobs:
       - run: npm test -- --reporter=dot
         env:
           DATABASE_URL: file:${{ runner.temp }}/student-track-unit.db
-
-  core_unit:
-    name: Core unit and integration tests
-    needs: classify
-    if: needs.classify.result == 'success' && needs.classify.outputs.run_windows_core == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      STUDENT_TRACK_EDITION: core
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: core
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npx prisma generate
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install python-docx==1.2.0 Pillow==11.3.0
-      - run: npm test -- --reporter=dot
-        env:
-          DATABASE_URL: file:${{ runner.temp }}/yeerba-core-unit.db
-
-  core_browser:
-    name: Core browser contract
-    needs: classify
-    if: needs.classify.result == 'success' && needs.classify.outputs.run_windows_core == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    env:
-      NODE_OPTIONS: --max-old-space-size=4096
-      STUDENT_TRACK_EDITION: core
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: core
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npx prisma generate
-      - run: npx playwright install chromium
-      - run: node --import tsx scripts/run-isolated-tests.ts playwright --fixture=core --project=chromium e2e/core-edition.spec.ts
-      - name: Upload Core browser diagnostics
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: verification-core-browser-${{ github.run_id }}
-          path: |
-            playwright-report
-            test-results
-          if-no-files-found: ignore
-          retention-days: 7
-          include-hidden-files: true
 
   chromium_smoke:
     name: Chromium smoke
@@ -482,112 +424,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  windows_core:
-    name: Windows Core offline package
-    needs: classify
-    if: needs.classify.result == 'success' && needs.classify.outputs.run_windows_core == 'true'
-    timeout-minutes: 35
-    runs-on: windows-latest
-    env:
-      NODE_OPTIONS: --max-old-space-size=4096
-      STUDENT_TRACK_EDITION: core
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: core
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          architecture: x64
-          cache: npm
-      - name: Configure Windows temp paths
-        shell: pwsh
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-      - name: Validate Windows PowerShell entrypoints
-        shell: powershell
-        run: |
-          $failed = $false
-          Get-ChildItem scripts/windows/*.ps1 | ForEach-Object {
-            $tokens = $null
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile(
-              $_.FullName,
-              [ref]$tokens,
-              [ref]$errors
-            )
-            if ($errors.Count -gt 0) {
-              $failed = $true
-              $errors | ForEach-Object { Write-Error "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }
-            }
-          }
-          if ($failed) { exit 1 }
-      - name: Prepare Yeerba Core from source
-        shell: pwsh
-        run: |
-          $runtimeRoot = Join-Path $env:LOCALAPPDATA "Yeerba"
-          $dataRoot = Join-Path $runtimeRoot "data"
-          New-Item -ItemType Directory -Path $dataRoot -Force | Out-Null
-          $settingsPath = Join-Path $dataRoot "llm-settings.json"
-          $settings = '{"activeProfileId":null,"profiles":[],"roleAssignments":{"feedbackDraftProfileId":null,"feedbackReviewProfileId":null,"wecomExtractionProfileId":null}}'
-          Set-Content -LiteralPath $settingsPath -Value $settings -NoNewline -Encoding utf8
-
-          & .\scripts\windows\Prepare-YeerbaCore.ps1 -AllowGitHubActionsServerForCI
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          foreach ($directory in @("database", "data", "feedback-attachments", "feedback-inbox", "archives")) {
-            $path = Join-Path $runtimeRoot $directory
-            if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-              throw "准备脚本未创建运行目录：$path"
-            }
-          }
-          $databasePath = Join-Path $runtimeRoot "database\student-track.db"
-          if (-not (Test-Path -LiteralPath $databasePath -PathType Leaf) -or (Get-Item -LiteralPath $databasePath).Length -eq 0) {
-            throw "准备脚本未建立完成迁移的 SQLite 数据库。"
-          }
-          if ((Get-Content -LiteralPath $settingsPath -Raw) -ne $settings) {
-            throw "准备脚本改写了既有 LLM 设置。"
-          }
-
-          "DATABASE_URL=$($env:DATABASE_URL)" >> $env:GITHUB_ENV
-          "STUDENT_TRACK_RUNTIME_ROOT=$runtimeRoot" >> $env:GITHUB_ENV
-          "STUDENT_TRACK_DATA_ROOT=$dataRoot" >> $env:GITHUB_ENV
-          "STUDENT_TRACK_ARCHIVES_ROOT=$(Join-Path $runtimeRoot 'archives')" >> $env:GITHUB_ENV
-          "STUDENT_TRACK_FEEDBACK_ATTACHMENTS_ROOT=$(Join-Path $runtimeRoot 'feedback-attachments')" >> $env:GITHUB_ENV
-          "STUDENT_TRACK_FEEDBACK_INBOX_ROOT=$(Join-Path $runtimeRoot 'feedback-inbox')" >> $env:GITHUB_ENV
-      - name: Build and verify the offline Windows Core package
-        shell: pwsh
-        run: |
-          $packageOutput = Join-Path $env:RUNNER_TEMP "yeerba-core-offline-package"
-          $offlineCheck = Join-Path $env:RUNNER_TEMP "yeerba-core-offline-check"
-
-          & .\scripts\windows\Build-YeerbaCoreOfflineBundle.ps1 -OutputDirectory $packageOutput
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $archive = Get-ChildItem -LiteralPath $packageOutput -Filter "YeerbaCore-Windows-x64-*.zip" -File
-          if ($archive.Count -ne 1) { throw "离线包构建没有产生唯一 ZIP。" }
-
-          & .\scripts\windows\Test-YeerbaCoreOfflineBundle.ps1 `
-            -ArchivePath $archive[0].FullName `
-            -ScratchRoot $offlineCheck `
-            -AllowGitHubActionsServerForCI
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload verified offline Windows Core package
-        uses: actions/upload-artifact@v7
-        with:
-          name: yeerba-core-windows-x64-${{ github.sha }}
-          path: ${{ runner.temp }}/yeerba-core-offline-package/YeerbaCore-Windows-x64-*.zip
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload Windows Core verification logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: verification-windows-core-${{ github.run_id }}
-          path: ${{ runner.temp }}/yeerba-core-offline-check/*.log
-          if-no-files-found: ignore
-          retention-days: 7
-
   product_evidence:
     name: Product evidence | product=${{ needs.classify.outputs.effective_product_sha }} | base=${{ needs.classify.outputs.evidence_base }} | level=${{ needs.classify.outputs.effective_level }} | scopes=${{ needs.classify.outputs.effective_scopes }}
     needs:
@@ -595,8 +431,6 @@ jobs:
       - lint
       - typecheck
       - unit
-      - core_unit
-      - core_browser
       - chromium_smoke
       - chromium_full
       - webkit_full
@@ -607,7 +441,6 @@ jobs:
       - release_policy
       - release_recovery
       - macos_full
-      - windows_core
     if: always() && needs.classify.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -626,12 +459,9 @@ jobs:
       RELEASE_POLICY_REQUIRED: ${{ needs.classify.outputs.run_privacy_history }}
       RELEASE_RECOVERY_REQUIRED: ${{ needs.classify.outputs.run_release }}
       MACOS_REQUIRED: ${{ needs.classify.outputs.run_macos_full }}
-      WINDOWS_REQUIRED: ${{ needs.classify.outputs.run_windows_core }}
       LINT_RESULT: ${{ needs.lint.result }}
       TYPECHECK_RESULT: ${{ needs.typecheck.result }}
       UNIT_RESULT: ${{ needs.unit.result }}
-      CORE_UNIT_RESULT: ${{ needs.core_unit.result }}
-      CORE_BROWSER_RESULT: ${{ needs.core_browser.result }}
       CHROMIUM_SMOKE_RESULT: ${{ needs.chromium_smoke.result }}
       CHROMIUM_FULL_RESULT: ${{ needs.chromium_full.result }}
       WEBKIT_FULL_RESULT: ${{ needs.webkit_full.result }}
@@ -642,7 +472,6 @@ jobs:
       RELEASE_POLICY_RESULT: ${{ needs.release_policy.result }}
       RELEASE_RECOVERY_RESULT: ${{ needs.release_recovery.result }}
       MACOS_RESULT: ${{ needs.macos_full.result }}
-      WINDOWS_RESULT: ${{ needs.windows_core.result }}
     steps:
       - name: Verify required product jobs
         run: |
@@ -663,8 +492,6 @@ jobs:
           require_result lint "$L1_REQUIRED" "$LINT_RESULT"
           require_result typecheck "$L1_REQUIRED" "$TYPECHECK_RESULT"
           require_result unit "$L1_REQUIRED" "$UNIT_RESULT"
-          require_result core-unit "$WINDOWS_REQUIRED" "$CORE_UNIT_RESULT"
-          require_result core-browser "$WINDOWS_REQUIRED" "$CORE_BROWSER_RESULT"
           require_result chromium-smoke "$CHROMIUM_SMOKE_REQUIRED" "$CHROMIUM_SMOKE_RESULT"
           require_result chromium-full "$CHROMIUM_FULL_REQUIRED" "$CHROMIUM_FULL_RESULT"
           require_result webkit-full "$WEBKIT_FULL_REQUIRED" "$WEBKIT_FULL_RESULT"
@@ -675,7 +502,6 @@ jobs:
           require_result release-policy "$RELEASE_POLICY_REQUIRED" "$RELEASE_POLICY_RESULT"
           require_result release-recovery "$RELEASE_RECOVERY_REQUIRED" "$RELEASE_RECOVERY_RESULT"
           require_result macos-full "$MACOS_REQUIRED" "$MACOS_RESULT"
-          require_result windows-core "$WINDOWS_REQUIRED" "$WINDOWS_RESULT"
 
           if [[ ! "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "No trusted PRODUCT_VERIFIED_SHA is available for this HEAD." >&2

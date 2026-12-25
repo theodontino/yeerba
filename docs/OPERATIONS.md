@@ -28,82 +28,9 @@ macOS Full 在 Apple Silicon 上使用 `bash scripts/setup-paddle-ocr.sh` 安装
 
 正式实例从本机配置读取 Agent 凭据，教师授权仍需单独设置。外部模型可能读取被委托的教学信息。连接设置仅迁移原先由 叶儿粑 管理的演练入口，保留其他服务。切换后须让宿主重新加载 MCP。合成环境保持独立，只在显式演练时启动。题库中的未共享候选仍由教师控制共享，合并材料不等于批准入库。
 
-### Windows Core 安装与启动
-
-#### 给教师的新 Windows 电脑：钉钉离线完整包（推荐）
-
-Windows Core 没有 MSI/EXE。正式 GitHub Release 的 Windows Core ZIP 必须来自当前版本 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 会先确认 `v<版本>` tag 最终解析到同一产品验证提交，再下载该 run 生成并验收过的 `student-track-core-windows-x64-<SHA>` artifact，将其中的 `YeerbaCore-Windows-x64-<版本>.zip` 发布到对应 Release；已有同名资产必须先核对 GitHub SHA-256 digest，一致才保留，不一致则失败并拒绝覆盖。
-
-GitHub Actions 的 **Build Windows Core offline package** 继续保留给临时、定向或版本外交付：它只接受完整提交 SHA，并在受控 Windows 环境重新构建和验收离线包。该手动产物不是既有 Release 的默认权威附件；若要作为正式版本分发，必须单独记录来源、验证 SHA 和交付边界。不要从 macOS 复制 `node_modules` 或自行拼装 Windows 包。
-
-教师保存并解压 ZIP，进入 `YeerbaCore` 文件夹后双击 `Install-YeerbaCoreOffline.cmd`。安装器会把程序和
-便携 Node 24/npm 11 复制到 `%LOCALAPPDATA%\Yeerba\`，在本地执行已随包携带的 Prisma migration，并创建桌面
-上的 **叶儿粑 Core** 启动入口。整个教师端安装过程不访问 GitHub、nodejs.org、npm、SheetJS 或 Prisma 下载站，
-不需要管理员权限，也不会修改系统 Node.js。
-
-离线包包含 Windows x64 的 Core 生产构建、依赖、Prisma 生成物、许可证和对应源码；不包含数据库、`data`、附件、
-收件箱、备份、日志、`.env` 或任何教学数据。检测到已有 `app`、便携 Node 或启动入口时，安装器会停止，不能用新 ZIP
-直接覆盖运行中的程序。使用随安装生成的卸载入口移除旧程序后，可以保留原数据重新安装；安装器会在既有数据库迁移前
-创建并校验备份。如果全新安装中断，只移除本次创建的程序和运行目录，不删除安装前已经存在的教学数据。
-
-#### 联网源码安装（仅开发或网络已确认可用时）
-
-旧的 `YeerbaCore-Windows-Installer.zip` 只有一个联网引导器，不是离线包：它会下载 GitHub、Node.js 和 npm
-依赖。它不适合作为中国大陆教师的默认交付方式，保留仅供开发者或网络条件明确可用的安装场景。
-
-也可以手动下载 `Install-YeerbaCore.ps1` 后，在 PowerShell 中运行：
-
-```powershell
-$installer = Join-Path $env:TEMP "Install-YeerbaCore.ps1"
-Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/yeerba/releases/download/v1.3.2/Install-YeerbaCore.ps1" -OutFile $installer
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
-```
-
-联网安装器若检测到 `%LOCALAPPDATA%\Yeerba\app`，会停止而不覆盖正在使用的程序。它会在
-`%LOCALAPPDATA%\Yeerba\` 下安装程序和便携 Node，并创建桌面上的 **叶儿粑 Core** 启动入口以及
-运行目录内的卸载入口。卸载旧程序后可以保留原数据重新安装；服务仍只监听 `http://127.0.0.1:3000`。
-
-#### 已有源码和 Node.js 的安装方式
-
-Windows Core 源码安装仅支持 Windows 10/11 x64、Node.js 24 x64 和 npm 11。克隆仓库后，在
-PowerShell 中依次运行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Prepare-YeerbaCore.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start-YeerbaCore.ps1
-```
-
-准备脚本可重复执行：它创建运行目录，执行 `npm ci`、Prisma Client 生成、`migrate deploy` 和 Core
-生产构建。数据库不存在时先建立空 SQLite 文件；既有数据库会在迁移前创建并校验备份。脚本不会执行
-测试数据 seed，也不会删除数据库、运行数据或已有 LLM 设置。显式配置的 `LLM_SETTINGS_PATH` 仍保持最高
-优先级。启动脚本不重复安装或构建，只启动已准备好的生产服务并绑定
-`http://127.0.0.1:3000`；PowerShell 窗口需要在使用期间保持运行。
-
-#### Windows Core 卸载并保留数据
-
-先关闭 叶儿粑 Core 启动窗口，再双击 `%LOCALAPPDATA%\Yeerba\Uninstall 叶儿粑 Core.cmd`。
-卸载器只停止该安装目录内的便携 Node 进程，并删除 `app\`、`node\`、启动入口和桌面快捷方式。
-`database\`、`data\`、`feedback-attachments\`、`feedback-inbox\` 与 `archives\` 始终保留。
-
-因此卸载不是删除教学数据。重新运行联网或离线安装器会读取原数据库，在 migration 前创建并校验备份。
-
-Windows Core 的私有数据统一位于 `%LOCALAPPDATA%\Yeerba\`：
-
-- `database\yeerba.db`：SQLite 数据库；
-- `data\`：LLM 设置与操作缓存等运行数据；
-- `feedback-attachments\`：教师明确标记的反馈附件；
-- `feedback-inbox\`：教师主动扫描的材料收件箱；
-- `archives\`：迁移前和手动创建的数据库备份。
-
-Core 版不包含录音转写、企微/WCG、本地集成设置与工具状态。录音转写与企微家校在主导航和移动导航
-保留为不可点击的 Full 功能；高级工具和系统配置不提供绕行入口，直达受限页面只显示不可用说明，
-受限 API 返回 `404 feature_unavailable`。Windows 脚本不会探测、启动或调用仅供 Full 使用的
-Apple 语音转写工具，也不会探测、启动或调用仅供 macOS Full 使用的 WCG。普通学生档案、课堂事实、反馈计划和已确认家校沟通仍可使用。
-文字型出门测 PDF 由程序内置的本地解析器读取，Windows 和 macOS 都不需要另外安装 Poppler 或 `pdftotext`。
-
 ### macOS Full 离线安装与卸载
 
-正式 GitHub Release 的 macOS Full ZIP 同样必须来自 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 在确认 tag 与该 SHA 一致后，发布该 run 已生成并通过安装、回环启动、写入、重启读取、卸载保留数据和重装读取验证的 `YeerbaFull-macOS-<arm64|x64>-<版本>.zip`；不会在发布阶段重新构建产品包。
+正式 GitHub Release 的 macOS Full ZIP 必须来自 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 在确认 tag 与该 SHA 一致后，发布该 run 已生成并通过安装、回环启动、写入、重启读取、卸载保留数据和重装读取验证的 `YeerbaFull-macOS-<arm64|x64>-<版本>.zip`；不会在发布阶段重新构建产品包。
 
 GitHub Actions 的 **Build macOS Full offline bundle** 保留给临时或定向构建，只接受完整提交 SHA，并要求在与目标机器相同架构的受控 Mac 上生成。包内 `BUILD-INFO.json` 记录源码提交、Node 版本和架构；Apple Silicon 与 Intel 的 Node、原生依赖和生产构建不能混用。手动 workflow 产物不自动替代既有 Release 附件，除非其来源和验证状态被单独记录。
 
@@ -112,12 +39,12 @@ GitHub Actions 的 **Build macOS Full offline bundle** 保留给临时或定向�
 安装过程不访问 GitHub、Node.js、npm、SheetJS 或 Prisma 下载站，也不修改系统 Node。该 ZIP 不是 `.app`，尚未签名或
 公证；首次打开被 Gatekeeper 拦截时，在 Finder 中右键安装脚本并选择“打开”。
 
-1.3.2 的 macOS Full 包同时携带与目标架构一致的 `StudentTrackStepBridgeHost`。启动器为本次进程生成临时回环凭据，
+macOS Full 包同时携带与目标架构一致的 `StudentTrackStepBridgeHost`。启动器为本次进程生成临时回环凭据，
 再同时启动 Node 与桥宿主；Node 仍只监听 `127.0.0.1`，Bonjour、TLS、六位码配对和局域网权限只由原生宿主处理。
 桥宿主缺失或启动失败只会关闭 STEP 直连，不阻断 叶儿粑 的普通教学功能。首次配对需要在 macOS“隐私与安全性 →
 本地网络”允许 叶儿粑；长期配对密钥只保存在两端钥匙串，程序目录和数据库不保存密钥。
 
-卸载前关闭 叶儿粑 Full 的 Terminal 窗口，再双击“Uninstall 叶儿粑 Full.command”。卸载器只删除
+卸载前关闭 叶儿粑 Full 的 Terminal 窗口，再双击“Uninstall Yeerba Full.command”。卸载器只删除
 `app/`、`node/` 和启动入口，保留 `database/`、`data/`、`feedback-attachments/`、`feedback-inbox/` 与 `archives/`。
 重新安装会在既有数据库 migration 前创建并校验备份，不运行 `db:seed`。
 
@@ -146,7 +73,7 @@ STUDENT_TRACK_RUNTIME_ROOT="$HOME/Library/Application Support/Yeerba" npm run st
 组件专用变量 `LLM_SETTINGS_PATH`、`LLM_CACHE_ROOT` 和 `DIARIZE_DATA_DIR` 的优先级高于统一根目录。
 附件、收件箱和备份还可分别用 `STUDENT_TRACK_FEEDBACK_ATTACHMENTS_ROOT`、
 `STUDENT_TRACK_FEEDBACK_INBOX_ROOT` 和 `STUDENT_TRACK_ARCHIVES_ROOT` 覆盖。数据库始终由标准
-`file:` URL 形式的 `DATABASE_URL` 定位；Windows 脚本会自动生成该 URL。设置变量不会自动复制或
+`file:` URL 形式的 `DATABASE_URL` 定位。设置变量不会自动复制或
 迁移旧文件，切换前应先停止 叶儿粑、备份并核对目标目录。WCG 交换目录继续使用自身配置。
 
 ### 隐私安全诊断包
@@ -196,8 +123,8 @@ E2E 使用独立应用副本、端口、LLM 配置和转写目录，不复用已
 
 - **L0 文档改动**：严格限于文档白名单，不含 CI workflow、依赖或构建配置、Prisma 和协议快照。只运行 `docs:check`、`docs:links` 和 `privacy:check`；发布记录另运行 `release:check-version`。不得运行构建、应用测试、E2E 或平台流程。
 - **L1 普通应用改动**：运行 lint、typecheck、单元/集成测试和 Chromium 冒烟。
-- **L2 平台或构建敏感改动**：运行适用的通用检查，再追加受影响 scope 的平台、集成或 E2E。只有 Windows 敏感改动要求 Windows，只有浏览器敏感改动要求完整浏览器矩阵。
-- **L3 发布或高风险改动**：运行当前实际支持的完整发布矩阵，包括 macOS Full 生产构建与启动、Windows Core 离线包构建、安装、启动和重启持久化、Chromium 与 WebKit 发布 E2E，以及发布级隐私、迁移、备份和恢复检查。仓库具备签名和公证流程前，不把 macOS 步骤称为 packaging。
+- **L2 平台或构建敏感改动**：运行适用的通用检查，再追加受影响 scope 的平台、集成或 E2E。涉及平台时检查 macOS，涉及浏览器时运行完整浏览器矩阵。
+- **L3 发布或高风险改动**：运行当前实际支持的完整发布矩阵，包括 macOS Full 生产构建、离线安装与重启后数据核对、Chromium 与 WebKit 发布 E2E，以及发布级隐私、迁移、备份和恢复检查。仓库具备签名和公证流程前，不把 macOS 步骤称为 packaging。
 
 CI 分别记录当前候选 `HEAD_SHA` 和最近完成产品验证的 `PRODUCT_VERIFIED_SHA`，最终 gate 始终在当前 `HEAD_SHA` 上运行。产品改动通过相应门禁后更新 `PRODUCT_VERIFIED_SHA`；其后的严格 L0 提交只重新运行文档与隐私门禁，并在 gate 确认 `PRODUCT_VERIFIED_SHA` 是当前提交的可信祖先、累计差异仍为 L0 后继承产品证据。无法证明时不得继承。workflow 应始终触发，由 job 条件决定运行范围，最终 gate 汇总当前提交所需证据并作为 required check。
 
@@ -280,7 +207,7 @@ npm run db:backup
 ```
 
 开发环境的备份默认保存在项目 `archives/`；配置 `STUDENT_TRACK_RUNTIME_ROOT` 后保存在运行根目录的
-`archives/`，Windows Core 则保存在 `%LOCALAPPDATA%\Yeerba\archives\`。每份备份包含：
+`archives/`。每份备份包含：
 
 - SQLite 一致性快照 `.db`
 - 同名 `.db.json` 清单
@@ -364,7 +291,7 @@ macOS Full 通过 diarize.sh 编译并缓存 native/LocalSpeech.swift，使用�
 默认完整导出会在存在未批准条目时阻断；需要先处理阻断项，或显式选择“仅导出已批准项”。部分导出
 会写入 `FeedbackExportRun`，后续补导时以条目 ID 和最终文本哈希提示已导出内容。
 
-教师明确选择“标记发送附件”后，macOS 默认把文件复制到 `~/Library/Application Support/Yeerba/feedback-attachments/`；Windows Core 使用 `%LOCALAPPDATA%\Yeerba\feedback-attachments\`。也可用 `STUDENT_TRACK_FEEDBACK_ATTACHMENTS_ROOT` 覆盖。目录与文件使用私有权限。数据库只保存文件显示名、MIME、大小、SHA-256 和受控相对定位符；当前 Excel 只导出附件清单，不自动发送。原始课堂 PDF 仍按既有规则只作证据，未被标记为附件时不会复制到该目录。
+教师明确选择“标记发送附件”后，macOS 默认把文件复制到 `~/Library/Application Support/Yeerba/feedback-attachments/`。也可用 `STUDENT_TRACK_FEEDBACK_ATTACHMENTS_ROOT` 覆盖。目录与文件使用私有权限。数据库只保存文件显示名、MIME、大小、SHA-256 和受控相对定位符；当前 Excel 只导出附件清单，不自动发送。原始课堂 PDF 仍按既有规则只作证据，未被标记为附件时不会复制到该目录。
 
 偏好候选必须在学生档案中由教师确认或拒绝；确认会使相关未批准反馈计划条目标记为 stale，历史已批准版本不变。教师任务在仪表盘和反馈计划中更新为 pending、completed 或 cancelled。
 
@@ -376,7 +303,7 @@ macOS Full 通过 diarize.sh 编译并缓存 native/LocalSpeech.swift，使用�
 ~/Library/Application Support/Yeerba/feedback-inbox
 ```
 
-Windows Core 对应 `%LOCALAPPDATA%\Yeerba\feedback-inbox\`。也可以用
+也可以用
 `STUDENT_TRACK_FEEDBACK_INBOX_ROOT` 指定本机目录。只有教师点击“扫描收件箱”时才会读取；系统不常驻监听、不移动或删除源文件。ZIP 仅支持本次解包的 `.xlsx`、STEP 文本和 PDF；加密、损坏或嵌套 ZIP 会列为异常，解包内容不持久化。浏览器选择或拖入多个文件时会自动拆成不超过 80MB 的连续请求；单个普通文件或 ZIP 仍不得超过 50MB，单份 PDF 不得超过 15MB。超过对应解析上限的单文件不能导入，应先拆分或减小体积。
 
 扫描只整理候选事实，不写课堂事实。单班材料直接进入当前课次；共同课材料先按班级和组内花名册路由，再为每个真实课次形成独立运行。STEP V1 与 V2 文件按各自版本读取，V2 中教师明确填写的完整 A/B/C 和考勤原样进入候选事实。个人 PDF 只有在组内能唯一确定学生及所属真实课次时才自动绑定，否则列为待核对材料；唯一匹配后正确率自动除以 20，并保留一位小数写入 A，不需要逐份批准。新候选与本轮其他来源或既有课堂记录的同一维分数不一致时，第一页显示每个来源和值，教师选择一个候选；已有课堂评分时可以保留现有值，首次建立评分必须选择实际候选。同一学生存在多份个人 PDF 时，即使换算后的 A 相同也必须选择一份，以保证正确率、知识点、错题证据和 A 候选同源。只有冲突维度被挂起，未冲突事实继续保留。教师处理完日期、课次、身份和事实冲突后，再用“确认材料并进入下一步”一次写入各班事实；PDF 仅更新 A 时保留该课次已有 B/C，首次建立评分时没有明确事实的 B/C 保持空值，不再补默认分。部分班级失败时停留第一页并列出失败班级。第二页按“班级组默认、班级例外、学生例外”设置命名计划；计划草稿与启动生成分开，启动失败仍进入工作室重试。第三页使用统一计划工作室，班级组先显示跨班学生清单，学生批准和正文仍归属自己的班级计划。
@@ -457,7 +384,7 @@ CLI、配置、archive/gui SQLite、编译产物或备份。
 
 升级到 1.3.0-beta.1 后运行 `npx prisma migrate deploy`。迁移只增加 `Semester.deletedAt`、`Class.deletedAt` 和 `DraftRecord.intakeRunId`；旧数据默认仍可用，历史录入草案继续通过 `feedback-intake:<runId>` 识别，新草案直接记录 `intakeRunId`。
 
-1.3.0-beta.2 不新增 Schema 或 migration，Core 与 Full 共用上述数据库。升级仍执行 `npx prisma migrate deploy` 以确认数据库已追平；Windows 准备脚本会在既有数据库迁移前自动创建并校验备份。
+1.3.0-beta.2 不新增 Schema 或 migration，Core 与 Full 共用上述数据库。升级仍执行 `npx prisma migrate deploy` 以确认数据库已追平。
 
 升级到 1.3.0-beta.3 后运行 `npx prisma migrate deploy`。本次迁移为 `FeedbackPlan` 和 `FeedbackPlanBatch` 增加 `generationApproach`，为 `FeedbackPlanItem` 增加 `generationExecutionSnapshot`。历史计划的方式默认为内部 `legacy`，新计划显式写入 `restricted` 或 `free`；Core 与 Full 使用同一 Schema 和 migration。
 
@@ -498,7 +425,7 @@ npm run docs:generate
 npm run verify:release
 ```
 
-`verify:release` 包含完整 Git 历史隐私扫描、数据库升级演练和真实数据库未变化门禁；成功时只输出精简摘要，完整日志保存在 `.verification-logs/`；失败时按摘要指向的单个日志排查。也可以推送候选提交并等待当前 `HEAD_SHA` 的 L3 gate 通过。该 gate 包含 macOS Full 生产构建与启动、完整 Chromium/WebKit、Windows Core 离线包组装、安装、数据库初始化、回环监听和重启持久化；Windows job 不重复执行平台无关质量测试。若产品验证后只追加严格 L0 的发布说明，当前 gate 可以沿用已验证的 `PRODUCT_VERIFIED_SHA`，并在 CI 摘要和发布证据中保留这层关系。自动化通过后可以立即投入真实使用，不等待固定次数的人工课后流程。
+`verify:release` 包含完整 Git 历史隐私扫描、数据库升级演练和真实数据库未变化门禁；成功时只输出精简摘要，完整日志保存在 `.verification-logs/`；失败时按摘要指向的单个日志排查。也可以推送候选提交并等待当前 `HEAD_SHA` 的 L3 gate 通过。该检查覆盖 macOS Full 生产构建、离线安装、数据库初始化、回环启动、重启持久化与完整 Chromium、WebKit 回归。若产品验证后只追加严格 L0 的发布说明，当前 gate 可以沿用已验证的 `PRODUCT_VERIFIED_SHA`，并在 CI 摘要和发布证据中保留这层关系。自动化通过后可以立即投入真实使用，不等待固定次数的人工课后流程。
 
 人工冒烟只由变化边界触发：WCG Accessibility、会话定位或草稿填入变化时做一次真实“不发送”验证；破坏性 migration 先创建并验证备份，再检查迁移后的完整性、行数和领域不变量；安装、签名或进程托管变化在干净账户验证。没有变化的边界不重复执行人工流程。
 
@@ -511,7 +438,7 @@ git push origin vX.Y.Z
 gh release create vX.Y.Z --verify-tag --generate-notes --title "叶儿粑 vX.Y.Z"
 ```
 
-GitHub Release 发布后，`Publish verified release assets` 自动以当前版本 release evidence 的 `PRODUCT_VERIFIED_SHA` 作为唯一产品身份，校验 tag 指向后从该提交成功的 L3 `CI policy` run 提取 Windows Core / macOS Full 已验证 artifact，并发布 Windows bootstrap、Windows Core ZIP 和 macOS Full ZIP。发布阶段不重新构建产品；同名资产已存在时必须比较 SHA-256 digest，一致则幂等保留，不一致则失败并拒绝覆盖。最终封档前确认该分发 workflow 成功、Release 上所需资产均为 `uploaded` 且有 digest，再把 run 与 digest 记录回 release evidence。
+GitHub Release 发布后，`Publish verified release assets` 自动以当前版本 release evidence 的 `PRODUCT_VERIFIED_SHA` 作为唯一产品身份，校验 tag 指向后从该提交成功的 L3 `CI policy` run 提取并发布已验收的 macOS Full ZIP。发布阶段不重新构建产品；同名资产已存在时必须比较 SHA-256 digest，一致则幂等保留，不一致则失败并拒绝覆盖。最终封档前确认该分发 workflow 成功、Release 上所需资产均为 `uploaded` 且有 digest，再把 run 与 digest 记录回 release evidence。
 
 封档完成后至少保留：可校验的数据库备份、干净工作区、通过的迁移状态、最新生成文档、发布提交、版本标签、可访问的 GitHub Release、成功的分发 workflow 以及 release evidence 中可追溯的资产 digest。
 
@@ -563,7 +490,7 @@ node --import tsx scripts/import-from-chem-qb.ts --db "$SOURCE_DB" --archive "$A
 
 对已排除个人材料的新批次，可同时传入 `--apply --qwen-pages`。本机 Qwen 会先查看整份材料，区分参考资料和练习，按原文定位题目与解析，再对练习逐题预标注。原件或配套解析有变化、题面与答案位置冲突时保留已存材料，回执标为待核对。只传 `--qwen-pages` 仍然只校验文件。
 
-macOS Full 的「从 WCG 收试卷」实验桥只调用本机已安装的 WCG 客户端，沿用现有文件查询与暂存能力。启动 WCG 后按文件名和格式查询，勾选已经下载的原卷及解析卷，然后接收。文件需小于或等于 64 MB，支持 PDF、DOCX、PNG 和 JPEG。默认连接本机 3210 端口，使用 WCG 已有的本机地址配置。设置环境变量 `ST_DISABLE_WCG_INTAKE` 为 `1` 可停用该适配器。Core 版继续使用普通文件导入。此实验不改变正式跨仓协议。
+macOS Full 的「从 WCG 收试卷」实验桥只调用本机已安装的 WCG 客户端，沿用现有文件查询与暂存能力。启动 WCG 后按文件名和格式查询，勾选已经下载的原卷及解析卷，然后接收。文件需小于或等于 64 MB，支持 PDF、DOCX、PNG 和 JPEG。默认连接本机 3210 端口，使用 WCG 已有的本机地址配置。设置环境变量 `ST_DISABLE_WCG_INTAKE` 为 `1` 可停用该适配器。此实验不改变正式跨仓协议。
 
 清单可在确认前统一登记卷名、学校、地区、考试类型和年份。非考试材料可不填。审核前检查本机教师确认凭据是否可用，已安装的 Full 版可使用随附的 `Configure-Teacher.command` 设置后重启。每批可选至多 100 题。按题报告新增、仅追加出处、重复和失败，失败项可修订后重试。使用已授权的外部助教时，`submit_intake_annotations` 仅接收教师已共享的候选，正式题目用 `research_question_bank` 或 `query_questions` 读取。
 

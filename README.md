@@ -1,6 +1,6 @@
 # 叶儿粑 · Yeerba
 
-面向高中化学教师的本地教学助理。教师可以直接委托 Agent 从题库选题、改编与组卷，在「我的题集」里接手修改，核对后保存学生卷和教师卷 PDF。课堂记录、逐题作答和课后反馈保留证据，方便下一次备课。
+叶儿粑是面向高中化学教师的本地教学助理，目前只支持 Mac。教师可以直接委托 Agent 从题库选题、改编与组卷，在「我的题集」里接手修改，核对后保存学生卷和教师卷 PDF。课堂记录、逐题作答和课后反馈保留证据，方便下一次备课。
 
 当前开发版本为 **1.0.0-beta.1**。这是叶儿粑私有仓库的首个测试版本，继承 [Student Track](https://github.com/theodontino/student-track) 的业务实现。此前的提交、发布记录和历史议题保留在原仓。
 
@@ -39,28 +39,9 @@ npm run dev -- --port 3100
 
 上例在独立目录使用 3100 端口，避免占用旧服务的 3000 端口。先核对本地数据库地址。只有需要演示的全新空库才可执行 `npm run db:seed`。
 
-给教师安装 Windows 10/11 x64 的 Core 时，优先使用发布者通过钉钉发送的
-`YeerbaCore-Windows-x64-<版本>.zip`：解压后进入 `YeerbaCore`，双击
-`Install-YeerbaCoreOffline.cmd`。该完整包已经携带 Windows Node、依赖、Prisma 生成物和 Core 生产构建，
-安装时不需要访问 GitHub、Node.js 或 npm。
-
-给教师安装 macOS Full 时，使用与目标 Mac 架构一致的
-`YeerbaFull-macOS-<arm64|x64>-<版本>.zip`。解压后双击
-`Install-YeerbaFullOffline.command`；完整包已经携带 Node 24、依赖、Prisma 生成物和 Full
-生产构建。macOS ZIP 不是已签名或公证的 `.app`，首次打开可能需要在 Finder 中右键选择“打开”。
-
-Windows 与 macOS 安装后都会在运行目录创建卸载入口。卸载只移除程序、便携 Node 和快捷方式，
-保留数据库、LLM 设置、附件、收件箱和备份；再次安装会继续使用原数据库。
-
-源码安装只面向开发者；它需要 Node.js 24 x64 和 npm 11：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Prepare-YeerbaCore.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start-YeerbaCore.ps1
-```
-
-该入口把私有数据放在 `%LOCALAPPDATA%\Yeerba\`，不会写入测试数据。支持范围、目录布局、
-重复准备和升级备份规则见[运维手册](docs/OPERATIONS.md#windows-core-安装与启动)。
+离线安装请使用与目标 Mac 架构一致的 `YeerbaFull-macOS-<arm64|x64>-<版本>.zip`。解压后打开
+`Install-YeerbaFullOffline.command`。包内包含 Node 24、依赖、Prisma 生成物和 Full 生产构建。该 ZIP 尚未签名或公证。
+卸载入口会保留数据库、模型设置、附件、收件箱和备份。详见[运维手册](docs/OPERATIONS.md#macos-full-离线安装与卸载)。
 
 ## 工程文档
 

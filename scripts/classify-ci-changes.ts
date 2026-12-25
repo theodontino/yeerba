@@ -242,7 +242,6 @@ function main() {
     run_docs: checks.documentation,
     run_l1: runL1,
     run_browser_full: runBrowserFull,
-    run_windows: checks.windowsCore,
     run_mac: checks.macosFull,
     run_release: checks.release,
     result_json: compactResult,

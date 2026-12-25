@@ -16,9 +16,9 @@ Yeerba 与 WCG 的正式业务交付仍以本地文件为主；在线耦合包�
 
 ## 当前联合验证边界
 
-- **Yeerba Core**：继续阻断全部录音转写与企微/WCG Full 集成；不得因为构建在 Windows 上而意外开放 Full 能力。
+- **支持范围**　叶儿粑只面向 Mac，交付 macOS Full。保留的 Core 能力开关仅供内部兼容检查。
 - **Yeerba Full**：保持 WCG handoff、教师批准和 no-send 草稿边界；受限 Writer 只读取服务端披露输入，legacy 历史计划只读其生成记录且不再继续调用模型。
-- **离线交付**：Windows Core 与 macOS Full 安装包不携带教学数据；卸载保留数据库和运行目录。macOS ZIP 在签名与公证完成前不称为 `.app` 正式安装包。
+- **离线交付**：macOS Full 离线包不携带教学数据，卸载后保留数据库和运行目录。macOS ZIP 在签名与公证完成前不称为 `.app` 正式安装包。
 - **WCG**：联合验证聚焦 handoff 谱系、已批准反馈草稿不发送填入、会话定位、输入框安全复核和协议兼容性；WCG 自身 SwiftUI / FastAPI / Accessibility 内部接口不属于 叶儿粑 协议快照。
 
 当前 Yeerba 版本的完整发布证据必须存在于 `docs/release-evidence/<package version>.md`，并通过发布记录检查器；本文件不复制 CI job 数量、运行 URL 或一次性验收状态。
@@ -27,7 +27,7 @@ Yeerba 与 WCG 的正式业务交付仍以本地文件为主；在线耦合包�
 
 叶儿粑 ↔ STEP 当前桥接是 `experimental`，不属于 Yeerba 当前稳定产品承诺，也不作为正式协议交付条件。现阶段只保证当前已验证的 叶儿粑 + STEP 组合；实验文件格式可以随两端数据模型调整，旧实验格式不承诺长期兼容。
 
-当前开发线与 STEP 0.3.2 的 iPhone 实验性附近直连保持兼容；联合真机验收尚未完成。传输只由教师显式触发，不在后台轮询或同步；叶儿粑 Web 仍只监听 `127.0.0.1`，原生宿主负责 Bonjour、TLS、配对和局域网连接。Android 0.1.0-alpha.1、Windows Core、非 macOS 环境以及任一端直连不可用时继续使用人工花名册 JSON 与 STEP V1/V2 文本。
+当前开发线与 STEP 0.3.2 的 iPhone 实验性附近直连保持兼容；联合真机验收尚未完成。传输只由教师显式触发，不在后台轮询或同步；叶儿粑 Web 仍只监听 `127.0.0.1`，原生宿主负责 Bonjour、TLS、配对和局域网连接。使用 Android 0.1.0-alpha.1 或任一端直连不可用时，继续使用人工花名册 JSON 与 STEP V1/V2 文本。
 
 叶儿粑 与 STEP 的正式协议治理入口仍为 `theodontino/Protocol-of-sts`。当前附近直连和媒体字段继续作为两端开发线中的实验桥，不将历史延期 RFC 当作实现蓝图或兼容承诺；形成正式兼容承诺前仍须在协议仓库收敛范围。
 

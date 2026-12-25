@@ -29,7 +29,7 @@ describe("CI change classification", () => {
       lint: false,
       chromiumSmoke: false,
       productionBuild: false,
-      windowsCore: false,
+      macosFull: false,
     });
   });
 
@@ -67,7 +67,7 @@ describe("CI change classification", () => {
       chromiumSmoke: true,
       chromiumFull: false,
       webkitFull: false,
-      windowsCore: false,
+      macosFull: false,
     });
   });
 
@@ -85,27 +85,12 @@ describe("CI change classification", () => {
     });
   });
 
-  it("keeps Windows-only changes away from unrelated browser and macOS jobs", () => {
-    const result = classifyCiChanges([{ path: "scripts/windows/Start-YeerbaCore.ps1" }]);
-    const plan = planCiChecks(result);
-
-    expect(result).toMatchObject({ level: "L2", scopes: ["windows"] });
-    expect(plan).toMatchObject({
-      windowsCore: true,
-      macosFull: false,
-      chromiumFull: false,
-      webkitFull: false,
-      lint: false,
-    });
-  });
-
-  it("keeps macOS-only runtime changes away from Windows and browser jobs", () => {
+  it("keeps macOS-only runtime changes away from browser jobs", () => {
     const result = classifyCiChanges([{ path: "scripts/macos/Install-YeerbaFullOffline.sh" }]);
     const plan = planCiChecks(result);
 
     expect(result).toMatchObject({ level: "L2", scopes: ["macos"] });
     expect(plan).toMatchObject({
-      windowsCore: false,
       macosFull: true,
       chromiumFull: false,
       webkitFull: false,
@@ -113,23 +98,20 @@ describe("CI change classification", () => {
     });
   });
 
-  it("routes platform bundle workflows to their matching platform", () => {
-    const windows = classifyCiChanges([{ path: ".github/workflows/windows-offline-package.yml" }]);
+  it("checks the Mac build when its offline bundle workflow changes", () => {
     const macos = classifyCiChanges([{ path: ".github/workflows/macos-offline-package.yml" }]);
 
-    expect(windows).toMatchObject({ level: "L2", scopes: ["windows", "ci"] });
     expect(macos).toMatchObject({ level: "L2", scopes: ["macos", "ci"] });
-    expect(planCiChecks(windows)).toMatchObject({ windowsCore: true, macosFull: false });
-    expect(planCiChecks(macos)).toMatchObject({ windowsCore: false, macosFull: true });
+    expect(planCiChecks(macos)).toMatchObject({ macosFull: true });
   });
 
-  it("validates every platform controlled by the main CI workflow", () => {
+  it("validates Mac builds and browser behavior when CI changes", () => {
     const result = classifyCiChanges([{ path: ".github/workflows/ci.yml" }]);
     const plan = planCiChecks(result);
 
     expect(result).toMatchObject({
       level: "L2",
-      scopes: ["browser", "build", "windows", "macos", "ci"],
+      scopes: ["browser", "build", "macos", "ci"],
     });
     expect(plan).toMatchObject({
       lint: true,
@@ -138,7 +120,6 @@ describe("CI change classification", () => {
       chromiumFull: true,
       webkitFull: true,
       productionBuild: true,
-      windowsCore: true,
       macosFull: true,
       ciPolicy: true,
     });
@@ -156,13 +137,12 @@ describe("CI change classification", () => {
     });
   });
 
-  it("treats dependency resolution as cross-platform build-sensitive work", () => {
+  it("builds and verifies the Mac bundle on dependency changes", () => {
     const result = classifyCiChanges([{ path: "package-lock.json" }]);
 
-    expect(result).toMatchObject({ level: "L2", scopes: ["build", "windows", "macos"] });
+    expect(result).toMatchObject({ level: "L2", scopes: ["build", "macos"] });
     expect(planCiChecks(result)).toMatchObject({
       productionBuild: true,
-      windowsCore: true,
       macosFull: true,
     });
   });
@@ -179,7 +159,6 @@ describe("CI change classification", () => {
     expect(result.scopes).toContain("database");
     expect(planCiChecks(result)).toMatchObject({
       release: true,
-      windowsCore: true,
       macosFull: true,
       chromiumFull: true,
       webkitFull: true,
@@ -279,7 +258,6 @@ describe("product verification evidence", () => {
       chromiumFull: false,
       webkitFull: false,
       productionBuild: false,
-      windowsCore: false,
       macosFull: false,
       release: false,
     });

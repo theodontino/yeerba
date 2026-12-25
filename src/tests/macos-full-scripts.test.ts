@@ -14,6 +14,15 @@ const ciWorkflow = readFileSync(resolve(process.cwd(), ".github", "workflows", "
 const bundleWorkflow = readFileSync(resolve(process.cwd(), ".github", "workflows", "macos-offline-package.yml"), "utf8");
 
 describe("macOS Full offline bundle scripts", () => {
+  it("publishes only the verified macOS bundle without a second platform prerequisite", () => {
+    const publish = readFileSync(resolve(process.cwd(), ".github", "workflows", "publish-release-assets.yml"), "utf8");
+    expect(ciWorkflow).toContain("yeerba-full-macos-");
+    expect(ciWorkflow).not.toMatch(/windows-latest|windows_core|run_windows_core|core_browser|core_unit/);
+    expect(publish).toContain('macos_artifact="yeerba-full-macos-${PRODUCT_SHA}"');
+    expect(publish).toContain('cp "$macos_zip" "$assets/final/"');
+    expect(publish).not.toMatch(/windows|YeerbaCore|\.cmd\b|\.ps1\b/i);
+  });
+
   it("pins macOS, Node 24, npm 11, matching architecture, and Full runtime roots", () => {
     expect(common).toContain('"$(uname -s)" != "Darwin"');
     expect(common).toMatch(/arm64\|x86_64/);

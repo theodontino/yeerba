@@ -10,7 +10,7 @@
 
 ## 产品版本与运行目录
 
-产品能力在构建时由 `STUDENT_TRACK_EDITION=core|full` 决定，默认是 `full`。`next.config.ts` 校验该值
+叶儿粑只交付 macOS Full，Core 作为内部兼容开关保留。产品能力在构建时由 `STUDENT_TRACK_EDITION=core|full` 决定，默认是 `full`。`next.config.ts` 校验该值
 并把同一版本身份注入服务端和浏览器构建；运行中的页面不能单独切换版本。能力表由
 `src/lib/product-edition.ts` 统一定义。Core 保留普通教学数据、反馈计划和已确认家校沟通；录音转写与
 企微/WCG 在主导航和移动导航中显式显示为不可点击的 Full 功能，集成设置、本地工具状态及反馈高级
@@ -19,13 +19,8 @@
 
 `src/lib/runtime-paths.ts` 统一解析本机私有运行目录。组件专用变量优先，其次是
 `STUDENT_TRACK_DATA_ROOT` 或 `STUDENT_TRACK_RUNTIME_ROOT`；没有新配置时保留既有 macOS/开发路径，
-不静默移动数据。Windows Core 由启动脚本把数据库、`data`、反馈附件、反馈收件箱和备份固定在
-`%LOCALAPPDATA%\Yeerba\` 的同级子目录。SQLite 继续只由 `DATABASE_URL` 定位，跨平台脚本必须
-使用标准 `file:` URL，而不是拼接带反斜杠的字符串。测试数据库位于系统临时目录；隔离 E2E 应用
-复用当前工作区的 `node_modules`，不接触真实运行目录。测试工具在 Windows 本机运行时可以使用目录
-junction，但日常 Windows CI 不依赖这套开发测试布局。
-Windows 发行只提供 Core，准备和启动脚本不探测、不启动也不调用Apple 本机转写
-或 WCG；全部录音转写与 WCG 只属于 macOS Full。
+不静默移动数据。SQLite 由 `DATABASE_URL` 中的标准 `file:` URL 定位。隔离测试使用临时数据库，
+浏览器测试复用工作区依赖，避开真实运行目录。
 
 STEP 附近直连只属于 macOS Full。Next.js 继续只监听 `127.0.0.1`，不向局域网暴露 Web 服务；随离线包交付的
 Swift 原生宿主负责 Bonjour、Network.framework、TLS、peer-to-peer 和钥匙串配对，并通过带进程级临时凭据的
@@ -36,24 +31,16 @@ Swift 原生宿主负责 Bonjour、Network.framework、TLS、peer-to-peer 和钥
 考勤、STEP 来源事件与 committed 回执；更高 revision 只替换同一 STEP 课堂产生的事件，不改人工或助教事实。
 录音和照片使用独立媒体档案：STEP 不转写、不识别和不形成结论；叶儿粑 保留原件、校验哈希并生成待复核候选。WCG 的实验照片队列只接受教师已确认的“缓存图片—叶儿粑 学生”绑定，叶儿粑 通过本机回环接口主动拉取并再次校验，不让 WCG 自动匹配，也不改变 no-send 边界。
 
-Windows Core 与 macOS Full 的离线交付都把程序、便携 Node 与教学数据放在同一平台运行根目录的不同子目录。
+macOS Full 的离线交付把程序、便携 Node 与教学数据放在同一平台运行根目录的不同子目录。
 卸载器只能移除 `app`、`node` 和启动入口，不能删除数据库、运行设置、附件、收件箱或备份；保留数据重新安装时，
 安装器先复用现有备份服务，再执行 Prisma migration。macOS Full ZIP 按 `arm64`、`x64` 分别在对应架构构建，
 携带完整依赖和生产构建；它不是原生 `.app`，也不声明签名或公证能力。
 
 ## 验证环境职责
 
-macOS 是平台无关质量的主要环境。Full 与 Core 的 lint、类型检查、单元与集成测试、数据库升级演练、
-覆盖率和生产构建都在 macOS 验证；完整 Full Chromium、Full WebKit 和 Core Chromium 浏览器回归也在
-macOS 使用隔离数据库运行。Playwright WebKit 是 macOS WebKit 基线，不等同于直接控制正式 Safari。
-macOS Full 平台 job 还组装并解压同架构离线 ZIP，在隔离 HOME 中验证安装、回环启动、重启持久化、
-卸载保留数据和重新安装；手动 artifact workflow 只接受已经通过同提交平台 CI 的完整提交 SHA。
-
-Windows CI 只证明 Windows 用户实际取得的 Core 交付物可用：PowerShell 和 `.cmd` 入口可执行，源码
-准备路径能建立 Windows 生产构建，离线 ZIP 能用 Windows Node、依赖、Prisma 生成物和 `.next` 组装，
-并能在断网条件下解压、安装、迁移数据库、仅监听 `127.0.0.1`、写入数据及重启后按稳定 ID 读取。
-Windows 不重复执行平台无关的完整质量门禁或浏览器业务回归。正式离线包仍必须在 Windows 组装；不能
-从 macOS 复制 `node_modules` 或 `.next` 代替 Windows 交付物构建。
+Linux 运行通用检查和构建。Chromium 与 WebKit 在 macOS 上使用隔离数据库验证教师操作。
+macOS Full 任务还会构建、启动生产服务，并在隔离 HOME 中测试同架构离线 ZIP 的安装、回环启动、
+重启后读取、卸载保留数据与重新安装。手动构建只接受完整提交 SHA。Playwright WebKit 的结果仅代表测试浏览器。
 
 ## 前端模块边界
 
@@ -93,7 +80,7 @@ AI 任务通过 `src/features/ai-workflow/` 的判别联合与 reducer 表达校
 
 统一课后任务由 `feedback-intake-service` 负责单课次材料整理；共同课模式在其上增加 `feedback-group-intake-service` 路由层，再把结果交给既有 `FeedbackPlan` 工作室。组路由层只读取共同课关联的真实课次和各班当前花名册：助教表按表内班级拆给对应课次，STEP 按班级编号路由，个人 PDF 按组内唯一学生身份和真实课次归属。当前 STEP V1/V2 适配器只保留导出文件中的明确考勤、完整 A/B/C 和课堂观察；个人 PDF 唯一匹配后由纯规则把正确率除以 20 并保留一位小数，形成 A 候选。不同来源或既有课堂记录给出不同分数时，合并服务按学生和维度保留候选并阻断确认，由教师在冲突 UI 选择一个值；已有课堂评分时也可保留现有值，首次建立评分必须选择实际候选。相同分数不重复确认，但同一学生存在多份个人 PDF 时必须选择一份，使正确率、知识点、错题证据和 A 候选保持同源。路由完成后仍逐课次调用同一 Intake 服务，形成多个独立运行，不复制解析和确认规则。服务只在教师主动投料或扫描时读取文件；ZIP 解包内容只存在于当前请求。没有上传文件时，同一服务可从当前课次已录入的评价、考勤和事件建立 facts-only 运行，手工评分不需要占位文件。扫描阶段不写课堂事实；教师完成异常决策后，每个运行在事务中再次校验稳定 ID 并写入该班确认快照。主反馈的课程背景选择显式区分当前共同课修订、独立课次快照和 `none`；`none` 不回退到其他修订。确认的材料由服务按当前真实课次校验后带入，创建计划时复制到 `inputSnapshot`，不实时读取草稿。
 
-文字型出门测 PDF 由 Node Route Handler 内的 `pdfjs-dist` 统一解析，CMap、标准字体、ICC 与 WASM 资源只从随应用安装的本地依赖读取；macOS 和 Windows 不调用外部 PDF 命令，也不访问在线解析服务。解析层保留文件与提取文字上限，并在每页和文档完成后释放 PDF.js 资源；扫描件仍需由教师改用人工录入。
+文字型出门测 PDF 由 Node Route Handler 内的 `pdfjs-dist` 统一解析，CMap、标准字体、ICC 与 WASM 资源只从随应用安装的本地依赖读取；PDF 解析不调用外部命令，也不访问在线服务。解析层保留文件与提取文字上限，并在每页和文档完成后释放 PDF.js 资源；扫描件仍需由教师改用人工录入。
 
 助教表检查结果在同一 IntakeRun 快照中保存班级命中、学生行命中和课次核对三个阶段的确定性统计。学生异常决定以行级 issue ID 为边界；`skip_student` 只排除该行，`bind_student` 只绑定当前班候选，来源级 `accept_source` 只允许解决日期或课次边界。旧运行没有阶段字段时，客户端按既有 issue code 和 sourceFacts 还原展示，不要求重新上传原文件。
 
