@@ -31,3 +31,4 @@
 .stat{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--edge)}
 @media(max-width:1090px){.review{display:flex;flex-direction:column;overflow:auto}.scan{flex-shrink:0}.detail{overflow:visible}}
 @media(max-width:760px){.body{display:block;overflow:auto}.list{overflow:visible}.panel>header input{max-width:100%}.review{overflow:visible}}
+.panel .list button:global(.ui-button--secondary){background:#e6f5ef;color:#075b47;border-color:#a5cdc0}
