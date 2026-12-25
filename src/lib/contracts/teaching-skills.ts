@@ -25,7 +25,7 @@ export const presets:Record<SkillId,Preset> = {
   "st-question-bank":{
     name:"题库选题",input:"知识主题、能力组合、题量、排除条件",
     steps:"标注先查 get_annotation_guide，用 find_annotation_terms 检索并沿用教师标准词，再用 read_annotation_batch 批量读取。样本为空不代表系统不支持。按能力分组检索，查重并核对图表、题干、答案、先备和使用历史。保留不能选用的具体原因。",
-    output:"原题与小问、版本和缺口。独立组卷用 paper_draft 交回和续改可编辑草稿。",gate:"保留题库原题。组卷委托可通过 student_track_call 单独调用 paper_draft，教师本人负责收录与定稿。",
+    output:"原题与小问、版本和缺口。组卷用 paper_draft 续改，收卷用 grade_papers 先核对缺页再按页批改。",gate:"保留题库原题。组卷委托可通过 student_track_call 单独调用 paper_draft，教师本人负责收录与定稿。",
     tools:["get_question_collection","get_annotation_guide","find_annotation_terms","read_annotation_batch","research_question_bank","query_questions","get_question_detail","get_question_lineage","get_session_shortlist","get_fixed_report"],session:false,version:"1.0.0",
   },
   "st-class-review":{

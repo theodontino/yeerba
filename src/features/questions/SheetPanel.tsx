@@ -8,7 +8,7 @@ import type {SheetDesk,Setup,PageView,TeacherSheetOp,Mark} from "@/lib/contracts
 import css from "./SheetPanel.module.css";
 
 const api="/api/questions/grading";
-const statusText={ready:"可确认",review:"待处理",missing:"未收齐",confirmed:"已确认"};
+const statusText={ready:"可确认",review:"待处理",missing:"未交",confirmed:"已确认"};
 const img=(id:string,page:string)=>api+"?batchId="+encodeURIComponent(id)+"&pageId="+encodeURIComponent(page);
 type Save=(p:TeacherSheetOp)=>Promise<void>;
 function FixPage({desk,row,save,busy,change}:{desk:SheetDesk;row:PageView;save:Save;busy:boolean;change:()=>void}){
@@ -175,8 +175,12 @@ export function SheetPanel({paperId,title,back}:{paperId:string;title:string;bac
             <small>{desk.shared?"已共享，助教交回后点刷新":"仅本机"}</small></div>
           {desk.shared&&<AgentHandoff label="复制批改任务" task={"请批改叶儿粑批次 "+desk.id+"（卷号 "+desk.code+"）。有随附的作答扫描件时只交到此批次。先读 grade_papers 的评分依据，逐页查看待判题框，交回建议。多涂、模糊和存疑项留给我。不要确认或覆盖手改。"}/>}
           <p>共享后，已接入的 Agent 可读评分依据、待判题框、备用卡手填栏和已确认结果。资料可能进入外部模型。</p>
-          <div className={css.row}><b>收到 {desk.pages.filter(p=>!p.ignored).length} 页</b><span>可确认 {ready.length} 人</span><span>已确认 {done.length} 人</span>
+          <div className={css.row}><b>收到 {desk.progress.receivedPages} 页</b><span>可确认 {desk.progress.ready} 人</span><span>已确认 {desk.progress.confirmed} 人</span>
             <button disabled={busy||!ready.length} className={css.primary} onClick={()=>save({action:"confirm",batchId:desk.id,expectedRevision:desk.revision,students:ready.map(s=>s.studentId)})}>整批确认 {ready.length} 人</button></div>
+          <div className={css.row} aria-label="收卷核对">
+            <span>未交 {desk.progress.missing} 人</span><span>缺页 {desk.progress.incomplete} 人</span>
+            <span>重复页 {desk.progress.duplicates} 人</span><span>待认领 {desk.progress.unclaimedPages} 页</span>
+          </div>
           {unknown.length>0&&<div className={css.warn}><strong>异常页与待认领</strong>{unknown.map(p=><div key={p.id}>{desk.roster.find(r=>r.token===p.token)?.name}　{p.name} {btn(p)}</div>)}</div>}
           <div className={css.row}>{["all","review","missing","ready","confirmed"].map(f=><button aria-pressed={filter===f} key={f} onClick={()=>setFilter(f)}>
             {f==="all"?"全部":statusText[f as keyof typeof statusText]} {desk.students.filter(s=>s.state===f||f==="all").length}</button>)}</div>

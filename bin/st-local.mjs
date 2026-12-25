@@ -72,6 +72,8 @@ async function ensureServer(token) {
               STUDENT_TRACK_AGENT_ENABLED:"1", STUDENT_TRACK_AGENT_TOKEN:token,
               STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER:verifier,
               STUDENT_TRACK_EDITION:"full",NEXT_PUBLIC_STUDENT_TRACK_EDITION:"full",
+              ...(existsSync(join(root,"录卷","当前批次.jsonl"))
+                ? {STUDENT_TRACK_INTAKE_RECEIPT:join(root,"录卷","当前批次.jsonl")} : {}),
               STUDENT_TRACK_MEDIA_ROOT:join(root,"student-media"),ST_PADDLE_HOME:join(root,"Tools/paddle-vl-1.8"),
               STUDENT_TRACK_RESET_SCHEDULER:"0",ST_DISABLE_WCG_INTAKE:"1",WECOMCATCH_API_TOKEN:"",
               WECOMCATCH_API_BASE_URL:"http://127.0.0.1:9",LLM_API_BASE_URL:"http://127.0.0.1:9",

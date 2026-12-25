@@ -43,9 +43,14 @@ export type PageView={
   confirmed:boolean;agent:boolean;edited:boolean;needed:number[];local:number[];
 };
 export type SheetInfo={id:string;code:string;title:string;paperId:string;className:string;shared:boolean;revision:number;expectedPages:number};
+export type SheetProgress={
+  total:number;receivedPages:number;missing:number;review:number;ready:number;confirmed:number;
+  incomplete:number;duplicates:number;unclaimedPages:number;extraPages:number;exceptions:number;
+};
 export type SheetDesk=SheetInfo&{
+  progress:SheetProgress;
   layout:Layout;roster:Card[];pages:PageView[];
-  students:{studentId:string;name:string;number:string;state:"ready"|"review"|"missing"|"confirmed";reasons:string[];pageIds:string[];score:number|null;marks:Mark[]}[];
+  students:{studentId:string;name:string;number:string;state:"ready"|"review"|"missing"|"confirmed";reasons:string[];missingPages:number[];duplicatePages:number[];pageIds:string[];score:number|null;marks:Mark[]}[];
   key:{no:number;answer:string;points:number;stem:string;partPoints:number[]}[];
 };
 export type Setup={classes:{id:string;label:string;sessions:{id:string;label:string}[]}[];batches:SheetInfo[]};

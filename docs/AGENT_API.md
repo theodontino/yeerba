@@ -1,6 +1,11 @@
-# Agent 课后业务接口
+# 叶儿粑助教业务接口
 
-叶儿粑 1.4.0-beta.2 提供本机 HTTP 入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
+已知操作名时给 `student_track_catalog` 传 `name`。不确定入口时传 `task`，选择 `grading` 批改、`papers` 组卷、`intake` 收题、`classroom` 课堂、`feedback` 反馈或 `research` 研究。只返回当前连接可见的对应操作。完整目录用于排查，日常工作无需先调用。操作会因权限、模式和资料状态而变化，以下兼容清单以当前目录为准。
+
+内置分析默认停用。只有教师临时启用兼容备用时才会列出旧的生成操作。助教应按计划的可用下一步读取证据并交回候选。模型准备的候选与教师委托的事实录入有不同权限，快速评分、出勤及正式逐题作答等写入必须有明确授权。
+
+
+叶儿粑通过本机 HTTP 提供业务入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
 
 仓库内的 `bin/st-agent.mjs` 提供 CLI 和 stdio MCP 包装。`node bin/st-agent.mjs catalog` 列出操作，`node bin/st-agent.mjs catalog get_plan` 返回单个操作的请求 Schema，`node bin/st-agent.mjs call < request.json` 执行操作，`node bin/st-agent.mjs mcp` 启动 MCP 服务器。通过 `npm link` 可把 CLI 安装为本机 `st-agent` 命令。MCP 提供通用目录与调用工具，也提供收题、教研等任务入口，均调用同一本机 API。可复用的课后流程说明见 `skills/student-track-after-class/SKILL.md`；定时启动由外部 agent 宿主配置。
 
@@ -80,11 +85,11 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `get_student_metric_history` | `semesterId`, `studentId` | 分页读取该学期已有课次的评分修改历史；不把无课次的旧记录猜测归入学期。 |
 | `get_script_library` | `semesterId` | 读取学期公共材料库和可选课次的推荐讲次。 |
 | `get_transcript_workspace` | `sessionId` | 读取当前课次的逐字稿事实、草案和所选草案指纹。 |
-| `analyze_transcript` | `sessionId`, `rawText`, `teacherAcknowledgedExternalProcessing: true` | 交给当前模型分析逐字稿，产生待复核草案；失败也保留原文供恢复。 |
+| `analyze_transcript` | `sessionId`, `rawText`, `chunks`, `teacherAcknowledgedExternalProcessing: true` | 助教按分块原文提交候选并保留证据。只有启用备用模型时才可省略分块。 |
 | `save_transcript_edits` | `sessionId`, `draftId`, `edits` | 用完整候选列表修订待复核逐字稿，采用现有内容并发保护。 |
 | `review_transcript_draft` | `draftId`, `action`, `expectedFingerprint` | 根据原文与候选复核确认或拒绝；指纹变化时须重新读取。 |
 | `get_teaching_summary` | `request` | 读取实时事实及仍有效的内部教学总结缓存。 |
-| `generate_teaching_summary` | `request`, `teacherAcknowledgedExternalProcessing: true` | 根据现有规则生成或复用教师内部教学解读。 |
+| `generate_teaching_summary` | `request`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。根据现有规则生成或复用教师内部教学解读。 |
 | `create_semester` | `requestKey`, `name`, `startDate`, `endDate` | 建立学期；同一键和内容的重试返回原学期，不同内容返回冲突。 |
 | `create_class` | `requestKey`, `semesterId`, `code` | 在学期内建立班级；可附 `name`，同键重试保持幂等。 |
 | `create_student` | `requestKey`, `semesterId`, `classId`, `studentNumber`, `name`, `gender` | 原子建立跨学期学生档案及本学期班级归属；`studentNumber` 是业务学号，`gender` 为男、女或未知。 |
@@ -111,7 +116,7 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `save_checkpoint_assessments` | `sessionId`, `results` | 批量写入检查点原始成绩或未收集、缺考状态，由原有 Service 换算 A；相同内容重试返回 `duplicate: true`。 |
 | `update_session_configuration` | `sessionId`, `expectedConfigFingerprint`, `config` | 修改课次类型、标签或指标配置，须先 `get_session` 读取配置指纹；已有事实和共同课绑定仍限制改类型。 |
 | `list_drafts` | 无 | 按状态、学期、班级分页读取草案摘要；不包含原文，逐字稿草案走独立流程。 |
-| `parse_classroom_text` | `sessionCode`, `requestKey`, `rawText`, `teacherAcknowledgedExternalProcessing: true` | 把教师课堂口述解析为一个可恢复的待复核草案；不直接写入教学事实，同键同原文重试返回原草案。 |
+| `parse_classroom_text` | `sessionCode`, `rawText`, `requestKey`, `parsedResult`, `teacherAcknowledgedExternalProcessing: true` | 普通口述提交原文和结构化候选，STEP 结构化原文按原协议导入，仅保存待审稿。 |
 | `get_draft` | `draftId` | 按需返回单份草案原文、结构化结果和内容指纹。 |
 | `review_draft` | `draftId`, `action`, `expectedFingerprint` | 仅处理仍待复核、内容指纹未变化的草案；确认可附 `edits`，拒绝不得附修改。处理后先重读状态再决定后续动作。 |
 | `list_observations` | 无 | 按学期、班级、学生或状态分页读取教师沟通观察及其已确认的来源证据。 |
@@ -137,10 +142,10 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `prepare_wecom_prefill` | `planId` | 仅核验 叶儿粑 草稿包就绪状态（`packageStatus`: `package_ready`/`blocked_unapproved`/`blocked_empty_text`），不把草稿就绪冒充为 WCG 已填入（`prefillStatus: "unknown"`、`deliveryStatus: "unknown"`）；未批准或空稿返回可复制手工文案兜底，绝不伪造批准。 |
 | `list_confirmed_preferences` | `studentIds` 或 `classIds` | 只读查询已确认的 `CommunicationPreference` 与 `TeachingMemory`（不返回未确认候选或已回收范围）。 |
 | `edit_plan_item` | `itemId`, `patch.expectedItemRevision` | 在条目仍为所读修订且未受 `teacher_edited` 保护时修改正文或结构并重新核验；不修改已批准、已导出的原文。结果须重读审核状态。 |
-| `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
+| `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
 | `pause_generation` | `planId` | 请求暂停。 |
-| `continue_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 从暂停或进程中断状态继续。 |
-| `retry_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 重试失败条目；可附 `itemIds` 限定范围。 |
+| `continue_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。从暂停或进程中断状态继续。 |
+| `retry_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。重试失败条目；可附 `itemIds` 限定范围。 |
 | `ingest_source_material` | `title`, `mimeType`, `contentBase64` | 录入真实试卷或图片原件（Base64，禁止占位符顶替），自动去重并解析题号定位，不暴露宿主路径。 |
 | `capture_question` | `materialId` | 从已录入材料按题号或区域抽取干净题面与出处定位；自动识别不可靠时返回 `needs_manual_region` 草案。 |
 | `confirm_capture_region` | `draftId`, `regions` | 一次圈选跨页或局部区域，完成手动收题并生成干净题目版本与出处。 |

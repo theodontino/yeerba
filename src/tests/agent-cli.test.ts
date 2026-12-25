@@ -237,3 +237,18 @@ test("research entry selects a compact read and rejects operation substitution",
   expect(denied.error.code).toBe(-32602);
   expect(seen.slice(before).map(v=>v.body)).toEqual([{operation:"get_research_context",topic:"示例"},{operation:"get_research_dataset",dataset:"sessions"}]);
 });
+
+test("grouped discovery offers small task-specific catalogs and preserves existing profile restrictions",async()=>{
+  const [grading,feedback,all]=await exchange([
+    invoke("student_track_catalog",{task:"grading"}),
+    invoke("student_track_catalog",{task:"feedback"}),
+    invoke("student_track_catalog",{}),
+  ]);
+  const names=(r:typeof grading)=>JSON.parse(r.result.content[0].text).operations.map((o:{name:string})=>o.name);
+  expect(names(grading)).toEqual(["grade_papers"]);
+  expect(names(feedback)).toContain("get_feedback_items");
+  expect(names(feedback)).not.toContain("start_generation");
+  expect(names(all)).toContain("create_student");
+  const [restricted]=await exchange([invoke("student_track_catalog",{task:"grading"})],true,"synthetic");
+  expect(names(restricted)).not.toContain("grade_papers");
+});

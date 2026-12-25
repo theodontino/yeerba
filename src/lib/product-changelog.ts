@@ -6,6 +6,14 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.0.0-beta.3",
+    title: "收卷核对与助教任务提示",
+    changes: [
+      "教师和助教都能分清未交、缺页、待处理与可确认的人数，重复页先核对再批改。",
+      "按任务发现助教操作，停用的备用模型不再出现在反馈计划的下一步中。",
+    ],
+  },
+  {
     version: "1.0.0-beta.2",
     title: "统一答题卡与助教批改",
     changes: [

@@ -17,6 +17,8 @@ description: 叶儿粑 课后核对与接班。教师说“收拾一下今天的
 
 ## 助教优先
 
+用 student_track_catalog 的 task=feedback 或 task=classroom 查看本次连接的可用操作。关闭备用模型时，用 get_feedback_items 获取材料并由助教起草，收到教师委托后以 submit_feedback_drafts 交回。暂停或失败的计划先看条目写入状态，保留已有草稿，不尝试重启旧模型。
+
 课堂分析由你完成。读取已确认事实，明确区分事实和建议。普通口述可用 parse_classroom_text 同时提供原文与 parsedResult，逐字稿可用 analyze_transcript 的 chunks 交回带原文证据的结果。只在教师委托时交回候选。不要触发内置生成、另换模型或代审批。试卷录入不受此约束。
 
 ## STEP 录音

@@ -1,10 +1,11 @@
+import {liveAgentCatalog} from "@/services/agent-catalog";
 import { after, NextRequest, NextResponse } from "next/server";
 import {prisma} from "@/lib/prisma";
 import {deliverAnswerFile} from "@/services/grading";
 import { acceptDelivery } from "@/services/intake-delivery";
 import { ServiceError } from "@/services/service-error";
 import { agentAccessState } from "@/lib/agent-access";
-import { agentCapabilities, AgentOperationSchema } from "@/lib/agent-operations";
+import { AgentOperationSchema } from "@/lib/agent-operations";
 import { apiErrorBody, ApiError, safeApiError } from "@/lib/api-errors";
 import { runAgentOperation } from "@/services/agent-workflow-service";
 
@@ -23,7 +24,7 @@ function accessError(request: NextRequest) {
 export async function GET(request: NextRequest) {
   const denied = accessError(request);
   if (denied) return denied;
-  return NextResponse.json(agentCapabilities, { headers: noStore });
+  return NextResponse.json(liveAgentCatalog(), { headers: noStore });
 }
 
 export async function POST(request: NextRequest) {

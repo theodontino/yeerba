@@ -78,6 +78,7 @@ export function RecordingIntake({
       <Button disabled={busy || disabled} onClick={() => void run()}>
         查看 / 刷新 STEP 录音
       </Button>
+      <small>本机转写需要 macOS 26 或更新版本和简体中文语音资源，可复用已有转写。</small>
       <p role="status">{busy ? "处理中，请稍候…" : message}</p>
       {rows.map((r, i) => (
         <div key={r.id}>

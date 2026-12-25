@@ -1,4 +1,4 @@
-import {requireBuiltin} from "@/lib/analysis-mode";
+import {builtinEnabled,builtinOperations,requireBuiltin} from "@/lib/analysis-mode";
 import { workQuestionIntake, type IntakeContext } from "./intake-work";
 import {submitIntakeAnnotations} from "./question-intake";
 import {readCollection,submitSelection} from "./material-review";
@@ -185,6 +185,8 @@ async function planSummary(planId: string, includeText = false) {
   const next = plan.archivedAt ? ["unarchive_plan"]
     : unavailable ? ["teacher_review"]
     : running ? ["get_plan", "pause_generation"]
+    : !builtinEnabled() && (failed || ready || ["queued","generating","pause_requested","paused"].includes(plan.status))
+      ? ["get_feedback_items", "get_plan_item"]
     : ["queued", "generating", "pause_requested", "paused"].includes(plan.status) ? ["continue_generation"]
     : failed ? ["retry_generation", "get_plan"]
     : ready ? ["get_feedback_items", "start_generation"]
@@ -223,7 +225,7 @@ export async function runAgentOperation(input: AgentOperation, intake?:IntakeCon
 }
 
 async function dispatchOperation(input:AgentOperation,intake?:IntakeContext){
-  if(["start_generation","continue_generation","retry_generation","generate_teaching_summary"].includes(input.operation)) requireBuiltin();
+  if(builtinOperations.has(input.operation)) requireBuiltin();
   switch (input.operation) {
     case "grade_papers":return response(input.operation,input.action==="submit"?"needs_attention":"completed",await gradePapers(prisma,input),["grade_papers"]);
     case "paper_draft":return response(input.operation,["create","patch"].includes(input.action)?"needs_attention":"completed",await agentPaperDraft(prisma,input),["paper_draft"]);

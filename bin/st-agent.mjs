@@ -48,7 +48,16 @@ async function request(method, body, timeoutMs = 60_000) {
   return { ok: response.ok, status: response.status, data };
 }
 
-async function catalog(name) {
+// Optional task filters only narrow the current server/profile intersection.
+const taskRoutes={
+  grading:["grade_papers"],
+  papers:["paper_draft","get_question_collection","query_questions","research_question_bank","get_question_detail","compare_question_budget","submit_question_selection"],
+  intake:["work_question_intake","get_question_collection","get_annotation_guide","find_annotation_terms","read_annotation_batch","submit_intake_annotations","submit_annotation_candidates","submit_question_relations"],
+  feedback:["list_plans","get_plan","get_feedback_items","submit_feedback_drafts","get_plan_item","create_plan","get_intake","prepare_intake","list_work"],
+  classroom:["list_session_recordings","get_session_recording","process_session_recording","read_recording_chunk","submit_recording_analysis","get_transcript_workspace","parse_classroom_text","analyze_transcript","get_teaching_summary","list_session_facts"],
+  research:["get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank"],
+};
+async function catalog(name,task) {
   const found = await request("GET");
   if (!found.ok) return found;
   if (synthetic) {
@@ -60,7 +69,14 @@ async function catalog(name) {
     }
     if (name && !available(name)) return {ok:false,status:403,data:{error:{code:"not_allowed"}}};
   }
+  if(task!==undefined){
+    if(typeof task!=="string"||!Object.hasOwn(taskRoutes,task))return {ok:false,status:400,data:{error:{code:"invalid_request",message:"未知任务类型"}}};
+    const allowed=taskRoutes[task];
+    found.data.operations=found.data.operations.filter(op=>allowed.includes(op.name))
+      .sort((a,b)=>allowed.indexOf(a.name)-allowed.indexOf(b.name));
+  }
   if (!name) return { ok: true, status: 200, data: {
+    ...(task?{task}:{}),builtinFallback:found.data.builtinFallback,
     version: found.data.version, productVersion: found.data.productVersion,
     dataDisclosure: found.data.dataDisclosure,
     operations: found.data.operations.map(({ name, effect }) => ({ name, effect })),
@@ -102,9 +118,9 @@ async function mcp() {
   const tools = [
     researchTool,
     intakeTool,
-    { name: "student_track_catalog", description: "List available 叶儿粑 operations or inspect one operation's schema and recovery guidance.",
-      inputSchema: { type: "object", properties: { name: { type: "string" } } } },
-    { name: "student_track_call", description: "答题卡批改使用 grade_papers，先 list、read 再 page、submit。独立组卷使用 paper_draft，按名称查找、读取、创建可编辑卷和按题续改。只交草稿，教师定稿。批量录入首选 student_track_intake。按小问检索已共享的跨卷候选用 get_question_collection 的 query；用返回的 target 查验原题、证据和答题位置。正式题库用 research_question_bank。仅明确委托交回选题时用 submit_question_selection 存待核对建议。课堂录音用 list_session_recordings、read_recording_chunk，明确委托后 submit_recording_analysis 仅交回候选。题库标注先 get_annotation_guide，再 find_annotation_terms 复用教师标签，read_annotation_batch 读题。仅明确委托交回时 submit_annotation_candidates 提交待审标签，submit_question_relations 提交待审关系。题库关联、考试来源与相似题用 research_question_bank。Run one 叶儿粑 operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
+    { name: "student_track_catalog", description: "按任务查可用操作，传 task 缩小范围，已知操作名直接传 name 查详细参数。省略两者查完整目录。",
+      inputSchema: { type: "object", properties: { name: { type: "string" },task:{type:"string",enum:Object.keys(taskRoutes)} } } },
+    { name: "student_track_call", description: "调用教师已授权的业务操作。按教学任务查 student_track_catalog。批改 grade_papers、组卷 paper_draft、录音 read_recording_chunk。录卷和作答扫描件走 student_track_intake；反馈优先用专用读写工具。交回候选后保留教师审批。",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
     { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling 叶儿粑's internal LLM.",
       inputSchema: {
@@ -205,7 +221,7 @@ async function mcp() {
               components:[{id:"root",component:"Text",text:summary}]}};
             respond({structuredContent:{surface,link},content:[{type:"text",text:[summary,link,task].join("\n")}]});
           }
-        }else if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name)));
+        }else if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name,args.task)));
         else if (name === "student_track_call" && isPlainObject(args.request)) {
           respond(mcpResult(await request("POST", args.request)));
         } else if (
