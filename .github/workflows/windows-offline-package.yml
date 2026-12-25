@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 35
     runs-on: windows-latest
     env:
+      NODE_OPTIONS: --max-old-space-size=4096
       STUDENT_TRACK_EDITION: core
       NEXT_PUBLIC_STUDENT_TRACK_EDITION: core
     steps:
