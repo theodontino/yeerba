@@ -37,18 +37,21 @@ export type MaterialReview = {
   focus?: Record<string, string>;
   lastEdited?: string;
   shared?: boolean;
+  excludeAgentSearch?: boolean;
   sequence?: string[];
   updatedAt?: string;
 };
 export const reviewAction = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("decide"), adopt: z.boolean(), revision }),
   z.strictObject({ action: z.literal("closeCheck"), index:z.int().nonnegative(), revision }),
-  z.strictObject({ action: z.literal("prepare"), revision, answerId: id.optional() }),
+  z.strictObject({ action: z.literal("prepare"), revision, answerId: id.optional(), reader: z.enum(["qwen","basic"]).optional() }),
   z.strictObject({ action: z.literal("edit"), revision, items: z.array(candidateEdit).min(1).max(100) }),
   z.strictObject({ action: z.literal("share"), revision, shared: z.boolean() }),
   z.strictObject({ action: z.literal("sequence"), revision, sequence: z.array(id).min(1).max(200) }),
 ]);
 export const sharedTaskTarget = z.strictObject({
+  origin:z.enum(["bank","inbox"]).optional(),
+  recordId:id.optional(),
   materialId: id,
   revision,
   no: id,
@@ -65,8 +68,8 @@ export type TaskSuggestion = z.infer<typeof taskSuggestion>;
 export const collectionOp = z.strictObject({
   operation: z.literal("get_question_collection"),
   search: id.optional(),
-  query: z.string().trim().min(1).max(100).optional().describe("在已共享的候选中跨卷查具体设问。可用 materialId 限定单卷。"),
-  target: sharedTaskTarget.optional().describe("原样传回一条命中的 target，按当前共享范围及来源版本核对该问"),
+  query: z.string().trim().min(1).max(100).optional().describe("在已授权的题库中统一查正式题、材料候选与旧收件箱，按设问返回。可用 materialId 限定单卷。"),
+  target: sharedTaskTarget.optional().describe("原样传回一条命中的 target，按当前授权范围及来源版本核对该问"),
   revision: revision.optional(),
   materialId: id.optional(),
   offset: z.int().nonnegative().default(0),

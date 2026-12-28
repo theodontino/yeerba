@@ -70,6 +70,7 @@ async function ensureServer(token) {
               NODE_ENV:"production",NEXT_TELEMETRY_DISABLED:"1", DATABASE_URL:"file:"+db,
               STUDENT_TRACK_BASE_URL:origin,STUDENT_TRACK_MCP_HOST_HOME:home,
               STUDENT_TRACK_AGENT_ENABLED:"1", STUDENT_TRACK_AGENT_TOKEN:token,
+              YEERBA_AGENT_BANK_READ:"1",
               STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER:verifier,
               STUDENT_TRACK_EDITION:"full",NEXT_PUBLIC_STUDENT_TRACK_EDITION:"full",
               ...(existsSync(join(root,"录卷","当前批次.jsonl"))

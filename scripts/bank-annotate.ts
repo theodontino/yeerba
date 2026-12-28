@@ -324,7 +324,7 @@ export async function runAnnotateCli(argv: string[]) {
       opts.materialId,
       opts.limit,
       opts.apply,
-      (text, _parts, plan) => runLocalIntakeModel(text,plan,true),
+      (text, _parts, plan) => runLocalIntakeModel(text,plan,[],true),
       { supplement: opts.supplement, compare: opts.compare },
     );
   }

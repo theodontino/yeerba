@@ -18,7 +18,6 @@ import {
   answerNumbers,
   answerSections,
   cleanText,
-  writingTask,
   missingEquationGlyphs,
   intakeContentIssue,
   initialNote,
@@ -34,7 +33,6 @@ import {
   type TeachingTerm,
 } from "@/lib/question-bank/annotation-terms";
 import { permittedIntakeText, safeIntakeContent as safe } from "@/lib/question-bank/intake-privacy";
-import { holdReason } from "@/lib/question-bank/answer-review";
 export { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
 import { intakeTasks, type IntakePlan } from "@/lib/question-bank/intake-tasks";
 import { summarizeComparison, type IntakeComparison } from "@/lib/question-bank/intake-comparison";
@@ -200,7 +198,7 @@ export async function intakeSheet(
     const no = q.questionNo;
     const saved = hasOwn(meta.intake?.notes, no),
       suggested = hasOwn(meta.intake?.suggestions, no);
-    const note = saved ?? initialNote(q, aliases);
+    const note = saved ?? initialNote(q, aliases, !!(meta.intake?.layout || hasOwn(meta.intake?.work, no)));
     const parts = answerNumbers(q);
     // Keep a previously annotated parent or enumerated condition editable.
     const priorParts = new Set([...(saved?.labels ?? []), ...(suggested?.labels ?? [])].map((t) => t.part));
@@ -221,14 +219,11 @@ export async function intakeSheet(
     if (!q.answerText?.trim() && !q.analysisText?.trim()) {
       const stored = hasOwn(meta.intake?.solutions, no);
       const solution = stored?.questionHash === reviewKey(JSON.stringify(q)) ? stored : undefined;
-      const holds = intakeTasks(q, true).flatMap(task => {
-        const reason = holdReason(q, task) || solution?.held?.find(h => h.ref === task.ref)?.reason;
-        return reason ? [{ ref: task.ref, part: task.part, reason }] : [];
-      });
-      if (holds.length) row.answerHolds = holds;
-      // Do not allow an older whole-question draft to fill a newly held part.
-      if (solution && holds.every(h => solution.held?.some(s => s.ref === h.ref)))
-        row.solution = solution.draft;
+      if (solution?.held?.length) row.answerHolds = solution.held;
+      if (solution?.draft) row.solution = solution.draft;
+    } else if (meta.intake?.agentPaper && q.answerText) {
+      const trial=hasOwn(meta.intake.solutions,no);
+      if (trial?.draft && trial.questionHash===reviewKey(JSON.stringify(q))) row.comparison=trial.draft;
     }
     const unfinished=hasOwn(meta.intake?.work,no)?.remaining.length;
     if (unfinished && !saved){
@@ -685,16 +680,18 @@ export async function publishReviewed(id: string, raw: unknown): Promise<IntakeR
   return result;
 }
 
-export function intakeBlock(q: Candidate, row: IntakeRow, mode: "annotate" | "find" = "annotate"): string | undefined {
+export function intakeBlock(q: Candidate, row: IntakeRow, mode: "annotate" | "find" | "local" = "annotate"): string | undefined {
   if (row.note.excluded) return "已排除";
   if (!q.stemText.trim()) return "题干待补";
   if (q.hasLeakMarkers || !permittedIntakeText(textFor(q))) return "疑含个人信息";
   if (mode === "find") return;
   const concern = intakeContentIssue(q);
-  if(concern) return concern;
+  // A local transcription can be labelled while its source is still under
+  // review. The same warning stays visible in the sheet and publication checks.
+  if (concern && mode !== "local") return concern;
   if (row.hasEdits) return "已有手工标注";
   if (row.duplicate) return "同题干待判断";
-  return row.gaps.find(g => ["缺图", "原卷题号重复，需区分大题", "公式待补", "共用题干待补", "同卷重题待判断", "识别截断，请核对原文"].includes(g));
+  return row.gaps.find(g => ["原卷题号重复，需区分大题", "同卷重题待判断"].includes(g));
 }
 
 export function filterIntakeLabels(
@@ -709,49 +706,12 @@ export function filterIntakeLabels(
   const accepted: AnnotationValidationResult["annotations"] = [];
   const labels: IntakeNote["labels"] = [];
   const pending = new Set(output.uncertainFields);
-  const pattern = (name: string) => aliases.get(termKey("exam_pattern", name)) ?? name;
-  const missing = pattern("缺项配平");
-  const alternatives = new Set(
-    [
-      "系数配平",
-      "给定微粒归位配平",
-      "电极反应式书写",
-      "根据反应条件写离子方程式",
-      "由反应条件写化学方程式",
-    ].map(pattern),
-  );
-
-  const existing = [...row.note.labels, ...(previous?.labels ?? [])];
-  const asks=intakeTasks(q,true);
-  const writingPatterns=new Set([missing,...alternatives,pattern("方程式配平")]);
+  const existing = [...(row.hasEdits ? row.note.labels : []), ...(previous?.labels ?? [])];
   const parts = partsOf(q.stemText);
   const source = [q.sharedStemText, q.stemText, ...q.options].map(compact);
   for (const a of output.annotations) {
     const tag = aliases.get(termKey(a.dimension, a.tag)) ?? a.tag;
     const label = { dimension: a.dimension, tag, part: a.targetPart || "", evidence: a.evidence };
-    const ask=asks.find(t=>t.ref===a.taskRef);
-    const kind=ask?writingTask(ask.text,!ask.part&&q.options.length>=2):"";
-    if(kind==="选择或判断"&&((a.dimension==="exam_pattern"&&writingPatterns.has(tag))||
-       (a.dimension==="response_format"&&/方程式|反应式|配平/.test(tag)))){
-      if(a.taskRef)pending.add(a.taskRef);
-      count("choice_not_writing");rejected++;continue;
-    }
-    if (a.dimension === "exam_pattern" && tag === missing) {
-      // The brief quote can omit a skeleton at the start of a long ask.
-      // Recover the complete ask by ref, never a neighbouring task or the key.
-      const conflict = output.annotations.some(
-        (t) =>
-          t.taskRef === a.taskRef &&
-          ((t.dimension === "exam_pattern" && alternatives.has(pattern(t.tag))) ||
-            (t.dimension === "response_format" && /电极反应|选择选项/.test(t.tag))),
-      );
-      if (!ask || kind!=="缺项配平" || conflict) {
-        if (a.taskRef) pending.add(a.taskRef);
-        count("unsupported_missing_species");
-        rejected++;
-        continue;
-      }
-    }
     if (
       [...labels, ...existing].some(
         (l) => l.dimension === label.dimension && l.tag === label.tag && l.part === label.part,

@@ -6,6 +6,12 @@ import { bankWord, exportSessionShortlistWord } from "../src/services/bank-word"
 import { prisma } from "../src/lib/prisma";
 async function main() {
   const [op, arg, text, offset] = process.argv.slice(2);
+  // Trusted local file only. Imported sections stay private until shared.
+  if (op === "document" && arg && text && process.argv.length === 5) {
+    const { importTeachingFile } = await import("../src/services/teaching-documents");
+    const { basename } = await import("node:path");
+    return importTeachingFile(basename(text), readFileSync(text), arg);
+  }
   if (["ready", "pending", "materials"].includes(op))
     return libraryList(op, arg || "", Number(text || 0));
   if (op === "write" && arg === "--apply")
@@ -36,7 +42,7 @@ async function main() {
     return { saved: true };
   }
   throw Error(
-    "bank ready|pending|materials [query] [offset] / write --apply < edit.json / word student|teacher output.docx id ... / lesson-word student|teacher output.docx sessionId [revision] / shortlist-word student|teacher output.docx sessionId",
+    "bank document slides <file> / ready|pending|materials [query] [offset] / write --apply < edit.json / word student|teacher output.docx id ... / lesson-word student|teacher output.docx sessionId [revision] / shortlist-word student|teacher output.docx sessionId",
   );
 }
 main()

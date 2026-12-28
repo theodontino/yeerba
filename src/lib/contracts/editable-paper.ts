@@ -1,3 +1,4 @@
+import {pickRequest,candidateKey,type Tray} from "./live-basket";
 import {z} from "zod";
 import {PaperSelectionSchema} from "./paper-catalog";
 
@@ -8,8 +9,9 @@ export const paperSource=z.strictObject({
 });
 export const paperItem=z.strictObject({
   itemId:id.optional().describe("卷内题目身份。新增交给 叶儿粑 分配，续改按此定位，不用显示题号"),
-  kind:z.enum(["bank","excerpt","adapted","original"]).describe("原题只传一个固定来源。摘问或改编传来源和卷内题面。原创不挂原题"),
+  kind:z.enum(["bank","excerpt","adapted","original","candidate"]).describe("原题只传一个固定来源。摘问或改编传来源和卷内题面。原创不挂原题"),
   sources:z.array(paperSource).max(20).default([]),
+  candidateRef:id.optional(),candidatePart:id.optional(),
   webRef:id.optional().describe("由教师从已导入网页创建的卷内题目引用，助教不能自行指定"),
   title:z.string().trim().max(120).default(""),
   section:z.string().trim().max(100).default(""),
@@ -47,10 +49,11 @@ export const draftChange=z.strictObject({
 });
 export const paperDraftOp=z.strictObject({
   operation:z.literal("paper_draft"),
-  action:z.enum(["list","read","create","patch"]),
+  action:z.enum(["list","read","create","patch","basket","recommend"]),
+  picks:z.array(pickRequest).min(1).max(100).optional().describe("recommend 向常驻篮追加。每项传 target 或 questionId + versionId，可附 reason"),
   search:z.string().trim().max(200).optional(),limit:z.int().min(1).max(50).optional(),offset:z.int().nonnegative().optional(),
   draftId:id.optional(),revision:z.int().positive().optional().describe("read 可指定旧修订，默认最新"),
-  expectedRevision:z.int().positive().optional(),requestKey:id.optional().describe("写入必填，重试沿用"),
+  expectedRevision:z.int().nonnegative().optional(),requestKey:id.optional().describe("写入必填，重试沿用"),
   title:id.optional(),minutes:z.int().min(1).max(600).optional(),instructions:z.string().max(1000).optional(),
   selection:PaperSelectionSchema.optional(),
   items:z.array(paperItem).min(1).max(100).optional().describe("仅 create 使用"),
@@ -67,13 +70,14 @@ export type PaperDraftOp=z.infer<typeof paperDraftOp>;
 export type DraftSource=z.infer<typeof paperSource>;
 export type DraftItem=z.infer<typeof paperItem>&{itemId:string};
 export type DraftBody=Omit<z.infer<typeof paperBody>,"items">&{items:DraftItem[]};
-export const itemRefs=(item:DraftItem)=>[...item.sources,...(item.webRef?[{questionId:"",versionId:item.webRef,part:"网页摘录"}]:[])];
+export const itemRefs=(item:DraftItem)=>[...item.sources,...(item.candidateRef?[{questionId:"",versionId:candidateKey(item.candidateRef),part:item.candidatePart}]:[]),...(item.webRef?[{questionId:"",versionId:item.webRef,part:"网页摘录"}]:[])];
 export type DraftIssue={itemId:string;warnings:string[];blockers:string[]};
 export type DraftView={
   draftId:string; revision:number; digest:string; shared:boolean; author:"agent"|"teacher";
   body:DraftBody; issues:DraftIssue[]; url:string; paperId:string|null;
   sources:Record<string,{version:number;locations:string[];stem:string;options:string[];answer:string;analysis:string;images:string[];answerImages:string[]}>;
-  changed:string[]; updatedAt:string;
+  initial?:Pick<Tray,"revision"|"items"|"recommended">;changed:string[]; updatedAt:string;
 };
 export type DraftSummary=Pick<DraftView,"draftId"|"revision"|"shared"|"author"|"url"|"updatedAt"|"paperId">&{title:string;count:number;points:number};
-export const paperKinds={bank:"原题",excerpt:"摘问",adapted:"改编",original:"原创"};
+export const paperCode=(id:string)=>"YB-"+id.replace(/[^A-Za-z0-9]/g,"").slice(-10).toUpperCase();
+export const paperKinds={candidate:"待核题",bank:"原题",excerpt:"摘问",adapted:"改编",original:"原创"};

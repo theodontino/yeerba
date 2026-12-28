@@ -198,6 +198,35 @@ afterEach(async () => {
 });
 
 describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
+  it("collects edited material across batches once without certifying model suggestions", async () => {
+    const suffix = randomUUID();
+    const paper = await ingestTestPaper({
+      title: "合成收卷" + suffix, mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      buffer: buildChemistryPaperDocx(await makePng(120, 80, { r: 210, g: 230, b: 240 }), suffix),
+    });
+    const material = await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: paper.material.id } });
+    const meta = JSON.parse(material.pagesJson);
+    const q = meta.questions[0];
+    q.reviewRequired = true;
+    q.stemText = "合成修订题面";
+    const label = { dimension: "knowledge_point", tag: "合成考点", part: "", evidence: q.stemText };
+    meta.review = { saved: [q.questionNo], sequence: [q.questionNo] };
+    meta.intake = { suggestions: { [q.questionNo]: { labels: [label, { ...label, dimension: "prerequisite_check" }] } } };
+    await prisma.sourceMaterial.update({ where: { id: material.id }, data: { pagesJson: JSON.stringify(meta) } });
+    const ids = new Set();
+    for (const phase of ["进门", "出门"]) {
+      const { ledger } = await createPaperIntakeBatch({
+        sourceMaterialId: material.id, idempotencyKey: suffix + phase, title: phase, createdBy: "agent",
+      });
+      const result = await splitPaperIntakeBatch(ledger.batch.id, { createdBy: "agent" });
+      expect(result.ledger.splitQuestions).toMatchObject([{ stemText: q.stemText }]);
+      ids.add(result.questionIds[0]);
+    }
+    expect(ids.size).toBe(1);
+    expect(await prisma.questionAnnotation.findMany({ where: { questionId: String([...ids][0]) } }))
+      .toMatchObject([{ source: "ai", tag: "合成考点" }]);
+  });
+
   it("manages 5-status receipt ledger, claims unclaimed receipt, and updates missing pages", async () => {
     const suffix = randomUUID().slice(0, 8);
     const { klass, session, activeStudents, inactiveStudent } = await seedRosterContext(suffix);

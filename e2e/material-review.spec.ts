@@ -53,6 +53,13 @@ test("选用原卷中的一道小问，保存顺序后从空白窗口搜回并�
   ].map((text, i) => ({ x: 60, y: 740 - i * 30, text }));
   const start = "/questions/library?view=maintenance&tab=materials";
   await page.goto(start);
+  const qwen = page.getByRole("button", { name: "千问自主录卷", exact: true });
+  if (process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION !== "core") {
+    await expect(qwen).toHaveAttribute("aria-pressed", "true");
+    const basic = page.getByRole("button", { name: "基础识别", exact: true });
+    await basic.click();
+    await expect(basic).toHaveAttribute("aria-pressed", "true");
+  }
   await page
     .locator('input[type="file"][accept*=".pdf"]')
     .first()
@@ -200,6 +207,8 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
     "合成说明。",
   ];
   await page.goto("/questions/library?view=maintenance&tab=materials");
+  if (process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION !== "core")
+    await page.getByRole("button", { name: "基础识别", exact: true }).click();
   await page
     .locator('input[type="file"][accept*=".pdf"]')
     .first()
@@ -281,4 +290,30 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
   } finally {
     await next.close();
   }
+});
+
+test("默认千问自主录卷，服务离线时只保留原件，选择基础识别后再处理", async ({page},info) => {
+  test.skip(process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION === "core");
+  assertSafeTestDatabaseUrl();
+  await page.goto("/questions/library?view=maintenance&tab=materials");
+  await expect(page.getByRole("button",{name:"千问自主录卷",exact:true})).toHaveAttribute("aria-pressed","true");
+  let local = 0;
+  await page.route("**/api/questions/materials/*", route => {
+    const req = route.request();
+    if (req.method() === "POST" && req.postData()?.includes("runLocal")) {
+      local++;
+      return route.fulfill({status:409,json:{error:"合成测试 · 模型离线"}});
+    }
+    return route.continue();
+  });
+  await page.locator('input[type="file"][accept*=".pdf"]').first().setInputFiles({
+    name:"合成读卷暂停.pdf", mimeType:"application/pdf",
+    buffer:buildTestPdf([[{text:"1. 合成材料，写出产物。"+info.project.name, x:45,y:730}]]),
+  });
+  await expect(page.getByText("等待本机 Qwen 读取原件",{exact:true})).toBeVisible();
+  await expect(page.getByText("标注与入库",{exact:true})).toHaveCount(0);
+  await page.getByRole("group",{name:"试卷录入方式"}).getByRole("button",{name:"基础识别"}).click();
+  await page.getByRole("button",{name:"用基础识别重新拆题"}).click();
+  await expect(page.getByText("标注与入库",{exact:true})).toBeVisible();
+  expect(local).toBe(1);
 });

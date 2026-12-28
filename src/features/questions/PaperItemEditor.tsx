@@ -81,9 +81,9 @@ const toScript=(text:string,upper:boolean)=>{
 };
 
 export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial:DraftItem;sources:DraftView["sources"];adapt:boolean;onApply:(v:DraftItem,insert:boolean)=>void;onClose:()=>void}){
-  const [item,set]=useState({...initial,...(adapt&&initial.sources.length?{kind:"adapted" as const}:{})});
+  const [item,set]=useState({...initial,...(adapt&&(initial.sources.length||initial.candidateRef)?{kind:"adapted" as const}:{})});
   const patch=(changes:Partial<DraftItem>)=>set(old=>({...old,...changes}));
-  const source=item.sources[0],original=source&&sources[source.versionId];
+  const source=itemRefs(item)[0],original=source&&sources[source.versionId];
   const {intro,parts}=splitParts(original?.stem??"");
   const [selected,choose]=useState<string[]>([]);
   const [renumber,renum]=useState(true);
@@ -104,7 +104,8 @@ export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial
     if(!original||!selected.length||!source)return;
     const nos=parts.filter(p=>selected.includes(p.no)).map(p=>p.no);
     const answer=extract(original.answer,nos,renumber),analysis=extract(original.analysis,nos,renumber);
-    patch({kind:"excerpt",sources:[{...source,part:nos.map(i=>"（"+i+"）").join("")}],
+    const part=nos.map(i=>"（"+i+"）").join("");
+    patch({kind:"excerpt",...(item.candidateRef?{candidatePart:part}:{sources:[{...source,part}]}),
       stem:[intro.trim(),extract(original.stem,nos,renumber)].filter(Boolean).join("\n"),options:[],answer,analysis,partPoints:[]});
     updatePoints("");
     message("已保留共用题干和所选小问。请核对图文、分值和答案，没有明确分问的解析已留空。");
@@ -136,6 +137,11 @@ export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial
       <button onClick={()=>insert("| 反应前 | 反应后 |\n| --- | --- |\n|  |  |")}>插入表格</button>
     </div>
     <EditableText label="题干" rows={5} value={item.stem} update={stem=>patch({stem})}/>
+    {item.candidateRef&&original&&<div className={css.row}>
+      <label>原题小问<input value={item.candidatePart??""} placeholder="整题" onChange={e=>patch({candidatePart:e.target.value||undefined,kind:e.target.value?"excerpt":"adapted"})}/></label>
+      <button onClick={()=>patch({stem:original.stem,options:original.options})}>恢复候选文字</button>
+      {original.images.map((id,n)=><button key={id} onMouseDown={e=>e.preventDefault()} onClick={()=>insert("![]("+id+")")}>插入原图 {n+1}</button>)}
+    </div>}
     {item.sources.map((s,n)=><div className={css.row} key={n}>
       <label>原题第几问<input value={s.part??""} placeholder="整题" onChange={e=>patch({kind:item.kind==="bank"&&e.target.value?"excerpt":item.kind,sources:item.sources.map((x,k)=>n===k?{...x,part:e.target.value}:x)})}/></label>
       {[...(sources[s.versionId]?.images??[]),...(sources[s.versionId]?.answerImages??[])].map((id,j)=>

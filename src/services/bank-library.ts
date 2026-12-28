@@ -1,3 +1,4 @@
+import { agentCanFindMaterial } from "./bank-search-entries";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -28,19 +29,22 @@ export async function libraryList(view: string, text: string, offset: number, pa
     const rows = await prisma.sourceMaterial.findMany({
       where, take, skip,
       orderBy: [{ title: "asc" }, { id: "asc" }],
-      select: { id:true, title:true, fileAssetId:true, pageCount:true, sourceKind:true, mimeType:true, _count:{select:{appearances:true}} },
+      select: { id:true, title:true, fileAssetId:true, pageCount:true, sourceKind:true, usageScope:true, mimeType:true, _count:{select:{appearances:true,paperIntakeBatches:true}} },
     });
-    const progress = rows.length?await prisma.$queryRaw<Array<{id:string; candidates:bigint; saved:bigint; paired:string|null; shared:bigint; processed:bigint;pending:string|null}>>`
+    const progress = rows.length?await prisma.$queryRaw<Array<{id:string; candidates:bigint; saved:bigint; paired:string|null; shared:bigint|null; excluded:bigint|null; processed:bigint;pending:string|null}>>`
       SELECT id, json_array_length(meta,'$.questions') candidates, json_array_length(meta,'$.review.saved') saved,
-        json_extract(meta,'$.review.companion.title') paired, json_extract(meta,'$.review.shared') shared,
+        json_extract(meta,'$.review.companion.title') paired, json_extract(meta,'$.review.shared') shared, json_extract(meta,'$.review.excludeAgentSearch') excluded,
         json_array_length(meta,'$.pages') processed, json_type(meta,'$.review.proposal') pending
       FROM (SELECT id, CASE WHEN json_valid(pagesJson) THEN pagesJson ELSE '[]' END meta FROM SourceMaterial
             WHERE id IN (SELECT value FROM json_each(${JSON.stringify(rows.map(row=>row.id))})))`:[];
     return {
       counts, total: await prisma.sourceMaterial.count({ where }),
-      items: rows.map(({mimeType,_count,...item})=>{
+      items: rows.map(({mimeType,_count,usageScope,...item})=>{
         const row=progress.find(p=>p.id===item.id);
-        return {...item,pdf:mimeType==="application/pdf",captured:_count.appearances,processed:Boolean(row?.processed),
+        const agentCanSearch=!!row?.candidates && agentCanFindMaterial(usageScope==="private_teaching" && !_count.paperIntakeBatches,{
+          shared:row.shared==null?undefined:!!row.shared,excludeAgentSearch:row.excluded==null?undefined:!!row.excluded,companion:row.paired
+        });
+        return {...item,agentCanSearch,pdf:mimeType==="application/pdf",captured:_count.appearances,processed:Boolean(row?.processed),
           candidates:Number(row?.candidates??0),saved:Number(row?.saved??0),paired:row?.paired,pendingSelection:!!row?.pending,sharedWithAgent:Boolean(row?.shared)};
       }),
     };
@@ -49,6 +53,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
     const where = {
       questionId: null,
       OR: [
+        { id:q },
         { originalJson: { contains: q } },
         { draft: { contains: q } },
         { issues: { contains: q } },

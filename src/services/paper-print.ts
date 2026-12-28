@@ -1,4 +1,4 @@
-import {itemRefs,paperKinds,type DraftView} from "@/lib/contracts/editable-paper";
+import {paperCode,itemRefs,paperKinds,type DraftView} from "@/lib/contracts/editable-paper";
 import {imageRefs} from "@/lib/question-bank/paper-images";
 import {loadQuestionImageAsset,renderDocumentFile} from "./bank-word";
 import {ServiceError} from "./service-error";
@@ -33,6 +33,6 @@ export async function printPaper(view:DraftView,mode:"teacher"|"student"){
       ...(mode==="teacher"?{answer:i.answer,analysis:i.analysis,note:i.note,topNote:i.topNote,
         source:[i.webRef&&i.kind==="original"?"网页题":paperKinds[i.kind],sources].filter(Boolean).join(" · ")}:{})});
   }
-  return renderDocumentFile("pdf",{mode,items,paperTitle:body.title,minutes:body.minutes,instructions:body.instructions,
+  return renderDocumentFile("pdf",{mode,items,paperTitle:body.title+(view.paperId?" · "+paperCode(view.paperId):""),minutes:body.minutes,instructions:body.instructions,
     total:body.items.reduce((v,q)=>v+q.points,0),revision:view.revision});
 }

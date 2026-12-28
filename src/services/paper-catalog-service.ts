@@ -95,7 +95,7 @@ async function collectPaperCatalog(raw:unknown){
       if(rank&&!rank.has(q.id)||q.subject!==scope.subject||scope.level&&q.level!==scope.level||
         scope.materialIds&&!q.appearances.some(a=>scope.materialIds!.includes(a.materialId))||
         !selectedKnowledge||!matchesTag("capability",scope.capabilityTags)||
-        scope.searchText&&!text.some(t=>t&&norm(t).includes(norm(scope.searchText))))continue;
+        scope.searchText&&scope.searchText!==q.id&&!text.some(t=>t&&norm(t).includes(norm(scope.searchText))))continue;
       summary.scopeMatched++;
       const review=reviews.get(q.id);
       const reasons=review?[...review.blockers,...review.warnings]:["version_missing"];

@@ -99,6 +99,7 @@ export async function POST(request: NextRequest) {
 
       const result = await ingestSourceMaterial({
         ensureRasters:true,
+        readWithQwen: form.get("reader") === "qwen",
         title,
         sourceKind,
         mimeType: file.type || "application/octet-stream",

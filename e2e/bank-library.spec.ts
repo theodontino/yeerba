@@ -2,6 +2,15 @@ import { test, expect } from "@playwright/test";
 import { createClient } from "@libsql/client";
 import { assertSafeTestDatabaseUrl } from "../scripts/test-environment";
 
+// The persistent selection, like the paper library, spans sessions. Each standalone
+// paper scenario starts with its own empty selection in the isolated database.
+test.beforeEach(async({request})=>{
+  assertSafeTestDatabaseUrl();
+  const tray=await (await request.get("/api/questions/paper-assets?tray=1")).json();
+  if(tray.items?.length)expect((await request.post("/api/questions/paper-assets",{data:{
+    action:"tray",payload:{action:"reset",expectedRevision:tray.revision,requestKey:"test-"+crypto.randomUUID()}
+  }})).ok()).toBeTruthy();
+});
 test("题库手动录入、版本修订与待修复隔离", async ({ page }, info) => {
   assertSafeTestDatabaseUrl();
   const title = "合成管理测试" + info.project.name;

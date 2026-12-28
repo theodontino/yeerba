@@ -1,4 +1,7 @@
 import { NextRequest,NextResponse } from "next/server";
+import {teacherBasket} from "@/services/editable-paper-service";
+import {readTray} from "@/services/live-basket";
+import {searchSharedTasks} from "@/services/shared-candidate-search";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
@@ -12,9 +15,12 @@ const headers={"Cache-Control":"no-store"};
 export async function GET(req:NextRequest){
   try{
     const params=req.nextUrl.searchParams;
-    if(params.has("draft")||params.has("drafts")){
+    if(params.has("draft")||params.has("drafts")||params.has("tray")||params.has("find")){
       if(req.headers.has("authorization")||req.headers.get("x-st-caller-kind")==="agent")
         return NextResponse.json({error:"请用 paper_draft 读取共享草稿"},{status:403,headers});
+      if(params.has("tray"))return NextResponse.json(await readTray(prisma,"teacher"),{headers});
+      if(params.has("find"))return NextResponse.json(await searchSharedTasks(z.string().trim().min(1).max(100).parse(params.get("find")),
+        z.coerce.number().int().nonnegative().parse(params.get("offset")??0),20,params.get("rev")||undefined),{headers});
       const id=params.get("draft");
       const data=id?await readDraft(prisma,id,"teacher",params.has("revision")?z.coerce.number().int().positive().parse(params.get("revision")):undefined)
         :await listDrafts(prisma,"teacher",params.get("search")??"",z.coerce.number().int().nonnegative().parse(params.get("offset")??0));
@@ -30,13 +36,14 @@ export async function GET(req:NextRequest){
 export async function POST(req:NextRequest){
   try{
     const p=z.strictObject({action:z.enum(["preview_paper","save_basket","publish_paper","export_paper","export_pdf",
-      "save_draft","prepare_draft","from_archive","approve_draft","export_draft_pdf"]),payload:z.unknown()}).parse(await req.json());
-    if(p.action==="save_draft"||p.action==="prepare_draft"||p.action==="from_archive"){
+      "tray","save_draft","prepare_draft","from_archive","approve_draft","export_draft_pdf"]),payload:z.unknown()}).parse(await req.json());
+    if(p.action==="tray"||p.action==="save_draft"||p.action==="prepare_draft"||p.action==="from_archive"){
       const origin=req.headers.get("origin");
       if(req.headers.has("authorization")||req.headers.get("x-st-caller-kind")==="agent"||
          !req.headers.get("content-type")?.includes("application/json")||
          (origin && new URL(origin).host!==req.headers.get("host")))
         return NextResponse.json({error:"请从本机题库操作草稿"},{status:403,headers});
+      if(p.action==="tray")return NextResponse.json(await teacherBasket(prisma,p.payload),{headers});
       if(p.action==="save_draft")return NextResponse.json(await saveTeacherDraft(prisma,p.payload),{headers});
       const {body,sources,issues}=p.action==="from_archive"
         ?await composeArchive(prisma,z.object({materialId:z.string().min(1)}).parse(p.payload).materialId)

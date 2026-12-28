@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn,spawnSync } from "node:child_process";
 import path from "node:path";
 import { z } from "zod";
 import { isImageBasedPrompt } from "@/lib/question-bank/semantic-ir";
@@ -332,11 +332,18 @@ export async function renderBankDocument(payload: unknown, format: "pdf" | "docx
   return renderDocumentFile(format,{mode,items,lesson:visibleLesson,paperTitle});
 }
 
+let pdfInterpreter:string|undefined;
+function pdfPython(){
+  if(pdfInterpreter)return pdfInterpreter;
+  const candidates=process.platform==="darwin"?["python3","/usr/bin/python3"]:["python3"];
+  pdfInterpreter=candidates.find(p=>spawnSync(p,["-c","import PIL.Image"],{stdio:"ignore",timeout:4000}).status===0)??"python3";
+  return pdfInterpreter;
+}
 export function renderDocumentFile(format:"pdf"|"docx",data:Record<string,unknown>):Promise<Buffer>{
   const label=format==="pdf"?"PDF":"Word";
   return new Promise<Buffer>((resolve, reject) => {
     const child = spawn(
-      "python3",
+      format==="pdf"?pdfPython():"python3",
       [path.join(process.cwd(), format === "pdf" ? "scripts/bank-pdf.py" : "scripts/bank-word.py")],
       { timeout: 60000, stdio: ["pipe", "pipe", "pipe"] },
     );

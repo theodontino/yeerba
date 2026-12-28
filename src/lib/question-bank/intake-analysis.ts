@@ -172,7 +172,18 @@ export const likelyFigure = (q: Candidate) =>
         [q.sharedStemText, q.stemText, ...q.options].join(" "),
       ),
   );
-export function initialNote(q: Candidate, aliases: Map<string, string>) {
+// A teacher can still use the manual form without any model installed.
+// Never mix these manual defaults into a Qwen/Agent suggestion.
+export function initialNote(q: Candidate, aliases: Map<string, string>, assisted = false): IntakeNote {
+  const score = q.stemText.match(/^[^\n]{0,22}?[（(【]\s*(\d+(?:\.\d+)?)\s*分[】)）]/)?.[1];
+  return {
+    labels: assisted ? [] : manualDefaults(q, aliases),
+    score: score && Number(score) > 0 && Number(score) <= 1000 ? Number(score) : null,
+    noPrerequisites: false, imageNotes: [], excluded: false, duplicate: null, relation: null,
+  };
+}
+
+function manualDefaults(q: Candidate, aliases: Map<string, string>) {
   const labels: IntakeLabel[] = [];
   const stem = cleanText([q.sharedStemText, q.stemText].filter(Boolean).join("\n"));
   const add = (dimension: string, tag: string, evidence: string, part = "") => {
@@ -180,7 +191,6 @@ export function initialNote(q: Candidate, aliases: Map<string, string>) {
     if (labels.length < 150 && !labels.some((l) => l.dimension === dimension && l.tag === tag && l.part === part))
       labels.push({ dimension, tag, evidence: evidence.slice(0, 120), part });
   };
-  const score = q.stemText.match(/^[^\n]{0,22}?[（(【]\s*(\d+(?:\.\d+)?)\s*分[】)）]/)?.[1];
   const type =
     q.options.length >= 2
       ? "选择题"
@@ -285,13 +295,5 @@ export function initialNote(q: Candidate, aliases: Map<string, string>) {
     if (/【基础题】|【提高题】|【难题】/.test(text))
       mark("difficulty", text.match(/【(基础题|提高题|难题)】/)![1]);
   }
-  return {
-    labels,
-    score: score && Number(score) > 0 && Number(score) <= 1000 ? Number(score) : null,
-    noPrerequisites: false,
-    imageNotes: [],
-    excluded: false,
-    duplicate: null,
-    relation: null,
-  } satisfies IntakeNote;
+  return labels;
 }

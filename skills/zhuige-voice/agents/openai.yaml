@@ -1,0 +1,4 @@
+interface:
+  display_name: "追哥式沟通"
+  short_description: "按追哥平时说话的分寸，写家长私聊、学生答疑和课后回访"
+  default_prompt: "用 $zhuige-voice，看看这次我想跟对方说什么，帮我写成一条能直接发的微信。"

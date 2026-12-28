@@ -1,5 +1,5 @@
 import QR from "qrcode-generator";
-import type {DraftItem} from "@/lib/contracts/editable-paper";
+import {paperCode,type DraftItem} from "@/lib/contracts/editable-paper";
 import type {Box,Card,Layout} from "@/lib/contracts/grading";
 import {renderDocumentFile} from "./bank-word";
 import {ServiceError} from "./service-error";
@@ -46,13 +46,13 @@ function qr(value:string){
   for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(code.isDark(y,x))path+="M"+x+" "+y+"h1v1h-1z";
   return '<svg x="813" y="58" width="172" height="172" viewBox="-4 -4 '+(n+8)+' '+(n+8)+'"><path d="'+path+'"/></svg>';
 }
-export function drawCard(batch:{code:string;title:string;className:string},card:Card,page:Box[],number:number,total:number){
+export function drawCard(batch:{paperId?:string;code:string;title:string;className:string},card:Card,page:Box[],number:number,total:number){
   const parts=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 1485" font-family="PingFang SC, Noto Sans CJK SC, sans-serif">',
     '<rect fill="#fff" width="1050" height="1485"/>'];
   const text=(x:number,y:number,s:string,size=19,bold=false)=>parts.push('<text x="'+x+'" y="'+y+'" font-size="'+size+'" font-weight="'+(bold?700:400)+'">'+s+'</text>');
   for(const x of [edge,W-edge])for(const y of [edge,H-edge])
     parts.push('<rect x="'+(x-13)+'" y="'+(y-13)+'" width="26" height="26"/>');
-  text(77,87,"叶儿粑   /   统一答题卡     ·     "+batch.code+"     /     "+number+"  /  "+total+" 页",18,true);
+  text(77,87,"叶儿粑   /   统一答题卡     ·     "+(batch.paperId?paperCode(batch.paperId)+"  ·  ":"")+batch.code+"     /     "+number+"  /  "+total+" 页",18,true);
   text(77,135,clip(batch.title,23),30,true);
   if(card.spare){
     text(77,177,"备用卡   /   "+clip(batch.className,7),18,true);

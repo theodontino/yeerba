@@ -1,3 +1,4 @@
+import { agentCanFindMaterial } from "@/services/bank-search-entries";
 import { docx, intakeSheet, changeIntake, publishReviewed } from "@/services/question-intake";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { companions, reviewKey, updateReview } from "@/services/material-review";
@@ -34,6 +35,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
         sourceKind: true,
         mimeType: true,
         pagesJson: true,
+        usageScope:true, _count:{select:{paperIntakeBatches:true}},
       },
     });
     if (!material) return NextResponse.json({ error: "来源材料不存在" }, { status: 404 });
@@ -96,6 +98,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
             return {...check,outdated:!q||reviewKey(JSON.stringify(q))!==check.questionHash};
           }),
         }:parsed.review,
+        agentCanSearch:agentCanFindMaterial(material.usageScope==="private_teaching" && !material._count.paperIntakeBatches,parsed.review),
+        layoutPending: parsed.layoutPending,
         pdf: material.mimeType === "application/pdf",
         docx: docx(material),
         companions:

@@ -33,7 +33,7 @@ const file = z.object({
 });
 const request = z.discriminatedUnion("action", [
   search.extend({ action: z.literal("wcgFind") }),
-  search.extend({ action: z.literal("wcgReceive"), selection: file.strict() }),
+  search.extend({ action: z.literal("wcgReceive"), selection: file.strict(), reader: z.enum(["qwen","basic"]).optional() }),
 ]);
 const fail = () => new ServiceError("WCG 文件不可用或已变化，请重新搜索后选择", 409);
 const maxSize = 64 * 1024 * 1024;
@@ -176,6 +176,7 @@ export async function wcgQuestions(raw: unknown, command: WcgCommand = call) {
     mimeType,
     buffer,
     ensureRasters: true,
+    readWithQwen: input.reader === "qwen",
     originNote: "WCG 本机实验桥 · 教师选取",
   });
   return {

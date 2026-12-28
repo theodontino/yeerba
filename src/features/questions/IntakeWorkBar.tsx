@@ -73,11 +73,18 @@ export function IntakeWorkBar({
   const actor = running?.source === "local" ? "本机 Qwen" : "外部助教";
   return (
     <section className={styles.intakeWork} aria-label="收题进度">
+      {work.coverage&&<details open={!!(work.coverage.repairs.length||work.coverage.missing.length||work.coverage.unread.length)}>
+        <summary>结构初查 · 已定位 {work.coverage.captured} 题 · 有简述 {work.coverage.described} · 待修 {work.coverage.repairs.length} · 缺题 {work.coverage.missing.length}</summary>
+        {!!work.coverage.unread.length&&<p>目录待补页　{work.coverage.unread.join("、")}</p>}
+        {!!work.coverage.missing.length&&<p>缺少题号　{work.coverage.missing.join("、")}</p>}
+        {work.coverage.repairs.map(x=><p key={x.no}>第 {x.no} 题 · {x.reason}</p>)}
+        <small>题号齐全只表示已有记录。以原卷抽查和检索结果为准。</small>
+      </details>}
       <div className={styles.materialLine} aria-live="polite">
         <strong>
           {running?.locating
-            ? "按原页拆题、配答案"
-            : (work.layout ?? "预标注 " + completed.length + " / " + total + " 题")}
+            ? (work.message ?? "按原页拆题、配答案")
+            : (work.layout ?? "已整理 " + completed.length + " / " + total + " 题")}
         </strong>
         <progress
           value={running?.locating ? undefined : completed.length}
@@ -85,7 +92,7 @@ export function IntakeWorkBar({
           aria-label="已完成预标注"
         />
         <span>
-          待标注 {remaining.length} · 待解答 {solveCount} · 已跳过 {held.length}
+          待整理 {remaining.length} · 可选补解 {solveCount} · 已跳过 {held.length}
         </span>
         {running ? (
           <>
@@ -96,7 +103,7 @@ export function IntakeWorkBar({
                 : running.locating
                   ? "正在核对原卷"
                   : running.numbers.length
-                    ? (running.solving ? "正在独立解答第 " : "正在标注第 ") + running.numbers.join("、") + " 题"
+                    ? (running.source === "local" ? "正在整理第 " : "正在标注第 ") + running.numbers.join("、") + " 题"
                     : "排队中"}
             </span>
             <button
@@ -122,12 +129,12 @@ export function IntakeWorkBar({
               >
                 <Play size={13} />
                 {work.layout
-                  ? "由 Qwen 重新拆题"
+                  ? "继续千问自主录卷"
                   : completed.length || partial.length
                     ? "本机 Qwen 继续整理"
                     : "交给本机 Qwen"}
               </button>
-              {remaining.length > 1 && (
+              {!work.agentPaper && !work.layout && remaining.length > 1 && (
                 <button
                   type="button"
                   className={styles.quiet}
@@ -141,7 +148,11 @@ export function IntakeWorkBar({
           )
         )}
       </div>
-      {error ? <p role="alert">{error}</p> : work.message && <p role="status">{work.message}</p>}
+      {work.agentPaper && <small>
+        已读原卷 {work.agentPaper.read} / {work.agentPaper.pages} 页 · 已交回 {total}{work.agentPaper.expected ? " / "+work.agentPaper.expected : ""} 题
+        {!!work.agentPaper.missing.length && " · 待交齐 "+work.agentPaper.missing.join("、")}
+      </small>}
+      {error ? <p role="alert">{error}</p> : !running && work.message && <p role="status">{work.message}</p>}
       {!!(partial.length || held.length || work.review.answer.length || work.review.figure.length) && (
         <details>
           <summary>

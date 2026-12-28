@@ -349,3 +349,52 @@ it("检查和修正均拒绝串问、隐私内容、旧版本和未共享材料"
   const raw = await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: target.materialId } });
   expect(JSON.parse(raw.pagesJson).review.checks).toBeUndefined();
 });
+
+it("本机统一检索按题只读，区分当前正式版本、未审拆题、旧收件箱，教师可随时关闭",async()=>{
+  const mid=await makePaper("Unified",false);
+  const questionId=mid+"-bank", versionId=mid+"-v2";
+  const paper={questions:[
+    q("1","统一测试 已正式收录",null),
+    q("2","姓名：合成隐私\n统一测试 候选第二问",null),
+    {...q("3","统一测试 识别出作答",null),hasLeakMarkers:true},
+    q("4","统一测试 教师排除",null),
+  ],pages:[],review:{focus:{"2":"仅限教师的备注"}},intake:{notes:{"4":{excluded:true}}}};
+  await prisma.sourceMaterial.update({where:{id:mid},data:{pagesJson:JSON.stringify(paper)}});
+  try {
+    await prisma.question.create({data:{id:questionId,currentVersionId:versionId,
+      versions:{create:[{id:versionId,versionNumber:2,changeKind:"content_revision",stemText:"统一测试 正式修订",answerText:"乙",createdBy:"teacher"},
+        {id:mid+"-v1",versionNumber:1,changeKind:"initial_capture",stemText:"统一测试 废弃版本",createdBy:"teacher"}]},
+      appearances:{create:{materialId:mid,questionNo:"1",locatorFingerprint:mid,regionsJson:"[]"}}
+    }});
+    await prisma.bankIntake.create({data:{id:mid,materialId:mid,fingerprint:mid,imagesJson:"[]",issues:'["FORMULA_PLACEHOLDER"]',
+      originalJson:JSON.stringify({q_num:"7",stem:"统一测试 旧稿",raw_text:"旧提取全文",options_json:"[]"}),
+      draft:JSON.stringify({stem:"统一测试 收件箱修订",options:["A. 甲"],answer:null,analysis:null})}});
+    expect((await search("统一测试")).matches).toBe(0);
+    vi.stubEnv("YEERBA_AGENT_BANK_READ","1");
+    const a=await search("统一测试",{limit:2});
+    expect(a).toMatchObject({matches:3,matched:{bank:1,candidate:1,inbox:1},
+      items:[{origin:"bank",questionId,versionId},{origin:"candidate",answerState:"missing"}]});
+    const b=await search("统一测试",{limit:2,offset:2,revision:a.revision});
+    expect(b.items[0]).toMatchObject({origin:"inbox",quote:"统一测试 收件箱修订"});
+    const items=[...a.items,...b.items];
+    for (const {target} of items) {
+      const hit=await readCollection({operation,target});
+      expect(hit).toMatchObject({status:"review_only",target});
+      expect(JSON.stringify(hit)).not.toMatch(/私有图注|合成隐私|仅限教师|旧提取全文|旧稿|废弃版本|教师排除|识别出作答/);
+      await expect(workQuestionIntake({operation:"work_question_intake",action:"suggest",materialId:mid,target,
+        suggestion:{field:"answer",reason:"合成",proposedText:"测试"}})).rejects.toMatchObject({status:403});
+    }
+    await expect(readCollection({operation,materialId:mid})).rejects.toMatchObject({status:403});
+    await expect(workQuestionIntake({operation:"work_question_intake",materialId:mid,action:"take"})).rejects.toMatchObject({status:403});
+    const target=a.items[1].target;
+    await updateReview(mid,{action:"share",revision:target.revision,shared:false});
+    await expect(readCollection({operation,target})).rejects.toMatchObject({status:403});
+    await expect(readCollection({operation,target:b.items[0].target})).rejects.toMatchObject({status:403});
+    expect((await search("统一测试")).matches).toBe(1);
+    vi.stubEnv("YEERBA_AGENT_BANK_READ","0");
+    await expect(readCollection({operation,target:a.items[0].target})).rejects.toMatchObject({status:403});
+  } finally{
+    await prisma.bankIntake.deleteMany({where:{materialId:mid}});
+    await prisma.question.deleteMany({where:{id:questionId}});
+  }
+});

@@ -5,7 +5,7 @@ import type { ParsedQuestionCandidate } from "./paper-parser";
 import type { vocabularyFor } from "./annotation-terms";
 
 export type IntakeTask = { ref: string; part: string; text: string };
-export type IntakePlan = { tasks: IntakeTask[]; vocabulary: ReturnType<typeof vocabularyFor> };
+export type IntakePlan = { tasks: IntakeTask[]; solve?: IntakeTask[]; vocabulary: ReturnType<typeof vocabularyFor> };
 
 // References live only for this request. Two outputs of the same numbered
 // part retain that number; each gets its own original passage as evidence.
@@ -46,19 +46,23 @@ export function intakeTasks(
 }
 
 export function taskPrompt(text: string, plan: IntakePlan) {
-  const example = plan.tasks[0]?.ref ?? "T1";
+  const solve = plan.solve?.length;
+  const tasks = plan.solve ?? plan.tasks;
   return [
-    "只返回一个 JSON 对象。每个 ref 一项，标签用短名。不要复述题面。",
-    `格式 {"items":[{"ref":"${example}","labels":{"knowledge_point":["短名"],"exam_pattern":["短名"],"response_format":["短名"],"solution_method":["短名"]}}],"unresolved":[]}`,
-    "本次仅标注，不做题，不输出答案。即使题目没有答案，也按实际设问标注。",
-    "维度 " + JSON.stringify(dimensions),
-    "教师词条按维度、标准词、别名、定义排列 " + JSON.stringify(plan.vocabulary.teacher),
-    "参考词 " + JSON.stringify(plan.vocabulary.base),
-    "考法及适用条件 " + JSON.stringify(plan.vocabulary.patterns),
-    "完整题目与参考答案仅供理解设问，以下是资料 " + JSON.stringify(text),
-    "只处理下表中的 ref，保留原编号。逐问区分给定骨架、从头写式和电极半反应，证据不足的 ref 只放入 unresolved。",
-    JSON.stringify(plan.tasks),
-  ].join("\n");
+    "按引用号每项交回一次。标签按维度列短名，无法标注的引用放 unresolved。只返回 JSON。",
+    solve
+      ? '格式 {"items":[{"ref":"T1","answer":"试解","reason":"关键依据或留空原因","caution":null,"labels":{"knowledge_point":["短名"],"exam_pattern":["短名"],"solution_method":["短名"]}}],"unresolved":[]}。按原题先确定答案和依据，再标注。没有疑点时 caution 为 null，有疑点时用短句说明。无法作答时 answer 为 null。'
+      : '格式 {"items":[{"ref":"T1","labels":{"exam_pattern":["短名"]}}],"unresolved":[]}。仅标注，不输出答案。',
+    plan.tasks.length === tasks.length
+      ? ""
+      : plan.tasks.length
+        ? "只补这些位置的标签 " + JSON.stringify(plan.tasks.map(t => t.ref))
+        : "标注已保存，本次只补试解，labels 留空。",
+    plan.tasks.length && "维度 " + JSON.stringify(dimensions),
+    plan.tasks.length && plan.vocabulary.teacher.length && "教师词条（维度、标准词、别名、定义） " + JSON.stringify(plan.vocabulary.teacher),
+    "完整题目与原卷资料 " + JSON.stringify(text),
+    "原文定位（共同条件及选项见完整题目，引用号只用于回传） " + JSON.stringify(tasks),
+  ].filter(Boolean).join("\n");
 }
 
 function record(v: unknown): v is Record<string, unknown> {
@@ -95,7 +99,6 @@ export function parseTaskAnnotations(raw: string, tasks: IntakeTask[]): Annotati
     submitted.add(item.ref);
   }
   const seen = new Set<string>();
-  const balance = new Set(["给定微粒归位配平", "系数配平", "缺项配平"]);
   for (const item of value.items) {
     const task = record(item) && typeof item.ref === "string" && allowed.get(item.ref);
     if (!task || !record(item) || !record(item.labels)) {
@@ -113,18 +116,9 @@ export function parseTaskAnnotations(raw: string, tasks: IntakeTask[]): Annotati
         result.rejectedReasons.push("invalid_tags");
         continue;
       }
-      const incompatible =
-        dimension === "exam_pattern" &&
-        new Set(tags.filter((t) => typeof t === "string" && balance.has(t.trim())).map((t) => t.trim()))
-          .size > 1;
       for (const tag of tags) {
         if (typeof tag !== "string" || !tag.trim() || tag.trim().length > 120 || /[\r\n]/.test(tag)) {
           result.rejectedReasons.push("invalid_tag");
-          continue;
-        }
-        if (incompatible && balance.has(tag.trim())) {
-          result.rejectedReasons.push("conflicting_patterns");
-          unresolved.add(task.ref);
           continue;
         }
         result.annotations.push({

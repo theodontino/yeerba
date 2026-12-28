@@ -18,13 +18,17 @@ import {
 } from "./question-capture-service";
 import { prisma } from "@/lib/prisma";
 import { reviewKey } from "./material-review";
-import { readQuestionAsset } from "./question-asset-storage";
 import { permittedIntakeText } from "./question-intake";
-import { DEFAULT_MODEL, LOCAL_URL, intakeModelPath, invokeClaudePrompt } from "./qwen-intake-runner";
+import { DEFAULT_MODEL, LOCAL_URL, intakeModelPath, invokeClaudePrompt, readIntakePage } from "./qwen-intake-runner";
 
 const index = z.number().int().nonnegative();
 export const structureSchema = z.object({
   kind: z.enum(["exam", "practice", "mixed", "reference", "uncertain"]),
+  answerTables: z.array(z.object({
+    line: index,
+    numbers: z.array(z.coerce.string().trim().min(1).max(32)).max(500),
+    answers: z.array(z.string().trim().min(1).max(120)).max(500),
+  })).optional(),
   items: z
     .array(
       z.tuple([
@@ -46,7 +50,7 @@ export type Structure = z.infer<typeof structureSchema>;
 function numbered(pages: ParsedPageInfo[]) {
   let id = 0;
   return pages
-    .map((p) => "第 " + p.pageNumber + " 页\n" + p.textLines.map((l) => "@" + ++id + " " + l.text).join("\n"))
+    .map((p) => "第 " + p.pageNumber + " 页\n" + p.textLines.map((l) => "@" + ++id + " " + (l.kind ? "[" + l.kind + "] " : "") + l.text.replace(/\n/g," ")).join("\n"))
     .join("\n");
 }
 
@@ -60,8 +64,7 @@ async function previews(ids: string[]) {
   for (let i = 0; i < ids.length; i += columns) {
     const input = await Promise.all(
       ids.slice(i, i + columns).map(async (id, x) => {
-        const { asset, buffer } = await readQuestionAsset(id);
-        if (asset.assetKind !== "page_raster" || !asset.mimeType.startsWith("image/")) throw Error("原页不可用");
+        const buffer = await readIntakePage(id);
         return {
           left: x * width,
           top: 0,
@@ -80,11 +83,11 @@ async function previews(ids: string[]) {
 }
 
 const instruction = [
-  "请看整份化学材料。按原卷版面、相邻页和带 @ 行号的原文恢复完整大题，匹配同一题号的参考答案、解析。只定位源行，不重写题面，不做题，不自行补答案。",
-  "按实际作答要求划题。跨页题保留在一起；同题各小问、选项、实验步骤均留在父题内。连续小题共享引文时分别定位同一段公共材料。跳过目录、知识梳理、解题过程和重复出现的题面。纯资料、已写好的反应式汇总、没有要求学生作答的编号清单，标 reference，items 为空。混合讲义只提取真正的练习或有明确问题的例题。",
-  "行号是 @ 后面连续的整数，逐行从 1 递增，所有范围含起止。题目从本题的编号行或首行到最后一个设问或选项，不含答案。原题号可能丢失，可结合页图和前后题恢复。不得将答案区另拆成题。每题的答案、解析、公共题干各是一对行号，不能与题面重叠，不含单独的标题、页码或下一题。缺失、无法确定的范围用 0,0。解析与答案同一行且无法分开，整行放解析。",
-  "只返回一个严格 JSON 对象。kind 取 exam 考卷、practice 练习、mixed 混合讲义、reference 纯资料、uncertain 无法判定。items 为按题面行号升序排列的二维数组，每题严格 9 项 [原题号,题起,题止,答案起,答案止,解析起,解析止,公共起,公共止]。行号仅填整数。无原号可按大题自然序号编号。",
-  '格式示例 {"kind":"exam","items":[["1",4,11,132,132,134,139,0,0],["2",12,19,0,0,0,0,0,0]]}。示例数字不代表实际材料。',
+  "通读原页，按学生实际要完成的任务定位大题。选项、小问、条件及跨页内容随题保留。跳过纯资料和重复内容。",
+  "仅引用 @ 行号，不改写、不求解。题面与答案解析分开。公共材料仅指多题作答都必需的条件，可重复引用。去掉后不影响作答的版面信息不属于题目。没有依据用 0,0。",
+  "只返回 JSON 对象。kind 取 exam、practice、mixed、reference（纯资料，items 为空）或 uncertain。",
+  "每题只取对应的最小答案范围。各自已有独立 @ 块时按题号逐一配对，避免范围重叠。仅当多题答案印在同一个 @ 块内时才共用该块。另用 answerTables 数组按表格顺序给出 line（块号）、numbers（题号数组）和 answers（对应答案字符串数组），逐格照抄，不推测。",
+  "items 按原文顺序，每题一行 [题号,题起,题止,答案起,答案止,解析起,解析止,公共起,公共止]，起止行都包含。答案、解析同一行时整行放解析。",
 ].join("\n");
 
 export async function proposeStructure(meta: StoredMaterialPagesMeta, companion?: StoredMaterialPagesMeta) {
@@ -97,7 +100,7 @@ export async function proposeStructure(meta: StoredMaterialPagesMeta, companion?
     throw Error("需人工核对来源");
   const ids = [...meta.pageRasterAssetIds, ...(companion?.pageRasterAssetIds ?? [])];
   if (ids.length && ids.length !== pages.length) throw Error("原页不完整");
-  const context = companion ? "前 " + meta.pages.length + " 页是原卷，后续为配套解析卷，@ 行号不中断。" : "";
+  const context = companion ? "前 " + meta.pages.length + " 页是原卷，后续为配套解析卷，@ 行号不中断。依据题号、设问与可核对的内容配对，答案卷可以只有答案。答案和解析范围只能取自后者。" : "";
   const reply = await invokeClaudePrompt(
     bin,
     LOCAL_URL,
@@ -111,13 +114,12 @@ export async function proposeStructure(meta: StoredMaterialPagesMeta, companion?
   return structureSchema.parse(JSON.parse(stripMarkdownJsonFence(reply)));
 }
 
-// Qwen identifies the passages. All displayed text and page coordinates
-// come from the original material, never from a generated transcription.
+// Resolve the model’s references exclusively against the current page blocks.
 export function assembleStructure(meta: StoredMaterialPagesMeta, plan: Structure, peer?: StoredMaterialPagesMeta) {
   if (plan.kind === "uncertain" || (plan.kind === "reference") !== !plan.items.length) throw Error("待核材料类型");
   const primary = meta.pages.flatMap((p) => p.textLines);
   const all = peer ? primary.concat(peer.pages.flatMap((p) => p.textLines)) : primary;
-  const text = (rows: ParsedTextLine[]) => cleanText(rows.map((l) => l.text).join("\n"));
+  const text = (rows: ParsedTextLine[]) => cleanText(rows.map(l => l.text).join("\n"));
   const span = (a: number, b: number, source = primary) => {
     if (!a && !b) return [];
     if (a < 1 || a > b || b > source.length) throw Error("行号越界");
@@ -139,7 +141,27 @@ export function assembleStructure(meta: StoredMaterialPagesMeta, plan: Structure
     const refs = plan.items.filter((item) => item[3] === line && item[4] === line);
     if (refs.length < 2) continue;
     const key = new Map<number, string>();
-    const rest = text(span(line, line, all)).replace(/(\d+)[-—~～](\d+)\s*([A-D]+)/g, (_, a, b, letters: string) => {
+    const source = text(span(line, line, all));
+    const table = plan.answerTables?.find(t => t.line === line);
+    if (table) {
+      // Check the two ordered rows against the source. A guessed or shifted
+      // answer cell must never be attributed to a printed key.
+      // Boundaries in printed keys may include full-width labels next to a number.
+      const words = (text: string) => text.normalize("NFKC")
+        .split(/[\s\p{Ps}\p{Pe}:]+|(?<=\d)[.、](?=\s|[A-Z])/u).filter(Boolean);
+      const tokens = words(source);
+      const matchesRow = (values: string[]) => {
+        const cells = values.flatMap(words);
+        return cells.length > 0 && tokens.some((_, i) => cells.every((v, k) => tokens[i + k] === v));
+      };
+      const columns = table.numbers.flatMap((no, i) => [no, table.answers[i]]);
+      if (!table.numbers.length || table.numbers.length !== table.answers.length ||
+          !(matchesRow(table.numbers) && matchesRow(table.answers) || matchesRow(columns)))
+        throw Error("原表与对应答案不一致");
+      table.numbers.forEach((n, i) => key.set(Number(n), table.answers[i]));
+      if (key.size !== table.numbers.length) throw Error("答案表有重复题号");
+    }
+    const rest = table ? "" : source.replace(/(\d+)[-—~～](\d+)\s*([A-D]+)/g, (_, a, b, letters: string) => {
       if (Number(b) - Number(a) + 1 !== letters.length) throw Error("答案个数待核");
       for (let i = 0; i < letters.length; i++) {
         if (key.has(Number(a) + i)) throw Error("答案题号重复");
@@ -164,6 +186,8 @@ export function assembleStructure(meta: StoredMaterialPagesMeta, plan: Structure
     const rows = span(a, b),
       shared = span(c, d);
     const source = [...shared, ...rows];
+    if (source.some(l => l.kind === "answer" || l.kind === "analysis"))
+      throw Error("题面混入答案，请对照原页");
     const pageStart = source[0].page,
       pageEnd = rows.at(-1)!.page;
     const body = text(rows);
@@ -199,7 +223,11 @@ export function assembleStructure(meta: StoredMaterialPagesMeta, plan: Structure
     if(overlay && !permittedIntakeText(overlay.text))throw Error("答案待核");
     const answerText = fromAnswer(aa, ab, keys.get(aa)) ?? paper.answerText ?? overlay?.text ?? null,
       analysisText = fromAnswer(ea, eb) ?? paper.analysisText;
-    const regions = buildRegionsForLines(source, meta.pages);
+    // Non-adjacent common material and the question must not enclose
+    // intervening questions or answer keys in a single student crop.
+    const regions = shared.length && d + 1 !== a
+      ? [...buildRegionsForLines(shared, meta.pages), ...buildRegionsForLines(rows, meta.pages)]
+      : buildRegionsForLines(source, meta.pages);
     const visuals = regions.reduce(
       (count, r) =>
         count +
@@ -254,6 +282,7 @@ export async function useStructure(
   peerRevision?: string,
   ocrPages?: ParsedPageInfo[],
   keepPrefix = 0,
+  peerPages?: ParsedPageInfo[],
 ) {
   const plan = structureSchema.parse(raw);
   const row = await prisma.sourceMaterial.findUniqueOrThrow({ where: { id } });
@@ -274,6 +303,7 @@ export async function useStructure(
     if (other.sha256 !== meta.review.companion.sha256 || reviewKey(other.pagesJson) !== peerRevision)
       throw Error("解析已变化");
     peer = parseStoredMaterialMeta(other.pagesJson);
+    if (peerPages) peer.pages = peerPages;
   }
   if (
     ocrPages &&
@@ -287,6 +317,8 @@ export async function useStructure(
   )
     throw Error("页图已变化");
   const questions = assembleStructure(ocrPages ? { ...meta, pages: ocrPages } : meta, plan, peer);
+  if (peer && ocrPages && !questions.some(q => q.answerPages))
+    throw Error("未能从配套卷定位任何答案");
   const old = meta.questions;
   if (
     peer &&
@@ -356,14 +388,16 @@ export async function useStructure(
   };
   if (apply) {
     meta.questions = questions;
+    if (ocrPages) meta.pages = ocrPages;
     delete meta.layoutPending;
+    delete meta.pageDraft;
     (meta.intake??={}).layout={by:"qwen",kind:plan.kind};
     meta.needsManualRegion = questions.some((q) => q.requiresManualCrop);
     meta.manualRegionReason =
       plan.kind === "reference"
         ? "本机 Qwen 识别为参考资料，保留原件，未拆为练习。"
         : ocrPages
-          ? "本机 Qwen 已按补读的原页整理题目，请核对识别文字、公式和配图。"
+          ? "本机 Qwen 已直接读图整理，请对照原页核对题面、公式和答案。"
           : "本机 Qwen 已按原页整理题目，答案和配图请对照原件核实。";
     if (separate) meta.manualRegionReason += " 部分原有片段已有标注，保留原样，请对照原页核对分题。";
     const saved = await prisma.sourceMaterial.updateMany({
