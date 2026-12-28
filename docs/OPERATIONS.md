@@ -2,17 +2,19 @@
 
 ## 初始化与升级
 
-使用 Node.js 24 LTS 和 npm 11。项目只支持本机运行，开发和生产命令均绑定 `127.0.0.1`。
+以下步骤用于独立源码目录。需要 Node.js 24 LTS 和 npm 11。源码标签不包含安装包。下文的离线安装步骤仅适用于已拿到对应 ZIP 的场景。
+
+首次试用可在新目录执行以下命令。已有环境请保留原配置，升级前先按[备份说明](#备份)保存数据库、媒体及旧程序。执行迁移前核对 `.env` 中的 `DATABASE_URL`，不要让试用服务连接教学库。
 
 ```bash
-npm install
+npm ci
+cp -n .env.example .env
+npx prisma generate
 npx prisma migrate deploy
-# 仅用于空白开发库；实际教学数据禁止运行 db:seed
-npm run db:seed
-npm run dev
+npm run dev -- --port 3100
 ```
 
-启动后访问 `http://127.0.0.1:3000`。
+启动后在本机访问 `http://127.0.0.1:3100`。上述示例使用 Bash 或 zsh。如果需要演示数据，只有全新空白开发库才可执行 `npm run db:seed`，不要在升级或日常使用中执行。
 
 ### 本机 PDF 版面解析
 
