@@ -1,12 +1,6 @@
 name: CI policy
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
     inputs:
       minimum_level:

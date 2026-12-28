@@ -76,6 +76,20 @@ async function main() {
   }
 
   assertSafeTestDatabaseUrl(testEnvironment.env.DATABASE_URL);
+
+  // On Mac, Homebrew can shadow the Python that has the export dependencies.
+  // Only change python3 for subprocesses of this isolated run.
+  if (process.platform === "darwin") {
+    const hasExportDeps = (python: string) =>
+      spawnSync(python, ["-B", "-c", "import docx, PIL.Image"], { stdio: "ignore", timeout: 5000 }).status === 0;
+    if (!hasExportDeps("python3") && hasExportDeps("/usr/bin/python3")) {
+      const bin = path.join(testEnvironment.rootDir, "bin");
+      fs.mkdirSync(bin);
+      fs.symlinkSync("/usr/bin/python3", path.join(bin, "python3"));
+      testEnvironment.env.PATH = [bin, process.env.PATH].join(path.delimiter);
+    }
+  }
+
   if (mode === "playwright") {
     testEnvironment.env.E2E_APP_DIR = prepareE2EServerWorkspace(projectRoot, testEnvironment.rootDir);
     // Browser verification should exercise the built application.  Running

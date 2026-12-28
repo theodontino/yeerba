@@ -117,18 +117,30 @@ STUDENT_TRACK_RUNTIME_ROOT="$HOME/Library/Application Support/Yeerba" npm run st
 
 E2E 使用独立应用副本、端口、LLM 配置和转写目录，不复用已运行的开发服务，也不连接真实 LLM。
 
-### 变更分级与 CI 证据
+### 本机 CI
 
-任何本地或 CI 验证开始前，先按累计改动记录一个等级和必要的影响范围。混合改动取最高等级，影响范围取并集；无法可靠分类时按 L2。`privacy:check` 始终执行；Markdown、Schema 或 API 路由变化时追加 `docs:check` 和 `docs:links`。
+在独立开发副本使用 Node 24、npm 11。首次运行 `npm ci` 安装依赖，再运行 `npx prisma generate` 和 `npx playwright install chromium`。不要在正在提供服务的目录里重装依赖或覆盖生产构建。
 
-- **L0 文档改动**：严格限于文档白名单，不含 CI workflow、依赖或构建配置、Prisma 和协议快照。只运行 `docs:check`、`docs:links` 和 `privacy:check`；发布记录另运行 `release:check-version`。不得运行构建、应用测试、E2E 或平台流程。
-- **L1 普通应用改动**：运行 lint、typecheck、单元/集成测试和 Chromium 冒烟。
-- **L2 平台或构建敏感改动**：运行适用的通用检查，再追加受影响 scope 的平台、集成或 E2E。涉及平台时检查 macOS，涉及浏览器时运行完整浏览器矩阵。
-- **L3 发布或高风险改动**：运行当前实际支持的完整发布矩阵，包括 macOS Full 生产构建、离线安装与重启后数据核对、Chromium 与 WebKit 发布 E2E，以及发布级隐私、迁移、备份和恢复检查。仓库具备签名和公证流程前，不把 macOS 步骤称为 packaging。
+导出回归需要 Chrome 或 Edge，以及含 `python-docx` 和 `Pillow` 的 Python 3。优先使用当前环境。若缺库且系统 Python 已装齐，则只在本次测试中使用系统 Python。新 Mac 可以在独立虚拟环境安装 `python-docx==1.2.0` 和 `Pillow==11.3.0` 后运行检查。
 
-CI 分别记录当前候选 `HEAD_SHA` 和最近完成产品验证的 `PRODUCT_VERIFIED_SHA`，最终 gate 始终在当前 `HEAD_SHA` 上运行。产品改动通过相应门禁后更新 `PRODUCT_VERIFIED_SHA`；其后的严格 L0 提交只重新运行文档与隐私门禁，并在 gate 确认 `PRODUCT_VERIFIED_SHA` 是当前提交的可信祖先、累计差异仍为 L0 后继承产品证据。无法证明时不得继承。workflow 应始终触发，由 job 条件决定运行范围，最终 gate 汇总当前提交所需证据并作为 required check。
+| 范围 | 本机命令 |
+| --- | --- |
+| 纯文档（L0） | `npm run ci:docs` 检查隐私、生成文档、链接和版本一致性。修改具体发布记录时另跑版本检查器。 |
+| 日常代码（L1） | `npm run ci` 包含文档检查、lint、类型检查、单元与集成测试，以及基于临时生产构建的 Chromium 冒烟。任一步失败即停止。 |
+| 迁移或平台变化（L2） | 日常检查后按需追加 `npm run db:verify-upgrade`、对应的浏览器或安装回归。生产构建只在独立副本运行。 |
+| 正式发行（L3） | 见下文“发布与封档”。继续保留正式发布验证、安装包检查和上传流程。 |
+
+`npm ci` 负责重新安装依赖。带 `run` 的 `npm run ci` 才是日常测试入口，无需暂停后台录卷。日常推送、PR、合并队列和标签不触发托管测试。不要为了旧的云端失败重新派发任务。仅发布记录或发布工作流本身的变更仍可能触发原有的发布附件核查。
+
+### 正式发行的远端证据
+
+正式发行需要 GitHub 产物时，经授权在 GitHub 手动运行 `CI policy`，指定发布候选提交对应的分支或标签，选择 L3 并核对实际 SHA。保留原有的产品验证、产物校验和上传要求。手动运行可能消耗私有仓额度。
+
+CI 分别记录当前候选 `HEAD_SHA` 和最近完成产品验证的 `PRODUCT_VERIFIED_SHA`，最终 gate 始终在当前 `HEAD_SHA` 上运行。产品改动通过相应门禁后更新 `PRODUCT_VERIFIED_SHA`；其后的严格 L0 提交只重新运行文档与隐私门禁，并在 gate 确认 `PRODUCT_VERIFIED_SHA` 是当前提交的可信祖先、累计差异仍为 L0 后继承产品证据。无法证明时不得继承。正式发行时由手动工作流汇总该次证据。
 
 同一 `HEAD_SHA` 下，确认属于抖动的失败 job 可以单独重试一次，不重启整个矩阵，也不重跑同一提交中无关的成功 job。修复产生新提交后必须重新分类，并运行该新提交计划要求的全部 job；除严格 L0 按上一段继承产品证据外，不跨 SHA 沿用 job 结果。成功和预期跳过的 job 不需要调查，也不启动审计或评审 subagent；任何 in-scope job 出现失败、超时、取消或异常跳过都必须调查。
+
+### 额外的课程周期验证
 
 需要验证一整个课程反馈周期时，运行：
 
@@ -425,7 +437,7 @@ npm run docs:generate
 npm run verify:release
 ```
 
-`verify:release` 包含完整 Git 历史隐私扫描、数据库升级演练和真实数据库未变化门禁；成功时只输出精简摘要，完整日志保存在 `.verification-logs/`；失败时按摘要指向的单个日志排查。也可以推送候选提交并等待当前 `HEAD_SHA` 的 L3 gate 通过。该检查覆盖 macOS Full 生产构建、离线安装、数据库初始化、回环启动、重启持久化与完整 Chromium、WebKit 回归。若产品验证后只追加严格 L0 的发布说明，当前 gate 可以沿用已验证的 `PRODUCT_VERIFIED_SHA`，并在 CI 摘要和发布证据中保留这层关系。自动化通过后可以立即投入真实使用，不等待固定次数的人工课后流程。
+`verify:release` 包含完整 Git 历史隐私扫描、数据库升级演练和真实数据库未变化门禁；成功时只输出精简摘要，完整日志保存在 `.verification-logs/`；失败时按摘要指向的单个日志排查。正式发行时手动触发候选提交的 L3 并核对结果。该检查覆盖 macOS Full 生产构建、离线安装、数据库初始化、回环启动、重启持久化与完整 Chromium、WebKit 回归。若产品验证后只追加严格 L0 的发布说明，当前 gate 可以沿用已验证的 `PRODUCT_VERIFIED_SHA`，并在 CI 摘要和发布证据中保留这层关系。自动化通过后可以立即投入真实使用，不等待固定次数的人工课后流程。
 
 人工冒烟只由变化边界触发：WCG Accessibility、会话定位或草稿填入变化时做一次真实“不发送”验证；破坏性 migration 先创建并验证备份，再检查迁移后的完整性、行数和领域不变量；安装、签名或进程托管变化在干净账户验证。没有变化的边界不重复执行人工流程。
 
@@ -451,7 +463,7 @@ git status --short
 git log -5 --oneline
 ```
 
-随后按计划改动的等级和影响范围选择验证；不得在尚未分类时默认运行 `npm test`、构建、E2E 或平台流程。
+按上文“本机 CI”选择日常代码或文档检查。
 
 本地外部依赖需要单独确认：LLM 配置保存在本机运行配置中；音频转写依赖 Apple Speech；WCG 交付只依赖共享交换目录。核心学生数据以 `dev.db` 及通过验证的 `archives/` 备份为准。
 

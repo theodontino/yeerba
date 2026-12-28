@@ -44,6 +44,8 @@
     "test:e2e:webkit": "node --import tsx scripts/run-isolated-tests.ts playwright --project=webkit",
     "test:e2e:course-cycle": "node --import tsx scripts/run-isolated-tests.ts playwright --fixture=course-cycle --project=webkit e2e/course-feedback-cycle.spec.ts e2e/teacher-after-class-acceptance.spec.ts",
     "test:e2e:teacher-acceptance": "node --import tsx scripts/run-isolated-tests.ts playwright --fixture=course-cycle --project=webkit e2e/teacher-after-class-acceptance.spec.ts",
+    "ci:docs": "npm run privacy:check && npm run docs:check && npm run docs:links && node scripts/check-doc-semantics.mjs",
+    "ci": "npm run ci:docs && npm run lint && npm run typecheck && npm test -- --reporter=dot && npm run test:e2e:smoke:chromium",
     "verify:quick": "node --import tsx scripts/verify-agent.ts quick",
     "verify:quality": "node --import tsx scripts/verify-agent.ts quality",
     "verify:browser": "node --import tsx scripts/verify-agent.ts browser",
