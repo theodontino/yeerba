@@ -6,6 +6,16 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.0.0-beta.4",
+    title: "统一检索与常驻试题篮",
+    changes: [
+      "录卷时保留原题、页码和检索简述。缺少参考答案也能先选题，使用时再核对。",
+      "教师和授权助教可以一起检索正式题、材料候选和旧收件箱里的题，回到原卷查看小问和配图。",
+      "助教先把推荐放进试题篮，教师可以筛选、摘问和改题。生成题集后默认清空篮子，已有题集可以重新打开编辑。",
+      "定稿后可按同一版试卷生成学生卷、教师卷和带编号的答题卡。",
+    ],
+  },
+  {
     version: "1.0.0-beta.3",
     title: "收卷核对与助教任务提示",
     changes: [
