@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { dimensions } from "@/lib/contracts/question-network";
+import { likelyFigure } from "@/lib/question-bank/intake-analysis";
+import { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import {
   ArchiveBatchResponsesInputSchema,
@@ -1140,6 +1144,14 @@ async function extractSplitSlotsFromMaterial(
     }];
   }
 
+  // Reviewed materials already have stable question numbers. Re-splitting
+  // would lose edited stems, shared text, or the link to student answers.
+  if (meta.review || meta.intake) {
+    return candidates.filter(q => !meta.intake?.notes?.[q.questionNo]?.excluded &&
+      (!meta.review?.sequence || meta.review.sequence.includes(q.questionNo)))
+      .map(q => ({ ...q, diagramAssetIds: [], forceManualRegion: q.requiresManualCrop }));
+  }
+
   const jumpCandidates = pages.length > 0 ? splitLinesWithJumps(pages) : [];
   const effectiveCandidates = jumpCandidates.length > candidates.length ? jumpCandidates : candidates;
 
@@ -1227,7 +1239,31 @@ export async function splitPaperIntakeBatch(
       ? slot.regions
       : undefined;
 
-    const result = await captureQuestionFromMaterial({
+    const saved = meta.review || meta.intake;
+    const candidate = saved && meta.questions.find(q => q.questionNo === slot.questionNo);
+    if (saved && (!candidate || meta.intake?.notes?.[slot.questionNo]?.excluded ||
+      (meta.review?.sequence && !meta.review.sequence.includes(slot.questionNo))))
+      throw new ServiceError("原卷题号或收录范围已改变，请刷新批次", 409);
+    const result = candidate ? await captureQuestionFromMaterial({
+      materialId: batch.sourceMaterialId,
+      materialRevision: createHash("sha256").update(batch.sourceMaterial.pagesJson).digest("hex"),
+      questionNo: candidate.questionNo,
+      subject: parsed.subject, level: parsed.level, createdBy,
+      maxScore: parsed.maxScoreByQuestionNo?.[slot.questionNo],
+      forceManualRegion: candidate.requiresManualCrop || candidate.hasLeakMarkers || !candidate.stemText.trim(),
+    }, {
+      useCropAsDiagram: likelyFigure(candidate),
+      async commit(tx, questionId) {
+        const labels = meta.intake?.suggestions?.[slot.questionNo]?.labels.filter(l =>
+          Object.hasOwn(dimensions, l.dimension) && permittedIntakeText(JSON.stringify(l))) ?? [];
+        if (!labels.length) return;
+        const question = await tx.question.findUniqueOrThrow({ where: { id: questionId } });
+        await tx.questionAnnotation.createMany({ data: labels.map(l => ({
+          questionId, questionVersionId: question.currentVersionId, dimension: l.dimension,
+          tag: l.tag, source: "ai", targetPart: l.part || null, evidence: l.evidence,
+        })) });
+      },
+    }) : await captureQuestionFromMaterial({
       materialId: batch.sourceMaterialId,
       questionNo: slot.questionNo,
       forceManualRegion: slot.forceManualRegion,

@@ -6,35 +6,34 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "../src/lib/prisma";
+import { parseStoredMaterialMeta } from "../src/services/question-capture-service";
 import { receiveIntakeFile } from "../src/services/intake-delivery";
 import { readIntakeProgress, startIntakeWork } from "../src/services/intake-work";
-import { reviewKey, updateReview } from "../src/services/material-review";
-import { parseStoredMaterialMeta } from "../src/services/question-capture-service";
-import { proposeStructure, useStructure } from "../src/services/paper-structure";
+import { updateReview } from "../src/services/material-review";
 import { intakeModelPath } from "../src/services/qwen-intake-runner";
 
 const source = z.object({ path: z.string().min(1), sha: z.string().regex(/^[a-f0-9]{64}$/) });
 const manifest = z
-  .array(z.object({ number: z.int().positive(), files: z.array(source).min(1).max(2) }))
+  .array(z.object({ number: z.int().positive(), files: z.array(source).min(1).max(2), answerStart:z.int().min(2).optional(), inspectPages:z.array(z.int().positive()).optional(), rasterPages:z.array(z.int().positive()).optional() }))
   .min(1)
   .max(500);
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
-const qwenPages = args.includes("--qwen-pages");
+const qwen = !args.includes("--basic");
 function report(number: number, state: string, fields: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ number, state, ...fields }));
 }
 async function run() {
-  const inputs = args.filter((v) => v !== "--apply" && v !== "--qwen-pages");
+  const inputs = args.filter((v) => v !== "--apply" && v !== "--qwen-pages" && v !== "--basic");
+  if (!qwen && args.includes("--qwen-pages")) throw Error("conflicting modes");
   if (inputs.length !== 2 || inputs.some((s) => s.startsWith("--"))) throw Error("usage");
   const root = await realpath(inputs[0]);
   if (root === path.parse(root).root) throw Error("root");
   const jobs = manifest.parse(JSON.parse(await readFile(inputs[1], "utf8")));
   if (new Set(jobs.map((t) => t.number)).size !== jobs.length) throw Error("numbers");
-  if (apply && !intakeModelPath()) throw Error("local");
+  if (apply && qwen && !intakeModelPath()) throw Error("local");
   const seen = new Set<string>();
-  const pending: Promise<void>[] = [];
-  for (const { number, files } of jobs) {
+  for (const { number, files, ...hints } of jobs) {
     let stage = "verify";
     try {
       if (files.some((x) => seen.has(x.sha)) || new Set(files.map((x) => x.sha)).size !== files.length) {
@@ -64,82 +63,73 @@ async function run() {
         continue;
       }
       stage = "receive";
-      const paper = await receiveIntakeFile(docs[0], files[0].sha);
+      const paper = await receiveIntakeFile(docs[0], files[0].sha, qwen);
       if (!paper.fresh) {
-        report(number, "protected");
-        continue;
+        // Opt-in only for a local, version-matched work order. An identical file
+        // sent by a client must never claim an old material or a teacher edit.
+        const ticket=await readFile(path.join(root,"resume.json"),"utf8").catch(()=>"");
+        if(!ticket||!qwen||docs.length>1){report(number,"protected");continue}
+        const pin=z.strictObject({sha:z.string(),revision:z.string(),materialId:z.string()}).parse(JSON.parse(ticket));
+        const existing=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:paper.id},select:{
+          pagesJson:true,usageScope:true,_count:{select:{appearances:true,paperIntakeBatches:true}},
+        }});
+        const m=parseStoredMaterialMeta(existing.pagesJson);
+        if(pin.sha!==files[0].sha||pin.materialId!==paper.id||existing.usageScope!=="private_teaching"||
+          pin.revision!==createHash("sha256").update(existing.pagesJson).digest("hex")||
+          existing._count.appearances||existing._count.paperIntakeBatches||m.review||m.intake||m.pageDraft||
+          !m.pageRasterAssetIds.length||m.questions.some(q=>q.hasLeakMarkers)){
+          report(number,"protected");continue;
+        }
       }
       const id = paper.id;
       let state = await readIntakeProgress(id);
       if (docs[1]) {
         stage = "pair";
-        const answer = await receiveIntakeFile(docs[1], files[1].sha);
+        const answer = await receiveIntakeFile(docs[1], files[1].sha, qwen);
         if (!answer.fresh) {
           report(number, "check_pair", { id });
           continue;
         }
         try {
-          await updateReview(id, { action: "prepare", revision: state.revision, answerId: answer.id });
+          await updateReview(id, { action: "prepare", revision: state.revision, answerId: answer.id, reader: qwen ? "qwen" : "basic" });
           state = await readIntakeProgress(id);
         } catch {
           report(number, "check_pair", { id, peer: answer.id, questions: state.total });
           continue;
         }
       }
-      let structure;
-      if (qwenPages) {
-        stage = "structure";
-        const pages = async (id: string) =>
-          (await prisma.sourceMaterial.findUniqueOrThrow({ where: { id }, select: { pagesJson: true } })).pagesJson;
-        const raw = await pages(id);
-        if (reviewKey(raw) !== state.revision) throw Error("changed");
-        const original = parseStoredMaterialMeta(raw);
-        const peer = original.review?.companion ? await pages(original.review.companion.id) : null;
-        const plan = await proposeStructure(original, peer ? parseStoredMaterialMeta(peer) : undefined);
-        structure = await useStructure(id, state.revision, plan, true, peer ? reviewKey(peer) : undefined);
-        state = await readIntakeProgress(id);
-      }
-      report(number, "prepared", {
-        id,
-        files: files.length,
-        ...structure,
-        questions: state.total,
-        held: state.held.length,
-        missing: state.review.answer.length,
-        figures: state.review.figure.length,
+      const prepared = (current: typeof state) => report(number, "prepared", {
+        id, files: files.length, questions: current.total, held: current.held.length,
+        missing: current.review.answer.length, figures: current.review.figure.length,
       });
-      if (!state.remaining.length && !state.review.pendingSolutions?.length) continue;
+      if (!qwen) {
+        prepared(state);
+        continue;
+      }
       stage = "model";
-      const execute = await startIntakeWork(id, state.revision, state.total);
-      pending.push(
-        execute()
-          .then(async () => {
-            const now = await readIntakeProgress(id);
-            report(number, "processed", {
-              id,
-              questions: now.total,
-              completed: now.completed.length,
-              partial: now.partial.length,
-              remaining: now.remaining.length,
-              answerDrafts: now.review.drafts?.length ?? 0,
-              withheld: now.review.withheld?.length ?? 0,
-              pendingSolutions: now.review.pendingSolutions?.length ?? 0,
-              held: now.held.length,
-            });
-          })
-          .catch(() => report(number, "attention", { id, stage: "model" })),
-      );
+      const execute = await startIntakeWork(id, state.revision, 500, undefined, hints);
+      report(number, "reading", { id, files: files.length });
+      await execute().then(async () => {
+        const now = await readIntakeProgress(id);
+        if (now.layout || now.coverage?.repairs.length || now.coverage?.missing.length || now.coverage?.unread.length) return report(number, "attention", { id, stage: "structure", questions:now.total, completed:now.completed.length, repairs:now.coverage?.repairs.length, notice: now.message });
+        prepared(now);
+        report(number, "processed", {
+          id, questions: now.total, completed: now.completed.length, partial: now.partial.length,
+          remaining: now.remaining.length, answerDrafts: now.review.drafts?.length ?? 0,
+          withheld: now.review.withheld?.length ?? 0, pendingSolutions: now.review.pendingSolutions?.length ?? 0,
+          held: now.held.length, notice: now.message,
+        });
+      }).catch(() => report(number, "attention", { id, stage: "model" }));
     } catch {
       report(number, "attention", { stage });
     }
   }
-  await Promise.all(pending);
   report(0, apply ? "finished" : "checked", { files: seen.size, formalWrites: 0 });
 }
 run()
   .catch(() => {
     console.error(
-      "请检查本地目录、批次清单和 Qwen 运行环境。用法 bank:intake -- 根目录 清单路径 [--apply] [--qwen-pages]",
+      "请检查本地目录、批次清单和 Qwen 运行环境。用法 bank:intake -- 根目录 清单路径 [--apply] [--basic | --qwen-pages]",
     );
     process.exitCode = 1;
   })

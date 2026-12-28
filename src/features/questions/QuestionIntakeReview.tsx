@@ -1,4 +1,5 @@
 "use client";
+import {intakeTasks} from "@/lib/question-bank/intake-tasks";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { IntakeWorkBar } from "./IntakeWorkBar";
@@ -42,6 +43,8 @@ type ReviewData = {
   intake: IntakeSheet;
   pdf: boolean;
   docx: boolean;
+  layoutPending?: boolean;
+  agentCanSearch?: boolean;
   revision: string;
   review?: MaterialReview;
   companions: { id: string; title: string }[];
@@ -107,19 +110,23 @@ function candidateNotes(question: Candidate, data: ReviewData) {
 }
 
 export default function QuestionIntakeReview({
+  reader,
   materialId,
   initialTask,
   onClose,
   onCaptured,
   onPick,
+  onTray,
   onBrowse,
   onDirty,
 }: {
+  reader: "qwen" | "basic";
   materialId: string;
   initialTask?: SharedTaskTarget;
   onClose: () => void;
   onCaptured: () => void;
   onBrowse: () => void;
+  onTray?:(target:SharedTaskTarget)=>void;
   onPick: (items: PickedPaperQuestion[]) => void;
   onDirty: (dirty: boolean) => void;
 }) {
@@ -265,7 +272,14 @@ export default function QuestionIntakeReview({
   }
   function prepare(answerId?: string) {
     void run(async () => {
-      const result = await update({ action: "prepare", answerId });
+      const result = await update({ action: "prepare", answerId, reader });
+      if (reader === "qwen") {
+        await requestJson(url, {
+          method: "POST", headers: { ...json, "x-st-material-source": "local" },
+          body: JSON.stringify({ action: "runLocal", revision: result.revision }),
+        });
+        return "已交本机千问按原页整理。";
+      }
       return `已识别 ${result.count} 道候选${answerId ? "，已对照题干配对解析" : ""}。请核对公式和配图。`;
     }, true);
   }
@@ -285,9 +299,10 @@ export default function QuestionIntakeReview({
   function share(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const secret = String(new FormData(e.currentTarget).get("secret") ?? "");
+    const stop = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="stop";
     e.currentTarget.reset();
     void run(async () => {
-      const shared = !data?.review?.shared;
+      const shared = !stop && !data?.review?.shared;
       await update({ action: "share", shared }, secret);
       return shared ? "已允许接入本库的助教读取本次选题，仍为待核候选。" : "已停止共享。";
     });
@@ -351,16 +366,16 @@ export default function QuestionIntakeReview({
           </p>
         </div>
         {data?.pdf &&
-          !data.review &&
+          !data.review && (!data.layoutPending || reader === "basic") &&
           !data.intake.rows.some((r) => r.hasEdits||r.suggested) &&
           !data.capturedQuestionNos.length && (
             <button
               type="button"
               className={styles.button}
               disabled={busy || dirty || orderChanged}
-              onClick={() => (data.pages.length ? reparse() : prepare())}
+              onClick={() => (data.pages.length && reader === "basic" ? reparse() : prepare())}
             >
-              {busy ? "处理中…" : data.pages.length ? "重新识别" : "处理原件"}
+              {busy ? "处理中…" : reader === "qwen" ? "按原页交给千问" : data.pages.length ? "用基础识别重新拆题" : "处理原件"}
             </button>
           )}
         {!!data?.captured.length && (
@@ -376,7 +391,7 @@ export default function QuestionIntakeReview({
       </header>
       {data?.pdf && linked && (
         <p className={styles.materialLine}>
-          已配对解析{" "}
+          {data.layoutPending ? "待核对配套卷" : "已配对解析"}{" "}
           <a target="_blank" rel="noreferrer" href={answerOriginal}>
             {linked.title}
           </a>{" "}
@@ -406,7 +421,7 @@ export default function QuestionIntakeReview({
               disabled={busy || dirty || orderChanged || !peer}
               onClick={() => prepare(peer)}
             >
-              匹配解析并拆题
+              {reader==="qwen" ? "千问读卷并配答案" : "匹配解析并拆题"}
             </button>
           </div>
         )}
@@ -521,6 +536,10 @@ export default function QuestionIntakeReview({
               </details>
             )}
             <div className={styles.materialLine}>
+              {onTray&&question&&!captured&&<button type="button" className={styles.primary} disabled={dirty||busy} onClick={()=>{
+                const t=intakeTasks(question,true)[0];
+                onTray({materialId,revision:data.revision,no:question.questionNo,part:t?.part??"",ref:t?.ref??"T1"});
+              }}>本题加入试题篮</button>}
               <strong>
                 本次选用 {chosen.length} / {data.questions.length}
               </strong>
@@ -594,9 +613,12 @@ export default function QuestionIntakeReview({
                 </button>
               )}
               <details className={styles.shareReview}>
-                <summary>{data.review?.shared ? "助教可读 · 管理共享" : "仅本机 · 共享给助教"}</summary>
+                <summary>{data.review?.shared ? "助教可读 · 管理共享" : data.agentCanSearch ? "助教可查题 · 管理共享" : "仅本机 · 共享给助教"}</summary>
                 <p>
-                  接入本库的助教可读取所选题的文字、选用备注、答案、解析、材料标题和页码，内容可能进入外部模型。原件和页图不共享。修改候选或题序后自动停止共享。
+                  {data.agentCanSearch
+                    ? "授权助教可按题检索候选文字、标签和原答案。共享选题后还可读取选用备注并交回建议，改题后只保留查题。停止共享将同时关闭本卷候选检索，已正式收录的题目仍可查。"
+                    : "共享后，接入本库的助教可读取所选题的文字、选用备注、答案、解析、材料标题和页码。"}
+                  内容可能进入外部模型。原件和页图不共享。
                 </p>
                 <form onSubmit={share}>
                   <input
@@ -610,6 +632,8 @@ export default function QuestionIntakeReview({
                   <button type="submit" disabled={dirty || busy || orderChanged} className={styles.button}>
                     {data.review?.shared ? "停止共享" : "确认共享选题"}
                   </button>
+                  {data.agentCanSearch && !data.review?.shared &&
+                    <button type="submit" value="stop" disabled={dirty || busy || orderChanged} className={styles.quiet}>停止本卷候选检索</button>}
                 </form>
               </details>
             </div>
@@ -864,6 +888,15 @@ export default function QuestionIntakeReview({
                         {row.answerHolds.map(h => <p key={h.ref}>{h.part || "本题"}　{h.reason}</p>)}
                         <small>仍可检索。使用时先核对原卷或配套解析。</small>
                       </aside>
+                    )}
+                    {!captured && row?.comparison && (
+                      <details className={styles.checkNote}>
+                        <summary>对照原卷答案与千问试解</summary>
+                        <p>原卷　{question.answerText}</p>
+                        <p>千问试解　{row.comparison.answer}</p>
+                        <p style={{ whiteSpace: "pre-wrap" }}>{row.comparison.explanation}</p>
+                        {row.comparison.caution && <p className={styles.gold}>{row.comparison.caution}</p>}
+                      </details>
                     )}
                     {!captured && solution && (
                       <details className={styles.checkNote}>

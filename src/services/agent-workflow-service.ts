@@ -3,7 +3,7 @@ import { workQuestionIntake, type IntakeContext } from "./intake-work";
 import {submitIntakeAnnotations} from "./question-intake";
 import {readCollection,submitSelection} from "./material-review";
 import {gradePapers} from "./grading";
-import {agentPaperDraft} from "./editable-paper-service";
+import {agentPaperWorkflow} from "./editable-paper-service";
 import {readRecordingChunk,submitRecordingAnalysis} from "./recording-analysis";
 import {annotationGuide,readAnnotationBatch,proposeTags,lookupTerms,proposeRelations} from "./tag-proposals";
 import {compareBudget} from "./bank-planning";
@@ -228,7 +228,7 @@ async function dispatchOperation(input:AgentOperation,intake?:IntakeContext){
   if(builtinOperations.has(input.operation)) requireBuiltin();
   switch (input.operation) {
     case "grade_papers":return response(input.operation,input.action==="submit"?"needs_attention":"completed",await gradePapers(prisma,input),["grade_papers"]);
-    case "paper_draft":return response(input.operation,["create","patch"].includes(input.action)?"needs_attention":"completed",await agentPaperDraft(prisma,input),["paper_draft"]);
+    case "paper_draft":return response(input.operation,["create","patch","recommend"].includes(input.action)?"needs_attention":"completed",await agentPaperWorkflow(prisma,input),["paper_draft"]);
     case "read_recording_chunk":return response(input.operation,"completed",await readRecordingChunk(input),[]);
     case "submit_recording_analysis":return response(input.operation,"needs_attention",await submitRecordingAnalysis(input),["get_transcript_workspace"]);
     case "work_question_intake": return response(input.operation,input.action==="suggest"?"needs_attention":"completed",await workQuestionIntake(input,intake),["work_question_intake"]);

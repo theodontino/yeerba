@@ -9,7 +9,7 @@ description: 叶儿粑 课后核对与接班。教师说“收拾一下今天的
 
 1. 用 list_semesters、list_classes、list_sessions、list_plans 确定目标。恢复时先 list_checkpoints、get_checkpoint，再核对最新修订。多班保留各自对象，计划条数不等于全班人数。
 2. 调用 get_collection_status、list_session_facts、get_question_matrix，必要时 get_intake、list_observations。逐课列出录音数、STEP 传入数、材料处理批次与问题、考勤、作答、观察。completed 只代表查询完成。空数组、无运行、零问题都不能证明归档已齐。请假、未确认到课、未交、未评分和缺图分开。重复提及留待核对。
-3. 用 student_track_get_feedback_items 或 get_feedback_items 读取指定计划，必要时 get_feedback_history、list_confirmed_preferences。查看有无人工编辑、补充证据和待复核项。只对有依据的学生给出候选，区分独立完成与提示后完成，不把缺采当错误。每条使用具体课堂表现、一个可核实问题和下一步练习；家长文字避免内部字段、未经证实的分数和心理推断。
+3. 用 student_track_get_feedback_items 或 get_feedback_items 读取指定计划，必要时 get_feedback_history、list_confirmed_preferences。查看有无人工编辑、补充证据和待复核项。只对有依据的学生给出候选，区分独立完成与提示后完成，不把缺采当错误。家长微信参考项目内[追哥式沟通](../zhuige-voice/SKILL.md)及[课后助教](../student-track-after-class/SKILL.md#post-class-intake-drafts--feedback-plans)。授权内先读 WCG 本家近况，再找老师在相似场景的亲笔样本学习写法。已发消息可能是代写稿。事实只取本家，资料过时要说明。交回前通读全批、自改初稿，身份存疑不填。重新试写另起候选。要修改已交付、已存或被拒的旧稿，先展示原文及具体问题，按教师指示处理。只读核对不改存稿、不操作企微。
 4. 默认只读。只有教师明确要求写入候选，且披露与对象范围已获授权时，才用 student_track_submit_feedback_drafts 提交指定可写项，逐条绑定 itemId、expectedItemRevision 和正文，配稳定 requestKey。已人工修改、冻结、批准、待补证及发送状态不明项不要覆盖。逐项核对结果，冲突后重新读取而非改选名单。
 5. 教师需要留存进度且允许写交接时，用 save_checkpoint 记录真实产物引用、版本、问题和下一步，st-trial 的 jobId 以 wb- 开头；首次 expectedRevision 为 0。先写完整内容，不提交占位词。同一请求键只重试完全相同的内容；修订先读取现有版本，再用新请求键。回读确认后才能称已交接。未知外部结果标 verify_receipt，不重试发送。
 

@@ -14,7 +14,7 @@ function bridge<T>(body: object) {
     body: JSON.stringify(body),
   });
 }
-export default function WcgPaperPicker({ finish }: { finish: (items: Received[], notice: string) => void }) {
+export default function WcgPaperPicker({ reader, finish }: { reader: "qwen" | "basic"; finish: (items: Received[], notice: string) => void }) {
   const [scope, setScope] = useState<Selection>();
   const [data, setData] = useState<{ files: FileInfo[]; more: boolean }>();
   const [selected, setSelected] = useState<FileInfo[]>([]);
@@ -46,7 +46,7 @@ export default function WcgPaperPicker({ finish }: { finish: (items: Received[],
     for (const item of selected) {
       setNotice(`正在接收 ${results.length + failed.length + 1} / ${selected.length} · ${item.title}`);
       try {
-        results.push(await bridge<Received>({ action: "wcgReceive", ...scope, selection: item }));
+        results.push(await bridge<Received>({ action: "wcgReceive", reader, ...scope, selection: item }));
       } catch (e) {
         failed.push(item.title + " · " + (e instanceof Error ? e.message : "接收失败"));
       }

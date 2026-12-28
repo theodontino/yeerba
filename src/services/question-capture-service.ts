@@ -44,6 +44,7 @@ export class StudentAnswerLeakError extends Error {
 
 export interface StoredMaterialPagesMeta {
   layoutPending?: boolean;
+  pageDraft?: { original: ParsedPageInfo[]; answers: ParsedPageInfo[]; peerRevision?: string };
   intake?: import("@/lib/contracts/question-intake").IntakeState;
   review?: import("@/lib/contracts/material-review").MaterialReview;
   version: number;
@@ -57,6 +58,7 @@ export interface StoredMaterialPagesMeta {
 
 export interface IngestSourceMaterialInput {
   ensureRasters?:boolean;
+  readWithQwen?: boolean;
   title: string;
   sourceKind?: SourceKind;
   mimeType: string;
@@ -161,7 +163,7 @@ export function parseStoredMaterialMeta(pagesJson: string): StoredMaterialPagesM
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return {
         version: parsed.version ?? 1,
-        ...(parsed.layoutPending === true ? {layoutPending:true} : {}),
+        ...(parsed.layoutPending === true ? {layoutPending:true, pageDraft:parsed.pageDraft} : {}),
         review: parsed.review,
         intake:parsed.intake,
         needsManualRegion: Boolean(parsed.needsManualRegion),
@@ -419,6 +421,7 @@ export async function ingestSourceMaterial(
     title: input.title,
     pageImages: input.pageImages,
     ensureRasters: input.ensureRasters,
+    readWithQwen: input.readWithQwen,
   });
   const pageImages = input.pageImages?.length ? input.pageImages : parsed.generatedPageImages;
 
@@ -447,6 +450,7 @@ export async function ingestSourceMaterial(
   disambiguateNumbers(parsed.questions);
   const pagesMeta: StoredMaterialPagesMeta = {
     version: 1,
+    ...(input.readWithQwen && { layoutPending: true }),
     needsManualRegion: parsed.needsManualRegion,
     manualRegionReason: parsed.manualRegionReason,
     pageRasterAssetIds,
@@ -545,6 +549,8 @@ export async function reparsePdfSourceMaterial(materialId: string): Promise<{ qu
     where: { id: material.id, pagesJson: material.pagesJson },
     data: { pageCount: parsed.pageCount, pagesJson: JSON.stringify({
       ...prior,
+      layoutPending: undefined,
+      pageDraft: undefined,
       needsManualRegion: parsed.needsManualRegion,
       manualRegionReason: parsed.manualRegionReason,
       pages: parsed.pages,
@@ -694,7 +700,7 @@ async function executeCapture(
   if (candidate?.requiresManualCrop && !hasExplicitRegions) {
     return incomplete("答案与题面处于同一行，需要人工圈定不含答案的题面范围");
   }
-  if (candidate?.reviewRequired && input.createdBy !== "teacher") {
+  if (candidate?.reviewRequired && !intake && input.createdBy !== "teacher") {
     return incomplete("混合讲义题目需要教师对照原页确认后才能入库");
   }
   if (candidate?.hasSharedStem && !sharedStemText?.trim()) return incomplete("缺少共用题干");

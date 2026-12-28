@@ -2,8 +2,9 @@
 
 import {useEffect,useRef,useState} from "react";
 import {BookOpen,ChevronLeft,ChevronRight,Copy,FilePlus2,Files,History,Plus,Redo2,Save,Search,ShoppingBasket,Undo2,X} from "lucide-react";
+import {type PickRow,type Tray} from "@/lib/contracts/live-basket";
 import {requestJson} from "@/lib/api-client";
-import {itemRefs,paperItem,paperBody,type DraftItem,type DraftBody,type DraftView,type DraftSummary} from "@/lib/contracts/editable-paper";
+import {paperCode,itemRefs,paperItem,paperBody,type DraftItem,type DraftBody,type DraftView,type DraftSummary} from "@/lib/contracts/editable-paper";
 import type {PickedPaperQuestion} from "./IndependentPaperPanel";
 import {ItemMenu,PaperBlock,PaperItemEditor,TextBlock} from "./PaperItemEditor";
 import src from "./WorkbookSource.module.css";
@@ -32,6 +33,11 @@ function replaceURL(id?:string){
   window.history.replaceState(null,"",u);
 }
 function bySource(q:PickedPaperQuestion){
+  if("candidateRef" in q&&q.candidateRef){
+   const p=q as PickRow;
+   return {kind:p.part?"excerpt":"candidate",candidateRef:p.candidateRef,candidatePart:p.part||undefined,
+    stem:p.images.length&&!p.part?p.images.map(id=>"![]("+id+")").join("\n"):p.stem,options:p.images.length&&!p.part?[]:p.options,answer:p.answer,analysis:p.analysis};
+  }
   return {kind:"bank",sources:[{questionId:q.questionId,versionId:q.versionId}]};
 }
 const total=(v:DraftBody)=>v.items.reduce((s,i)=>s+i.points,0);
@@ -64,7 +70,7 @@ function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;cu
   const next=tab==="我的题集"?50:30;
   const count=(tab==="我的题集"?drafts:res)?.total??0;
   const rows=tab==="试题篮"?basket.map(v=>({id:v.questionId,version:v.versionId,stem:v.stem})):res?.items??[];
-  const pin=(q:CatalogRow)=>({questionId:q.id,versionId:q.version,stem:q.stem});
+  const pin=(q:CatalogRow)=>basket.find(x=>x.questionId===q.id&&x.versionId===q.version)??{questionId:q.id,versionId:q.version,stem:q.stem};
   return <div className="question-list">
     {!["试题篮","题源与作答"].includes(tab)&&<div className={css.row}>
       <label className={css.search}><Search size={14}/><input aria-label="检索卷题" value={keyword} placeholder={tab==="我的题集"?"查找卷名或题干":"题干、知识点、来源"} onChange={e=>{page(0);search(e.target.value);set(undefined);list(undefined)}}/></label>
@@ -76,6 +82,13 @@ function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;cu
       <button onClick={()=>openDraft(d.draftId)}>{d.title}</button>
       <small>r{d.revision} · {d.count} 题 · {d.points} 分 · {d.author==="agent"?"助教":"教师"} · {d.paperId?"已定稿":"草稿"}</small>
       <button onClick={()=>openCopy(d.draftId)}>另存一份</button>
+      <button onClick={async()=>{
+        try{
+         const b=await requestJson<Tray>(api+"?tray=1");
+         const r=await post<{basket:Tray}>("tray",{action:"fromDraft",draftId:d.draftId,expectedRevision:b.revision,requestKey:uid()});
+         window.dispatchEvent(new Event("focus"));window.alert("已加入试题篮，共 "+r.basket.items.length+" 题");
+        }catch(e){window.alert((e as Error).message)}
+      }}>原题放回篮中</button>
     </div>):<>
     {rows.length>0&&tab!=="题源与作答"&&<button onClick={()=>add(rows.map(pin),"add")}>加入本页全部题目（{rows.length}）</button>}
     {(rows as CatalogRow[]).map(q=><section key={q.id}>
@@ -140,7 +153,7 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
     try{lock(true);report("");notify("");await fn()}catch(e){report(e instanceof Error?e.message:"操作失败，已保留当前内容")}finally{lock(false)}
   }
   function accept(p:Paper,copy=false){
-    setSaved(copy?undefined:p);share(!copy&&p.shared);setSources(p.sources);choose([]);ack(false);openEditor(undefined);files({});
+    setSaved(copy?undefined:p);share(!copy&&p.shared);setSources(p.sources);choose(p.body.items.filter(i=>i.kind==="candidate"||i.kind==="excerpt"||i.kind==="adapted").map(i=>i.itemId));ack(false);openEditor(undefined);files({});
     setBody(copy?{...p.body,title:p.body.title+" · 副本"}:p.body);
     activate(p.body.items[0]?.itemId??"");prior([]);forward([]);panel(undefined);replaceURL(copy?undefined:p.draftId);
   }
@@ -193,6 +206,7 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
       else if(action==="insert")next.splice(index+1,0,...rows);
       else if(action==="replace"&&current)next[index]={...rows[0],itemId:active,points:current.points,section:current.section,pageBreak:current.pageBreak};
       else if(action==="combine"&&current){
+        if(rows[0].candidateRef||current.candidateRef)throw new Error("候选题请先插入并核对来源，再改编");
         const other=rows[0], count=current.sources.length+1;
         const visible=(i:DraftItem)=>[i.stem,...i.options.filter(o=>!i.stem.includes(o))].join("\n");
         const join=(a:string,b:string)=>[count===2?"（1）"+a:a,"（"+count+"）"+b].join("\n");
@@ -269,6 +283,10 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
         </form>
       </>}
     </>:tab&&<>
+      {tab==="题源与作答"&&saved?.initial&&<details><summary>入篮与筛选记录</summary>
+        <p>助教推荐 {saved.initial.recommended.length} 题 · 生成时 {saved.initial.items.length} 题</p>
+        {saved.initial.recommended.map(x=><p key={x.key}>{saved.initial?.items.some(e=>e.key===x.key)?"保留":"未选"} · {x.stem.slice(0,60)}</p>)}
+      </details>}
       {tab==="题源与作答"&&current&&itemRefs(current).map((r,n)=>{
         const src=sources[r.versionId];
         return src?<details open key={n}><summary>{src.locations[0]||"原题"} · v{src.version} {r.part}</summary>
@@ -284,7 +302,7 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
     {grading&&saved?.paperId?<SheetPanel paperId={saved.paperId} title={saved.body.title} back={()=>setGrading(false)}/>:<div className={css.frame}>
       <header className={css.header}><div className={css.row}>
         <button onClick={close}><ChevronLeft size={16}/>题库</button>
-        <strong>{body.title}</strong><small>{dirty?"未保存":saved?"r"+saved.revision+(saved.paperId?" · 已定稿":" · 草稿"):"新试卷"} {shared?"· 已共享":"· 本机"}</small>
+        <strong>{body.title}</strong><small>{dirty?"未保存":saved?"r"+saved.revision+(saved.paperId?" · 已定稿 · "+paperCode(saved.paperId):" · 草稿"):"新试卷"} {shared?"· 已共享":"· 本机"}</small>
       </div><div className={css.row}>
         {saved&&<label><History size={14}/><select aria-label="历史修订" disabled={busy} value={saved.revision} onChange={e=>open(saved.draftId,false,+e.target.value)}>
           {Array.from({length:saved.latestRevision??saved.revision},(_,n)=><option value={n+1} key={n}>r{n+1}</option>)}

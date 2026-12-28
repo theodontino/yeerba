@@ -1,3 +1,5 @@
+import {candidateKey} from "@/lib/contracts/live-basket";
+import {readPin} from "./picked-candidates";
 import {randomUUID,createHash} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {resolveSafeAssetPath} from "./question-asset-storage";
@@ -56,6 +58,11 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
   const versions=await db.questionVersion.findMany({where:{id:{in:pins.map(p=>p.versionId)}},
     include:{question:{select:{appearances:{orderBy:{id:"asc"},select:{id:true,questionNo:true,materialId:true,material:{select:{title:true,usageScope:true}}}}}}}});
   const sources:DraftView["sources"]=Object.create(null);
+  const candidateSources=new Map<string,Awaited<ReturnType<typeof readPin>>>();
+  for(const id of new Set(body.items.flatMap(i=>i.candidateRef?[i.candidateRef]:[]))){
+    const pinned=await readPin(db,id);
+    candidateSources.set(id,pinned);sources[candidateKey(id)]=pinned.source;
+  }
   const webIds=[...new Set(body.items.flatMap(i=>i.webRef?[i.webRef]:[]))];
   const web=webIds.length?await db.bankIntake.findMany({where:{id:{in:webIds}},orderBy:{id:"asc"}}):[];
   if(web.length!==webIds.length)throw new ServiceError("关联网页题目已不可用",409);
@@ -100,8 +107,23 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
   const hardHeader=unsafeStudentText([body.title,body.instructions].join("\n"))||imageRefs(body.title+body.instructions).length;
   for(const i of body.items){
     const warnings=new Set<string>(),blockers=new Set<string>();
-    if(i.kind==="original" ? i.sources.length!==0 : !i.sources.length)problem("原创题不挂原题。摘问、改编和原题请保留来源及版本");
-    if(i.kind==="excerpt"&&i.sources.some(s=>!s.part))problem("摘问请标明来自原题的哪一问");
+    const candidate=i.candidateRef?candidateSources.get(i.candidateRef):undefined;
+    if(i.kind==="candidate"&&!candidate)problem("请从常驻试题篮选取候选");
+    if(candidate){
+      if(i.webRef||i.kind==="bank"||i.kind==="original")problem("候选不能冒充已收录题或原创题");
+      if(i.kind==="candidate"&&i.sources.length)problem("多题合并请标记为改编");
+      if(i.kind==="candidate"){
+        const s=candidate.source;
+        const fixed=s.images.length&&!imageRefs([s.stem,...s.options].join("\n")).length?{stem:s.images.map(k=>"![]("+k+")").join("\n"),options:[],answer:s.answer,analysis:s.analysis}:s;
+        if(digest(fieldText(i))!==digest(fieldText({...i,...fixed})))i.kind="adapted";
+      }
+      warnings.add(candidate.warning);
+      if(candidate.required&&!imageRefs([i.stem,...i.options].join("\n")).length&&
+        (i.kind==="candidate"||i.stem===candidate.source.stem))blockers.add("请核对并补齐来源题图");
+      if(body.selection.materialIds?.length&&!body.selection.materialIds.includes(candidate.target.materialId))blockers.add("不在限定的原卷范围内");
+    }
+    if(i.kind==="original" ? i.sources.length!==0 : !i.sources.length&&!candidate)problem("原创题不挂原题。摘问、改编和原题请保留来源及版本");
+    if(i.kind==="excerpt"&&(i.sources.some(s=>!s.part)||candidate&&!i.candidatePart))problem("摘问请标明来自原题的哪一问");
     if(i.kind==="bank"){
       if(i.sources.length!==1||i.sources[0].part)problem("原题只指向一个完整版本，拆问请用摘问");
       const v=sources[i.sources[0].versionId];
@@ -141,11 +163,12 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
       if(check.warnings.includes("missing_answer_image")&&i.kind==="bank")warnings.add("核对答案图");
       if(check.warnings.includes("selected_tag_unverified"))warnings.add("选定标签待核");
     }
-    if(!i.sources.length&&body.selection.materialIds?.length)blockers.add("原创题不在限定的原卷范围内");
+    if(!candidate&&!i.sources.length&&body.selection.materialIds?.length)blockers.add("原创题不在限定的原卷范围内");
     if(!i.sources.length&&body.selection.excludedKnowledgeTags.length)warnings.add("核对原创题的禁选范围");
     if(!issues.length)for(const message of report.blockers)blockers.add(message);
     issues.push({itemId:i.itemId,blockers:[...blockers],warnings:[...warnings]});
   }
-  const sourceDigest=web.length?digest([report.contentDigest,web.map(r=>sources[r.id]),webHashes]):report.contentDigest;
+  const previousDigest=web.length?digest([report.contentDigest,web.map(r=>sources[r.id]),webHashes]):report.contentDigest;
+  const sourceDigest=candidateSources.size?digest([previousDigest,...candidateSources.keys()]):previousDigest;
   return {body,issues,rows,sources,sourceDigest};
 }

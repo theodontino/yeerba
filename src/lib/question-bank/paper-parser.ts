@@ -1,3 +1,4 @@
+import {renderWordPages} from "./word-pages";
 import { sanitizeStudentAnswerLeak } from "./student-answer-markers";
 export { detectStudentAnswerLeakMarkers, sanitizeStudentAnswerLeak } from "./student-answer-markers";
 import {cleanText,partsOf,embeddedChoiceKey} from "./intake-analysis";
@@ -85,6 +86,7 @@ export interface ParsedSourceMaterial {
 export interface ParseSourceMaterialInput {
   ensureRasters?:boolean;
   nativeTextOnly?: boolean;
+  readWithQwen?: boolean;
   buffer: Buffer;
   mimeType: string;
   title: string;
@@ -417,13 +419,25 @@ export function buildRegionsForLines(lines: ParsedTextLine[], pages: ParsedPageI
       : [];
     const maxRight = Math.max(...pageLines.map((l) => l.x + l.width));
     const maxBottom = Math.max(...pageLines.map((l) => l.y + l.height));
-    const x = Math.max(0, Math.min(minX, ...leading.map(r => r.x)) - pad);
+    // Text bounds alone can cut off part of an apparatus. Include pictures
+    // within this group's vertical span, without widening into another column.
+    const pictures = pageInfo?.diagramHints.flatMap(({ label, rect: r }) => {
+      if (label !== "picture" || !r || r.y < minY - pad || r.y + r.h > maxBottom + pad ||
+          r.x >= maxRight || r.x + r.w <= minX) return [];
+      const left = Math.min(minX, r.x) - pad, right = Math.max(maxRight, r.x + r.w) + pad;
+      const crossesText = pageInfo.textLines.some(t =>
+        t.y < maxBottom + pad && t.y + t.height > minY - pad && t.x < right && t.x + t.width > left &&
+        (t.x >= maxRight + pad || t.x + t.width <= minX - pad) && !pageLines.includes(t));
+      return crossesText ? [] : [r];
+    }) ?? [];
+    const bounds = [...leading, ...pictures];
+    const x = Math.max(0, Math.min(minX, ...bounds.map(r => r.x)) - pad);
     const y = Math.max(0, Math.min(minY, ...leading.map(r => r.y)) - pad);
     regions.push({
       page: pageNum,
       x,
       y,
-      w: Math.max(1, Math.min(maxW - x, Math.max(maxRight, ...leading.map(r => r.x + r.w)) + pad - x)),
+      w: Math.max(1, Math.min(maxW - x, Math.max(maxRight, ...bounds.map(r => r.x + r.w)) + pad - x)),
       h: Math.max(1, Math.min(maxH - y, maxBottom + pad - y)),
     });
   }
@@ -752,6 +766,25 @@ function splitBracketExercises(lines: ParsedTextLine[], pages: ParsedPageInfo[])
 
 export async function parseSourceMaterial(input: ParseSourceMaterialInput): Promise<ParsedSourceMaterial> {
   const sourceKind = inferSourceKindFromMime(input.mimeType);
+  if (input.readWithQwen && (sourceKind === "pdf" || sourceKind === "image")) {
+    const images = input.pageImages?.length ? input.pageImages
+      : sourceKind === "pdf" ? await renderSourcePages(input.buffer) : [input.buffer];
+    if (!images?.length) throw new Error("未生成完整页图，请检查原件");
+    // Keep native lines for local text-first reading, privacy checks and overprint masks.
+    // It cannot decide whether to run OCR or supply any default questions.
+    const pages: ParsedPageInfo[] = sourceKind === "pdf" ? await extractPdfPages(input.buffer, images) : [];
+    if (sourceKind === "image") {
+      const size = await probePageRasterSize(images[0]);
+      if (!size) throw new Error("无法读取原图");
+      pages.push({ pageNumber: 1, ...size, hasText: false, textLines: [], diagramHints: [] });
+    }
+    if (pages.length !== images.length) throw new Error("原卷页图数量不符");
+    return {
+      title: input.title, sourceKind, pageCount: pages.length, pages, generatedPageImages: images,
+      questions: [], embeddedImages: [], leakedMarkersFound: [], needsManualRegion: false,
+      manualRegionReason: "已保存原页，等待本机千问整理题号。",
+    };
+  }
   if (sourceKind === "image") {
     const raster = await probePageRasterSize(input.pageImages?.[0] ?? input.buffer);
     const pages:ParsedPageInfo[]=[{pageNumber:1,width:raster?.width??0,height:raster?.height??0,hasText:false,textLines:[],diagramHints:[]}];
@@ -769,6 +802,13 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
   }
   if (sourceKind === "docx") {
     const docx = readDocxBuffer(input.buffer);
+    if(input.readWithQwen){
+      const rendered=await renderWordPages(input.buffer);
+      if(rendered){
+        const result=await parseSourceMaterial({...input,mimeType:"application/pdf",buffer:rendered});
+        return {...result,sourceKind,embeddedImages:docx.embeddedImages};
+      }
+    }
     // Word may put the drawing runs before the paragraph's number. Move
     // just the number forward so the images stay attached to this question.
     const textLines: ParsedTextLine[] = docx.lines.flatMap(ln => ln.text.split("\n").map(row => row.trim())
@@ -847,7 +887,9 @@ export async function renderSourcePages(buffer:Buffer){
  configurePdfWorker();
  const task=getDocument({data:new Uint8Array(buffer),cMapUrl:localPdfAssetDir("cmaps"),cMapPacked:true,
    standardFontDataUrl:localPdfAssetDir("standard_fonts"),wasmUrl:localPdfAssetDir("wasm"),
-   useWorkerFetch:false,verbosity:0,stopAtErrors:true,maxImageSize:40000000});
+   // Keep drawing valid objects after a recoverable PDF graphics-state error.
+   // Aborting the operator list here can turn an entire exam into white pages.
+   useWorkerFetch:false,verbosity:0,stopAtErrors:false,maxImageSize:40000000});
  try{
    const doc=await task.promise;
    if(doc.numPages>200)return;

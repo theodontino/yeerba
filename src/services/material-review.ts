@@ -77,9 +77,10 @@ export function pairQuestions(base: ParsedQuestionCandidate[], solution: ParsedQ
   });
 }
 
-async function ensureParsed(row: Awaited<ReturnType<typeof load>>) {
+async function ensureParsed(row: Awaited<ReturnType<typeof load>>, qwen = false) {
   const prior = parseStoredMaterialMeta(row.pagesJson);
-  if (prior.questions.length) return row;
+  if (qwen ? prior.pages.length && prior.pages.length === prior.pageRasterAssetIds.length : prior.questions.length)
+    return row;
   if (row.mimeType !== "application/pdf") throw new ServiceError("当前仅支持继续识别已归档的 PDF", 400);
   if (prior.review || prior.intake) throw stale();
   const { buffer } = await readQuestionAsset(row.fileAssetId);
@@ -89,11 +90,12 @@ async function ensureParsed(row: Awaited<ReturnType<typeof load>>) {
     title: row.title,
     mimeType: row.mimeType,
     ensureRasters: true,
+    readWithQwen: qwen,
     buffer,
   });
   if (parsed.material.id !== row.id) throw stale();
   const next = await load(row.id);
-  if (!parseStoredMaterialMeta(next.pagesJson).questions.length)
+  if (!qwen && !parseStoredMaterialMeta(next.pagesJson).questions.length)
     throw new ServiceError("未识别到大题，请核对原件、OCR 或人工定位", 409);
   return next;
 }
@@ -118,6 +120,29 @@ export async function updateReview(id: string, raw: unknown) {
       throw new ServiceError("此材料已有正式题目，请在题库中核对答案", 409);
     if (input.answerId && (old.review?.saved?.length || old.review?.companion))
       throw new ServiceError("已有手工修订或解析配对，不能覆盖", 409);
+    if (input.reader === "qwen") {
+      if (old.intake || old.review?.shared || old.review?.sequence || old.review?.proposal || old.review?.saved?.length ||
+          await prisma.questionSourceAppearance.count({where:{materialId:id}}))
+        throw new ServiceError("已有整理结果，请从当前进度继续", 409);
+      row = await ensureParsed(row, true);
+      const original = parseStoredMaterialMeta(row.pagesJson);
+      if (!input.answerId) return { count: original.questions.length, revision: reviewKey(row.pagesJson) };
+      const peer = await ensureParsed(await load(input.answerId), true);
+      const paired = parseStoredMaterialMeta(peer.pagesJson);
+      if (peer.mimeType !== "application/pdf" || paired.review?.saved?.length || paired.review?.companion)
+        throw new ServiceError("请选择未经修改的配套 PDF", 409);
+      // Register the user's choice only. Qwen matches the printed answers later.
+      original.review = { ...original.review, companion: {
+        id: peer.id, title: peer.title, sha256: peer.sha256, fileAssetId: peer.fileAssetId,
+      } };
+      original.layoutPending = true;
+      const pagesJson = JSON.stringify(original);
+      const result = await prisma.sourceMaterial.updateMany({
+        where: { id, pagesJson: row.pagesJson, appearances: { none: {} } }, data: { pagesJson },
+      });
+      if (!result.count) throw stale();
+      return { count: original.questions.length, revision: reviewKey(pagesJson) };
+    }
     row = await ensureParsed(row);
     if (!input.answerId)
       return {
@@ -136,7 +161,8 @@ export async function updateReview(id: string, raw: unknown) {
     if(!saved.count)throw stale();
     return {count:nos.length,revision:reviewKey(pagesJson)};
   }
-  const review = { ...meta.review, updatedAt: new Date().toISOString(), shared: false };
+  const review = { ...meta.review, updatedAt: new Date().toISOString(), shared: false,
+    excludeAgentSearch:meta.review?.excludeAgentSearch ?? (meta.review?.shared===false && !meta.review?.companion) };
   if (review.proposal && input.action !== "share" && input.action !== "decide") review.proposal.outdated = true;
   if (input.action === "decide") {
     if (!review.proposal) throw stale();
@@ -184,6 +210,7 @@ export async function updateReview(id: string, raw: unknown) {
         (item.sharedStemText !== undefined && item.sharedStemText !== q.sharedStemText) ||
         JSON.stringify(item.options) !== JSON.stringify(q.options);
       if (contentChanged && meta.intake?.work) delete meta.intake.work[item.questionNo];
+      if (contentChanged && meta.intake?.briefs) delete meta.intake.briefs[item.questionNo];
       if (contentChanged && meta.intake?.suggestions) delete meta.intake.suggestions[item.questionNo];
       if (contentChanged && meta.intake?.notes?.[item.questionNo]) {
         const note = meta.intake.notes[item.questionNo];
@@ -224,6 +251,7 @@ export async function updateReview(id: string, raw: unknown) {
     )
       throw new ServiceError("检测到学生信息，请勿共享此材料", 400);
     review.shared = input.shared;
+    review.excludeAgentSearch = !input.shared;
   }
   const pagesJson = JSON.stringify({ ...meta, review });
   const changed = await prisma.sourceMaterial.updateMany({

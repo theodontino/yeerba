@@ -23,15 +23,17 @@
 
 ## 试卷批量录入
 
-MCP 使用 `student_track_intake`。本机桥接器用 multipart 上传指定文件，不让模型转写字节，也不让服务器读取任意本机路径。默认在本机预标注，也可由同一宿主进程领取任务。参数与示例见 [收题技能](../skills/st-question-bank/SKILL.md)。本机文件的上传、解析卷配对和去重分别报告，重复原件不会给新连接开放旧草稿。WCG 沿用原有文件暂存，不访问会话正文。
+MCP 使用 `student_track_intake`。本机桥接器用 multipart 上传指定文件，不让模型转写字节，也不让服务器读取任意本机路径。默认和 `mode=agent` 均交给本机千问自主录卷。明确指定 `mode=basic` 可只用基础识别。参数与示例见 [收题技能](../skills/st-question-bank/SKILL.md)。本机文件的上传、解析卷配对和去重分别报告，重复原件不会给新连接开放旧草稿。WCG 沿用原有文件暂存，不访问会话正文。
 
-已有教师共享范围使用 `work_question_intake` 操作，不需要学期和班级。新材料出现重复题头、题面与答案混排或未定位大题时，`local` 先按原页拆题，再按大题预标注。用 `status` 查看 `layout` 和 `running.locating`。拆题失败保留原件，禁止按异常题序继续批量标注。用 `find` 传 `materialId` 和 `query` 检索当前卷的原文、考法和小问，按 `nextOffset` 翻页。合列答案保持父问范围，单独命中不代表教师已核实。一个任务按原题号和局部引用号交回。领取限 5 题，10 分钟内交回或归还。过期、改稿和撤回共享会阻止旧结果生效。断开重启后已存建议和待补位置保留，未交回的领取需重取。本机运行每题单独提交，不占用对话等待时间。状态回执的完成数表示已处理的候选，批准和正式发布由教师在题库中操作。
+检索入口统一使用 `student_track_intake` 的 `find` 和 `inspect`。日常本机入口的 `get_question_collection` 带 query 时同时查询正式题、材料候选和旧收件箱。结果按 origin 区分 bank、candidate、inbox。totals 和 matched 按三类记录分列，matches 表示命中的设问数。收录过的同一出处不重复展示，同卷不同拆法仍可能重叠。传回完整 target 查证当前题目，版本或权限变化须重新查找。普通助教只能查题，整卷共享或操作授权仍需另外满足。未开启题库检索的实例仍只返回教师明确共享的材料候选。
+
+已有教师共享范围使用 `work_question_intake` 操作，不需要学期和班级。默认 `local` 通读 PDF 或图片原页，按题交回独立试解，再核对印刷答案和统一标签。图片型 PDF 不要求已有可提取正文。失败时保留原件和已交回题目，不自动转为基础识别。用 `status` 查看 `layout`、`agentPaper` 和 `running.locating`。拆题失败保留原件，禁止按异常题序继续批量标注。用 `find` 传 `materialId` 和 `query` 检索当前卷的原文、考法和小问，按 `nextOffset` 翻页。合列答案保持父问范围，单独命中不代表教师已核实。一个任务按原题号和局部引用号交回。领取限 5 题，10 分钟内交回或归还。过期、改稿和撤回共享会阻止旧结果生效。断开重启后已存建议和待补位置保留，未交回的领取需重取。本机运行每题单独提交，不占用对话等待时间。状态回执的完成数表示已处理的候选，批准和正式发布由教师在题库中操作。
 
 macOS 源码版正式入口由 `bin/st-local.mjs student-track` 启动，WorkBuddy 和 Codex 共用同一实例。支持 `student_track_scope` 在当前库确认学期、班级、课次和学生。宿主更换环境后须重新取范围和业务引用，不沿用其他实例的 ID。切换前后都不把教师确认口令写入 MCP 配置。
 
 ### 使用时核对共享候选
 
-预标注先按题保存。没有原答案和解析的题可由本机另起会话解答。状态中的 `running.solving` 表示正在解题，`review.pendingSolutions`、`review.drafts`、`review.withheld` 分别列出待解答、有草稿和有留空的题号。同一大题允许部分留空。预标注完成不代表答案可靠。
+本机按大题一次交回标注和必要的试解，逐题保存。没有收到有效试解时可继续整理，只补缺少的内容。明确留空的设问留待使用时核对。状态中的 `review.pendingSolutions`、`review.drafts`、`review.withheld` 分别列出待解答、有草稿和有留空的题号。同一大题允许部分留空。预标注完成不代表答案可靠。
 
 检索结果的 `qualityFlags` 可同时包含“答案暂缺”“目前仍不可靠”“需要复核”。候选按这些提示词也能检索。`matchScope=question` 表示只匹配到整题上下文，返回的小问用于定位，不能据此推断其考法。授权范围内缺图或待补也能查，既有教师排除、隐私和正式使用限制不变。原答案和本机 AI 建议严格分开，外部只取到原文与核对提示。
 
@@ -255,3 +257,14 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 通过 grade_papers 的 list、read、page、submit 依次定位已共享批次、读取评分依据、取得待判图、按页提交建议。需要收取答题卡时用 student_track_intake 的 sheets，传 batchId 与授权的 paths。勿以 import 导入学生作答。教师可随时撤回共享。使用 item 的 no 精确对应定稿题号。工具没有批量批准、登记学生和改动已确认成绩的权限。
 
 默认使用外部助教。录音只转写后使用 read_recording_chunk 和 submit_recording_analysis。口述原文可附 parsedResult，逐字稿可附 chunks。反馈使用 get_feedback_items 和 submit_feedback_drafts。教师未启用兼容备用时，涉及内置生成的旧请求返回引导，不应重试。
+
+### 从查题到老师的常驻试题篮
+
+按教学委托用 `student_track_intake` 的 `find` 查真实题源，借助 `inspect` 区分整题与小问。候选简述是检索线索，不写进学生题面。用 `paper_draft` 的 `basket` 读取当前版本，`recommend` 会在既有顺序后追加并按来源去重。每项使用检索返回的原始 target，或指定正式题 questionId 和 versionId。摘问还要传 excerpt 为 true。reason 是选题理由。一次最多 100 项，按请求键幂等。篮子有新修订时先读取，保留老师修改。教师没有开放的篮子不返回内容。
+
+```json
+{"operation":"paper_draft","action":"basket"}
+{"operation":"paper_draft","action":"recommend","expectedRevision":0,"requestKey":"test-tray-01","title":"合成练习","picks":[{"questionId":"test-q","versionId":"test-v","reason":"检验先备知识"}]}
+```
+
+推荐成功后将返回的相对链接交给老师。生成题集、清空、恢复与确认均在教师工作台完成。助教可以按原有 list、read 和 patch 操作接续已共享的题集。试卷编号与批次码各自独立，答题卡二维码按批次定位定稿版本。

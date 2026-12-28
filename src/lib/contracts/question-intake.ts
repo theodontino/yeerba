@@ -49,6 +49,21 @@ export type IntakeSolution = {
   held?: AnswerHold[];
 };
 export type IntakeState = {
+  briefs?: Record<string,{text:string;keywords:string[];issue?:string}>;
+  agentPaper?: {
+    expected: string[];
+    delivered: string[];
+    delegated: number;
+    peerRevision?: string;
+    read: number[];
+    sourcePages: number[];
+    // One record per indexed source page. Absence means the page still needs indexing.
+    answerStart?: number;
+    inspectPages?: number[];
+    rasterPages?: number[];
+    catalogSize?: number;
+    catalog?: Record<string, { questions: string[]; answers: string[] }>;
+  };
   layout?: { by:"qwen";kind:string };
   notes?: Record<string, IntakeNote>;
   suggestions?: Record<string, Suggestion>;
@@ -60,6 +75,8 @@ export type IntakeState = {
   exam?: ExamSource | null;
 };
 export type IntakeProgress = {
+  coverage?:import("@/lib/question-bank/intake-coverage").Coverage;
+  agentPaper?: { read:number; pages:number; expected:number; delegated:number; missing:string[] };
   total: number;
   layout?:string;
   completed: string[];
@@ -99,6 +116,7 @@ export const localWorkAction = z.strictObject({
 export type IntakeRow = {
   no: string;
   solution?: SolutionDraft;
+  comparison?: SolutionDraft;
   answerHolds?: AnswerHold[];
   unfinished?: number;
   note: IntakeNote;

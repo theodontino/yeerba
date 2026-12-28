@@ -8,7 +8,7 @@ import path from "node:path";
 const formats={pdf:"application/pdf",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg"};
 export const intakeTool={
   name:"student_track_intake",
-  description:"已作答扫描件只用 sheets + batchId + paths，勿用 import。批量收题与按小问核对。跨会话选题先用 find + query 查所有已共享候选，翻页带 revision。将命中的 target 原样传给 inspect，核对原题、答案和缺口。刚上传的私有卷仅用 find + materialId + query 在当前连接查询。已授权目录或 WCG file-stage 已选附件直接 import，其他附件先放副本到 inbox。试卷与解析卷一起交。默认本机 Qwen 整理，mode=agent 可自己领。status 不传编号查本次整批，take 领余题，submit 按 ticket 交回，release 归还，local 续跑，pause 暂停。只到教师待审。",
+  description:"已作答扫描件只用 sheets + batchId + paths，勿用 import。批量收题与按小问核对。跨会话找题先用 find + query 统一查授权的正式题、未核候选和旧收件箱，翻页带 revision。将命中的 target 原样传给 inspect，核对原题、答案和缺口。限定单卷用 find + materialId + query。只有正式题可直接用 questionId 和 versionId。已授权目录或 WCG file-stage 已选附件直接 import，其他附件先放副本到 inbox。试卷与解析卷一起交。默认和 mode=agent 均由本机千问自主读卷、分题试解、配原答案、统一标注。可带单独答案 PDF。仅教师选择基础识别时用 mode=basic。status 不传编号查本次整批，take 领余题，submit 按 ticket 交回，release 归还，local 续跑，pause 暂停。只到教师待审。",
   inputSchema:{type:"object",additionalProperties:false,required:["action"],properties:{
     batchId:{type:"string",description:"已共享的收卷批次 ID。先用 grade_papers list 查看。"},
     action:{type:"string",enum:["inbox","sheets","import","status","take","submit","release","local","pause","find","inspect","suggest"]},
@@ -17,13 +17,13 @@ export const intakeTool={
     }},
     paths:{type:"array",minItems:1,maxItems:100,items:{type:"string"},description:"授权文件、文件夹（仅当前层）或交接目录中的相对路径，最多 100 份"},
     answer:{type:"string",description:"指定一份 PDF 原卷单独对应的解析卷"},
-    mode:{type:"string",enum:["agent","local"]},materialId:{type:"string"},ticket:{type:"string"},
+    mode:{type:"string",enum:["agent","local","basic"]},materialId:{type:"string"},ticket:{type:"string"},
     query:{type:"string",description:"find 按小问找原题，例如缺项配平、电极反应式书写、离子方程式书写"},offset:{type:"integer",minimum:0},
     revision:{type:"string",description:"跨卷 find 翻页带上首次结果的 revision"},
     target:{type:"object",additionalProperties:false,required:["materialId","revision","no","part","ref"],description:"inspect 传回命中项的完整 target",properties:{
-      materialId:{type:"string"},revision:{type:"string"},no:{type:"string"},part:{type:"string"},ref:{type:"string"}
+      origin:{type:"string",enum:["bank","inbox"]},recordId:{type:"string"},materialId:{type:"string"},revision:{type:"string"},no:{type:"string"},part:{type:"string"},ref:{type:"string"}
     }},
-    limit:{type:"integer",minimum:1,maximum:500,description:"take 默认3题，最多5题。local 可限制本轮题数。"},
+    limit:{type:"integer",minimum:1,maximum:500,description:"take 默认3题，最多5题。自主录卷按整卷交接。"},
     results:{type:"array",maxItems:5,items:{type:"object",required:["no","items"],properties:{
       no:{type:"string"},items:{type:"array",items:{type:"object",required:["ref","labels"],properties:{
         ref:{type:"string"},labels:{type:"object",additionalProperties:{type:"array",items:{type:"string"}}}
@@ -112,7 +112,7 @@ export async function handleIntake(args,request){
     return request("POST",{...args,operation:"work_question_intake"});
   }
   const mode=args.mode??"local";
-  if(!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100||!["agent","local"].includes(mode))throw error();
+  if(!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100||!["agent","local","basic"].includes(mode))throw error();
   const files=new Set(),receipts=[];
   for(const [i,value] of args.paths.entries()){
     try{

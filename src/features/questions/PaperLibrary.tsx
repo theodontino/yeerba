@@ -1,4 +1,5 @@
 "use client";
+import {useTray,TrayTools} from "./LiveBasket";
 import {TagReview} from "./TagReview";
 import {BankPlanning} from "./BankPlanning";
 import {TeachingDocuments} from "@/features/teaching/TeachingDocuments";
@@ -30,7 +31,7 @@ type Item = {
   title?: string;
   sourceKind?:string;
   pdf?:boolean; processed?:boolean; candidates?:number; saved?:number;
-  paired?:string|null;sharedWithAgent?:boolean;pendingSelection?:boolean;captured?:number;
+  paired?:string|null;sharedWithAgent?:boolean;agentCanSearch?:boolean;pendingSelection?:boolean;captured?:number;
   no?: string;
   version?: string;
   versionNumber?: number;
@@ -192,7 +193,8 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const reviewDirty=useRef(false);
   const stopBatch=useRef(false);
   const [batch,setBatch]=useState("");
-  const [autoIntake,setAutoIntake]=useState(false);
+  const [autoIntake,setAutoIntake]=useState(process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION === "full");
+  const reader = autoIntake ? "qwen" : "basic";
   useEffect(()=>()=>{stopBatch.current=true},[]);
   const [offset, setOffset] = useState(starting.offset);
   const [maintenanceOffset, setMaintenanceOffset] = useState(0);
@@ -200,7 +202,11 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const [summary, setSummary] = useState<PaperCatalogSummary>();
   const [response, setResponse] = useState<RequestState>();
   const [tick, setTick] = useState(0);
-  const [basket, setBasket] = useState<PickedPaperQuestion[]>([]);
+  const store=useTray();
+  const {picked:basket,setPicked:setBasket}=store;
+  const [showTray,setShowTray]=useState(()=>new URLSearchParams(initialQuery).has("tray"));
+  function openTray(){setShowTray(true)}
+  function generated(id:string){setShowTray(false);compose(id)}
   const [basketDisplay, setBasketDisplay] = useState<"auto" | "open" | "closed">(starting.requestedBasket || starting.requestedPaper ? "open" : "auto");
   const [editing, setEditing] = useState<Item>();
   const [evidenceId, setEvidenceId] = useState<string | null>(null);
@@ -304,8 +310,18 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       const path="/api/questions/materials/"+encodeURIComponent(item.id);
       const row=await requestJson<{revision:string;pages:unknown[];questions:unknown[];capturedQuestionNos:string[]}>(path);
       if(row.questions.length||row.pages.length||row.capturedQuestionNos.length)return;
-      await requestJson(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"prepare",revision:row.revision})});
+      const result = await requestJson<{revision:string}>(path, {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action:"prepare", reader, revision:row.revision}),
+      });
+      if (autoIntake) await runLocal(path, result.revision);
     }));
+  }
+  async function runLocal(path: string, revision: string) {
+    await requestJson(path, {
+      method: "POST", headers: {"Content-Type":"application/json", "x-st-material-source":"local"},
+      body: JSON.stringify({action:"runLocal",revision}),
+    });
   }
   async function upload(files:File[]){
     if(!files.length||!leaveReview())return;
@@ -314,6 +330,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       async function send(file:File){
         const body=new FormData();
         body.append("file",file);
+        body.set("reader", reader);
         const result=await requestJson<{archive?:boolean;deduplicated?:boolean;added?:number;total?:number;material?:{id:string;title?:string}}>("/api/questions/materials",{method:"POST",body});
         if(result.archive){
           if(files.length===1){
@@ -326,33 +343,35 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       }
       if(files.length===1){await send(files[0]);refresh()}
       else await runBatch(files,send);
-      if(files.length===1&&!results.length)return;
-      const paired=results.length===2&&results.filter(r=>/解析|答案|详解|教师版/.test(r.title??"")).length===1;
+      if (!results.length) return;
+      await processImported(results, files.length);
+    });
+  }
+  async function processImported(results: {id:string;title?:string;duplicate:boolean}[], count:number) {
+      const paired=count===2&&results.length===2&&results.every(r=>/\.pdf$/i.test(r.title??""))&&results.filter(r=>/解析|答案|详解|教师版/.test(r.title??"")).length===1;
       const first=results.length===1?results[0]:paired?results.find(r=>!/解析|答案|详解|教师版/.test(r.title??"")):undefined;
       if(autoIntake && results.length){
-        const solution = /解析|答案|详解|教师版/;
         const failed:string[]=[];
         let queued=0;
         for(const item of results){
-          if(item.duplicate||solution.test(item.title??""))continue;
+          if (item.duplicate || (paired && item !== first)) continue;
           const path="/api/questions/materials/"+encodeURIComponent(item.id);
           try{
             let {revision}=await requestJson<{revision:string}>(path);
             const headers={"Content-Type":"application/json","x-st-material-source":"local"};
-            const peer=paired&&first===item?results.find(r=>r!==first&&!r.duplicate):undefined;
+            const peer=paired&&first===item?results.find(r=>r!==first):undefined;
             if(peer && /\.pdf$/i.test(peer.title??"") && /\.pdf$/i.test(item.title??"")){
-              ({revision}=await requestJson<{revision:string}>(path,{method:"POST",headers,body:JSON.stringify({action:"prepare",revision,answerId:peer.id})}));
+              ({revision}=await requestJson<{revision:string}>(path,{method:"POST",headers,body:JSON.stringify({action:"prepare",revision,answerId:peer.id,reader})}));
             }
-            await requestJson(path,{method:"POST",headers,body:JSON.stringify({action:"runLocal",revision})});
+            await runLocal(path, revision);
             queued++;
           }catch(e){failed.push((item.title??"材料")+" · "+(e instanceof Error?e.message:"请打开后继续"))}
         }
-        setMessage(prev=>[files.length>1?prev:"","材料已保存 · 本机整理 "+queued+" 份，重复原件和单独解析卷跳过",...failed].filter(Boolean).join(" · "));
+        setMessage(prev=>[count>1?prev:"","材料已保存 · 已交千问 "+queued+" 份，重复原件保留原进度",...failed].filter(Boolean).join(" · "));
       }
       setView("maintenance");setMaintenanceView("materials");setMaintenanceOffset(0);
       setMaintenanceSearch(first?.title??"");setReviewMaterialId(first?.id??null);
-      if(files.length===1&&!autoIntake)setMessage("材料已保存，请集中核对题目候选");
-    });
+      if(count===1&&!autoIntake)setMessage("材料已保存，请集中核对题目候选");
   }
 
   async function confirmAnnotation(questionId: string, annotationId: string, secret: string) {
@@ -374,9 +393,17 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const failed = error && <div className={styles.empty} role="alert"><strong>{error}</strong><button className={styles.button} type="button" onClick={refresh}>重新读取</button></div>;
 
   return <div className={styles.area}>
-    {composer&&<PaperEditor entry={composer} basket={basket} onClose={()=>{compose("");refresh()}}/>}
+    {composer&&<PaperEditor entry={composer} basket={store.tray.items} onClose={()=>{compose("");refresh();void store.refresh()}}/>}
+    <div className={styles.trayAccess}><TrayTools store={store} show={showTray} generate={generated} start={openTray} closed={()=>setShowTray(false)}/></div>
     <QuestionAreaHeader view={view} matrixHref={starting.matrixHref} onViewChange={changeView} actions={maintenance ? <>
-      {process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION==="full" && <label className={styles.quiet}><input type="checkbox" checked={autoIntake} disabled={busy} onChange={e=>setAutoIntake(e.target.checked)}/>导入后交给本机 Qwen</label>}
+      {process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION==="full" && (
+        <div role="group" aria-label="试卷录入方式" className={styles.intakeReader}>
+          <button type="button" disabled={busy} aria-pressed={autoIntake} onClick={()=>setAutoIntake(true)}
+            title="提取原题和检索简述，保留印刷答案，默认不试解。中断可续">千问自主录卷</button>
+          <button type="button" disabled={busy} aria-pressed={!autoIntake} onClick={()=>setAutoIntake(false)}
+            title="用原有文字提取、OCR 和规则拆题，手动核对">基础识别</button>
+        </div>
+      )}
       <label className={styles.button}><Upload size={14} aria-hidden="true" />导入试卷、讲义或网页<input className="sr-only" type="file" multiple accept=".webarchive,.docx,.pdf,.png,.jpg,.jpeg,.webp" disabled={busy} onChange={(event) => {
         void upload(Array.from(event.target.files??[]));
         event.target.value = "";
@@ -384,11 +411,11 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       <button type="button" className={styles.primary} disabled={busy} onClick={() => {if(leaveReview()){setEditing({ id: "" });setReviewMaterialId(null)}}}><FilePlus2 size={14} aria-hidden="true" />录入题目</button>
     </> : <>
       <button type="button" className={styles.button} onClick={()=>compose("list")}>我的题集</button>
-      <button type="button" className={styles.primary} onClick={()=>compose(basket.length?"basket":"new")}>{basket.length?"生成可编辑试卷":"开始组卷"}</button>
+      <button type="button" className={styles.primary} onClick={()=>store.tray.items.length?openTray():compose("new")}>{store.tray.items.length?"生成可编辑试卷":"开始组卷"}</button>
       <button type="button" className={styles.button} aria-controls="independent-paper-basket" onClick={() => {
         if (view !== "browse" || editing) { changeView("browse"); setBasketDisplay("open"); }
         else setBasketDisplay((value) => value === "open" ? "closed" : "open");
-      }}><ShoppingBasket size={15} aria-hidden="true" />题篮 <span className={styles.tag}>{basket.length}</span></button>
+      }}><ShoppingBasket size={15} aria-hidden="true" />原题快选 <span className={styles.tag}>{basket.length}</span></button>
     </>} />
     {batch&&<div className={styles.materialLine} role="status">{batch}<button type="button" className={styles.button} onClick={()=>{stopBatch.current=true}}>处理完这份暂停</button></div>}
     {message && <p role="status" className={styles.notice}>{message}</p>}
@@ -445,11 +472,15 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
           </>}
         </section>
         <aside className={styles.basketColumn} aria-label="独立组卷">
+          <button type="button" className={styles.trayLink} onClick={openTray}>试题篮 · {store.tray.items.length} 题　筛选与生成 →</button>
           <IndependentPaperPanel items={basket} setItems={setBasket} catalogScope={scope} initialBasket={starting.requestedBasket} initialPaper={starting.requestedPaper} onClose={() => setBasketDisplay("closed")} />
         </aside>
       </div>
     </div>
-    {!editing && maintenance && (reviewMaterialId ? <QuestionIntakeReview initialTask={starting.check?.materialId===reviewMaterialId?starting.check:undefined} onBrowse={()=>{if(!leaveReview())return;changeScope({...initialPaperCatalogFilter,materialIds:[reviewMaterialId]});changeView("browse")}} key={reviewMaterialId} materialId={reviewMaterialId} onDirty={dirty=>{reviewDirty.current=dirty}} onClose={() => {setReviewMaterialId(null);setMessage("")}} onCaptured={refresh}
+    {!editing && maintenance && (reviewMaterialId ? <QuestionIntakeReview onTray={async target=>{
+       const result=await store.change({action:"add",picks:[{target}]});
+       if(result)openTray();
+     }} reader={reader} initialTask={starting.check?.materialId===reviewMaterialId?starting.check:undefined} onBrowse={()=>{if(!leaveReview())return;changeScope({...initialPaperCatalogFilter,materialIds:[reviewMaterialId]});changeView("browse")}} key={reviewMaterialId} materialId={reviewMaterialId} onDirty={dirty=>{reviewDirty.current=dirty}} onClose={() => {setReviewMaterialId(null);setMessage("")}} onCaptured={refresh}
         onPick={items=>{
           if(!leaveReview())return;
           const picks=new Map(basket.map(item=>[item.questionId,item]));
@@ -462,11 +493,9 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
           {id === "pending" ? "待修复" : "来源材料"}{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2] !== undefined && <span className={styles.tag}>{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2]}</span>}
         </button>)}
       </div>
-      <WcgPaperPicker finish={(results,notice)=>{
-        const originals=results.filter(r=>!/答案|解析|教师版|详解/.test(r.material.title));
-        const first=results.length===1?results[0]:originals.length===1?originals[0]:null;
-        setMaintenanceView("materials");setMaintenanceOffset(0);setMaintenanceSearch(first?.material.title??"");
-        setReviewMaterialId(first?.material.id??null);setMessage(notice);refresh();
+      <WcgPaperPicker reader={reader} finish={(results,notice)=>{
+        setMessage(notice);
+        void perform(() => processImported(results.map(r=>({...r.material,duplicate:r.deduplicated})),results.length));
       }}/>
       <label className={styles.search}><Search size={15} aria-hidden="true" /><input type="search" aria-label={maintenanceView === "pending" ? "搜索待修复题" : "搜索材料"} maxLength={200} value={maintenanceSearch} placeholder={maintenanceView === "pending" ? "搜索原文、草稿或缺口" : "搜索材料名称、选用小问或变式"} onChange={(event) => { setMaintenanceOffset(0); setMaintenanceSearch(event.target.value); }} /></label>
       {loading}{failed}
@@ -486,7 +515,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
            {!!item.saved&&<span>{item.saved} 题已保存修改</span>}
            {!!item.captured&&<span>{item.captured} 题已收题</span>}
            {item.pendingSelection&&<strong>有助教选题待核对</strong>}
-           <span>{item.sharedWithAgent?"已共享选题":"仅本机"}</span>
+           <span>{item.sharedWithAgent?"已共享选题":item.agentCanSearch?"助教可查题":"仅本机"}</span>
         </div>}
         {maintenanceView === "pending" && <div className={styles.questionBody}>
           {item.issues?.length ? <p className={styles.gold}>{item.issues.map((issue) => issueLabels[issue] ?? issue).join(" · ")}</p> : null}
