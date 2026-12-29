@@ -231,6 +231,8 @@ it("keeps the original document, binds a version, handles stale edits and revoke
     share: true,
   };
   await saveSection(edit);
+  expect((await teachingOutline({...query,search:"TEST 改稿"})).total).toBe(1);
+  expect((await teachingOutline({...query,search:"test 练习"})).total).toBe(0);
   await expect(saveSection(edit)).rejects.toMatchObject({ status: 409 });
   expect(
     (await teachingOutline({ ...query, questionId: a.questionId })).sections[0]

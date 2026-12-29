@@ -1,0 +1,4 @@
+interface:
+  display_name: "个辅教学与接班"
+  short_description: "接续一对一课堂和学生作业，判断卡点，调整周练和下一课"
+  default_prompt: "请用 $yeerba-tutoring 接着上次课看这份作业，告诉我孩子自己做到了哪一步，后面怎么教。"

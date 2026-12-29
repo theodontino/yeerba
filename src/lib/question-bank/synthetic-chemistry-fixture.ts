@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import type { QuestionBankAgentOperation } from "@/services/agent-question-bank-service";
 import type { SyntheticChemistryAssets } from "@/lib/question-bank/synthetic-chemistry-assets";
 
-export { buildCuSulfuricAcidApparatusSvg, buildSyntheticChemistryAssets, type SyntheticChemistryAssets } from "@/lib/question-bank/synthetic-chemistry-assets";
+export { syntheticQ3Selection, buildCuSulfuricAcidApparatusSvg, buildSyntheticChemistryAssets, type SyntheticChemistryAssets } from "@/lib/question-bank/synthetic-chemistry-assets";
 
 export type RecordQuestionResponseOpItem = Extract<
   QuestionBankAgentOperation,

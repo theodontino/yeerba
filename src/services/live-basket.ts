@@ -21,18 +21,48 @@ async function load(db:DB,revision?:number):Promise<Tray>{
   if(r.contentHash!==hash([r.revision,r.selectionJson]))return fail("试题篮修订不完整");
   return JSON.parse(r.selectionJson);
 }
-async function ensureVisible(db:DB,b:Tray){
-  if(!b.shared&&b.items.length)fail("请老师在试题篮里开启助教接续",403);
-  if(b.shared)for(const ref of new Set(b.items.flatMap(i=>i.candidateRef?[i.candidateRef]:[])))
-    await readPin(db,ref,"agent");
+function requireShared(b:Tray) {
+  if(!b.shared && b.items.length) fail("请老师在试题篮里开启助教接续",403);
 }
+
+// A withdrawn source invalidates its own projection, never the other picks.
+// Only the teacher can replace/remove a stale pick. Publishing still validates every pin.
 export async function readTray(db:DB,actor:Actor){
   const b=await load(db);
-  if(actor==="teacher")return b;
-  if(!b.shared&&b.items.length)return {revision:b.revision,private:true,total:b.items.length};
-  await ensureVisible(db,b);
-  return {revision:b.revision,title:b.title,total:b.items.length,
-    items:b.items.map(({key,reason,location,part,warning,stem})=>({key,reason,location,part,warning,quote:stem.slice(0,140)}))};
+  if(actor==="agent" && !b.shared && b.items.length)
+    return {revision:b.revision,private:true,total:b.items.length,items:undefined};
+  const unavailable:number[]=[];
+  const formal=b.items.filter(i=>!i.candidateRef);
+  const readable=actor==="agent"&&!canReadBank()||!formal.length ? [] :
+    await db.questionVersion.findMany({
+      where:{OR:formal.map(i=>({id:i.versionId,questionId:i.questionId}))},select:{id:true}
+    });
+  const versions=new Set(readable.map(v=>v.id));
+  for (const [i,item] of b.items.entries()) {
+    if(!item.candidateRef) {
+      if(!versions.has(item.versionId)) unavailable.push(i+1);
+      continue;
+    }
+    try {
+      await readPin(db,item.candidateRef,actor==="agent"?"agent":"publish");
+    } catch (e) {
+      if (!(e instanceof ServiceError) || ![403,404,409].includes(e.status)) throw e;
+      unavailable.push(i+1);
+    }
+  }
+  if(actor==="teacher") {
+    if(unavailable.length) b.items=b.items.map((item,i)=>unavailable.includes(i+1)
+      ? {...item,warning:"来源有变化，生成前请核对并重新选入或移出。"+item.warning} : item);
+    return b;
+  }
+  const order=new Map(b.recommended.map((item,i)=>[item.key,i+1]));
+  return {
+    revision:b.revision,title:b.title,total:b.items.length,recommendedCount:b.recommended.length,
+    unavailablePositions:unavailable,
+    ...(unavailable.length?{notice:"部分来源已变更或撤回，仅返回其位置。原篮未改动，请老师核对后再生成。"}:{}),
+    items:b.items.flatMap(({key,reason,location,part,warning,stem},i)=>unavailable.includes(i+1)?[]:
+      [{key,position:i+1,initialPosition:order.get(key),reason,location,part,warning,quote:stem.slice(0,140)}])
+  };
 }
 export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor):Promise<PickRow>{
   const reason=p.reason??"";
@@ -111,7 +141,7 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
  const duplicate=await replay(db);if(duplicate)return duplicate;
  const before=await load(db);
  if(before.revision!==p.expectedRevision)fail("试题篮已有变化，请刷新后重试");
- if(actor==="agent")await ensureVisible(db,before);
+ if(actor==="agent")requireShared(before);
  const added:PickRow[]=[];
  if(p.action==="add"||p.action==="arrange"){
    for(const it of p.picks??[]) added.push(await materializePick(db,it,actor));
@@ -120,7 +150,7 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
    const again=await replay(tx);if(again)return again;
    const b=await load(tx);
    if(b.revision!==p.expectedRevision)fail("试题篮已更新，保留了另一处的修改");
-   if(actor==="agent")await ensureVisible(tx,b);
+   if(actor==="agent")requireShared(b);
    let {items,recommended,shared}=b;
    let title=p.title??b.title,generated:string|undefined;
    if(p.action==="fromDraft"&&fromDraft)added.push(...fromDraft);
@@ -146,7 +176,11 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
      items=keys.map(id=>map.get(id)??fail("题目已变化，请刷新后重新选择"));
    }else if(added.length)items=[...map.values()];
    if(items.length>100)return fail("试题篮最多 100 道，请先生成题集",400);
-   if(actor==="agent")recommended=[...new Map([...recommended,...added].map(x=>[x.key,x])).values()].slice(0,100);
+   if(actor==="agent"){
+     const first=new Map(recommended.map(x=>[x.key,x]));
+     for(const it of added)if(!first.has(it.key))first.set(it.key,it);
+     recommended=[...first.values()].slice(0,100);
+   }
    if(!items.length){recommended=[];shared=false}
    const next:Tray={title,revision:b.revision+1,items,recommended,shared,generated,canRestore:!items.length&&b.items.length>0};
    const selectionJson=JSON.stringify(next);

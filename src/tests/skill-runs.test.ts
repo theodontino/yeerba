@@ -29,6 +29,26 @@ afterEach(async()=>{
   await prisma.class.deleteMany({where:{id:scope.classId}});
   await prisma.semester.deleteMany({where:{id:scope.semesterId}});
 });
+it("opens an individual tutoring handoff between lessons and keeps the student's scope",async()=>{
+  await seed();
+  const studentId="test-tutoring-student";
+  await prisma.student.create({data:{id:studentId,studentId,name:"合成学生",gender:"男"}});
+  try{
+    await prisma.studentClassEnrollment.create({data:{...scope,studentId}});
+    const catalog=await call({operation:"list_teaching_skills"});
+    const skill=catalog.skills.find((s:{id:string})=>s.id==="yeerba-tutoring");
+    expect(skill).toMatchObject({name:"个辅教学与接班",session:false});
+    const personal={...scope,studentId};
+    const {steps:[step]}=await call({operation:"compose_teaching_skills",...personal,skills:[{id:skill.id,revision:skill.revision}]});
+    expect(step.guide).toContain(skill.name);
+    expect(step.tools).toContain("get_question_matrix");
+    const request=await scopedRequest(personal,skill.id,{operation:"get_question_matrix"});
+    expect(request).toMatchObject({studentIds:[studentId],classIds:[scope.classId]});
+  }finally{
+    await prisma.studentClassEnrollment.deleteMany({where:{studentId}});
+    await prisma.student.delete({where:{id:studentId}});
+  }
+});
 it("only discovers explicitly shared revisions and stops stale compositions",async()=>{
   await seed();
   const list=async()=> (await call({operation:"list_teaching_skills"})).skills;

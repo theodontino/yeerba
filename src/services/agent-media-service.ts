@@ -1,10 +1,11 @@
+import { assertSessionAvailable } from "./academic-scope-recycle-service";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { prisma } from "@/lib/prisma";
 import { processSessionRecording } from "@/services/session-recording-processing-service";
 import { ServiceError } from "@/services/service-error";
 import {
-  getSessionRecording,
+  getSessionRecording, recordedText,
   listSessionRecordings,
   listStudentPhotos,
   reviewStudentPhoto,
@@ -102,11 +103,13 @@ export async function runAgentMediaOperation(input: MediaAgentOperation) {
       };
     }
     if (input.operation === "get_session_recording") {
-      const recording = recordingView(await getSessionRecording(input.recordingId));
-      const text = input.includeTranscript ? await prisma.recordingTranscript.findUnique({ where: { recordingId: recording.id } }) : null;
+      const original = await getSessionRecording(input.recordingId);
+      const recording = recordingView(original);
+      if (input.includeTranscript) await assertSessionAvailable(original.sessionId,prisma);
+      const text = input.includeTranscript ? await recordedText(original) : null;
       return { operation: input.operation, state: stateForRecording(recording.status),
-        resource: input.includeTranscript ? { ...recording, transcript: text?.transcript ?? null } : recording,
-        next: nextForRecording(recording), retryable: recording.status === "failed" };
+        resource: input.includeTranscript ? { ...recording, transcript: text?.transcript ?? null, textSource:text?.source ?? null } : recording,
+        next: text && recording.status==="failed" ? ["read_recording_chunk"] : nextForRecording(recording), retryable: recording.status === "failed" };
     }
     if (input.operation === "process_session_recording") {
       const recording = recordingView(await processSessionRecording(input.recordingId, { transcribeOnly: input.transcribeOnly }));

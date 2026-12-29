@@ -66,6 +66,48 @@ afterEach(async () => {
 });
 
 describe("session recording archive", () => {
+  it("从同课录音明确绑定的旧稿恢复分块，读取不写库，显式处理也不重复转写",async()=>{
+    const draft=await prisma.draftRecord.create({data:{kind:"classroom_transcript",sessionCode:fixture.session.code,
+      rawText:"合成课堂练习，先判断电子转移。",parsedResult:JSON.stringify({state:"failed"})}});
+    const row=await prisma.sessionRecording.create({data:{sessionId:fixture.session.id,revision:1,transferId:randomUUID(),
+      status:"failed",processingErrorCode:"transcript_analysis_failed",transcriptDraftId:draft.id,totalSegments:1,receivedSegments:1}});
+    try {
+      const {readRecordingChunk}=await import("@/services/recording-analysis");
+      const read=()=>readRecordingChunk({operation:"read_recording_chunk",recordingId:row.id});
+      expect((await read()).textSource).toBe("linked_draft");
+      expect((await runAgentMediaOperation({operation:"get_session_recording",recordingId:row.id,includeTranscript:true})).resource)
+        .toMatchObject({transcript:draft.rawText});
+      expect(await prisma.recordingTranscript.count({where:{recordingId:row.id}})).toBe(0);
+      await prisma.draftRecord.update({where:{id:draft.id},data:{sessionCode:"test-unrelated"}});
+      await expect(read()).rejects.toMatchObject({status:409});
+      await prisma.draftRecord.update({where:{id:draft.id},data:{sessionCode:fixture.session.code}});
+      await prisma.recordingTranscript.create({data:{recordingId:row.id,transcript:"  "}});
+      const transcribe=vi.fn(async()=>{throw Error("must not transcribe")});
+      await processSessionRecording(row.id,{transcribeOnly:true,transcribe});
+      expect(transcribe).not.toHaveBeenCalled();
+      expect((await read()).textSource).toBe("recording");
+      expect(await prisma.draftRecord.findUnique({where:{id:draft.id}})).toMatchObject({rawText:draft.rawText,status:"pending"});
+      const {submitRecordingAnalysis}=await import("@/services/recording-analysis");
+      const input={operation:"submit_recording_analysis",recordingId:row.id,
+        fingerprint:(await read()).fingerprint,chunks:[{index:0,lessonFacts:[],studentEvents:[]}]};
+      await prisma.draftRecord.update({where:{id:draft.id},data:{status:"confirmed"}});
+      await expect(submitRecordingAnalysis(input)).rejects.toMatchObject({status:409});
+      expect((await processSessionRecording(row.id,{transcribeOnly:true})).transcriptDraftId).toBe(draft.id);
+      await prisma.draftRecord.update({where:{id:draft.id},data:{status:"pending"}});
+      await prisma.sessionRecording.update({where:{id:row.id},data:{status:"failed",processingErrorCode:"transcript_analysis_failed"}});
+      await prisma.recordingTranscript.delete({where:{recordingId:row.id}});
+      const result=await submitRecordingAnalysis(input);
+      expect(result.status).toBe("review_pending");
+      expect(result.draftId).not.toBe(draft.id);
+      expect(result.formalWrites).toBe(0);
+      expect((await prisma.draftRecord.findUniqueOrThrow({where:{id:draft.id}})).rawText).toBe(draft.rawText);
+      if(result.draftId) await prisma.draftRecord.delete({where:{id:result.draftId}});
+    } finally {
+      await prisma.sessionRecording.delete({where:{id:row.id}});
+      await prisma.draftRecord.delete({where:{id:draft.id}});
+    }
+  });
+
   it("archives out-of-order segments idempotently and becomes ready only when complete", async () => {
     const recording = await createOrGetSessionRecording({
       sessionId: fixture.session.id,

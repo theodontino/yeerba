@@ -1,3 +1,4 @@
+import { blockProgramIntake } from "@/services/intake-policy";
 import { answerNumbers } from "@/lib/question-bank/intake-analysis";
 import { createHash } from "node:crypto";
 import { inspectSharedTask, searchSharedTasks, reviewKey } from "./shared-candidate-search";
@@ -77,9 +78,9 @@ export function pairQuestions(base: ParsedQuestionCandidate[], solution: ParsedQ
   });
 }
 
-async function ensureParsed(row: Awaited<ReturnType<typeof load>>, qwen = false) {
+async function ensureParsed(row: Awaited<ReturnType<typeof load>>) {
   const prior = parseStoredMaterialMeta(row.pagesJson);
-  if (qwen ? prior.pages.length && prior.pages.length === prior.pageRasterAssetIds.length : prior.questions.length)
+  if (prior.pages.length && prior.pages.length === prior.pageRasterAssetIds.length)
     return row;
   if (row.mimeType !== "application/pdf") throw new ServiceError("当前仅支持继续识别已归档的 PDF", 400);
   if (prior.review || prior.intake) throw stale();
@@ -90,13 +91,11 @@ async function ensureParsed(row: Awaited<ReturnType<typeof load>>, qwen = false)
     title: row.title,
     mimeType: row.mimeType,
     ensureRasters: true,
-    readWithQwen: qwen,
+    readWithQwen: true,
     buffer,
   });
   if (parsed.material.id !== row.id) throw stale();
   const next = await load(row.id);
-  if (!qwen && !parseStoredMaterialMeta(next.pagesJson).questions.length)
-    throw new ServiceError("未识别到大题，请核对原件、OCR 或人工定位", 409);
   return next;
 }
 function validateNos(meta: StoredMaterialPagesMeta) {
@@ -110,6 +109,7 @@ export async function updateReview(id: string, raw: unknown) {
   let row = await load(id);
   if (reviewKey(row.pagesJson) !== input.revision) throw stale();
   if (input.action === "prepare") {
+    if (input.reader === "basic") blockProgramIntake();
     const old = parseStoredMaterialMeta(row.pagesJson);
     if (input.answerId && row.mimeType !== "application/pdf")
       throw new ServiceError("仅支持 PDF 解析卷配对", 400);
@@ -120,35 +120,27 @@ export async function updateReview(id: string, raw: unknown) {
       throw new ServiceError("此材料已有正式题目，请在题库中核对答案", 409);
     if (input.answerId && (old.review?.saved?.length || old.review?.companion))
       throw new ServiceError("已有手工修订或解析配对，不能覆盖", 409);
-    if (input.reader === "qwen") {
-      if (old.intake || old.review?.shared || old.review?.sequence || old.review?.proposal || old.review?.saved?.length ||
-          await prisma.questionSourceAppearance.count({where:{materialId:id}}))
-        throw new ServiceError("已有整理结果，请从当前进度继续", 409);
-      row = await ensureParsed(row, true);
-      const original = parseStoredMaterialMeta(row.pagesJson);
-      if (!input.answerId) return { count: original.questions.length, revision: reviewKey(row.pagesJson) };
-      const peer = await ensureParsed(await load(input.answerId), true);
-      const paired = parseStoredMaterialMeta(peer.pagesJson);
-      if (peer.mimeType !== "application/pdf" || paired.review?.saved?.length || paired.review?.companion)
-        throw new ServiceError("请选择未经修改的配套 PDF", 409);
-      // Register the user's choice only. Qwen matches the printed answers later.
-      original.review = { ...original.review, companion: {
-        id: peer.id, title: peer.title, sha256: peer.sha256, fileAssetId: peer.fileAssetId,
-      } };
-      original.layoutPending = true;
-      const pagesJson = JSON.stringify(original);
-      const result = await prisma.sourceMaterial.updateMany({
-        where: { id, pagesJson: row.pagesJson, appearances: { none: {} } }, data: { pagesJson },
-      });
-      if (!result.count) throw stale();
-      return { count: original.questions.length, revision: reviewKey(pagesJson) };
-    }
+    if (old.intake || old.review?.shared || old.review?.sequence || old.review?.proposal || old.review?.saved?.length ||
+        await prisma.questionSourceAppearance.count({where:{materialId:id}}))
+      throw new ServiceError("已有整理结果，请从当前进度继续", 409);
     row = await ensureParsed(row);
-    if (!input.answerId)
-      return {
-        count: parseStoredMaterialMeta(row.pagesJson).questions.length,
-        revision: reviewKey(row.pagesJson),
-      };
+    const original = parseStoredMaterialMeta(row.pagesJson);
+    if (!input.answerId) return { count: original.questions.length, revision: reviewKey(row.pagesJson) };
+    const peer = await ensureParsed(await load(input.answerId));
+    const paired = parseStoredMaterialMeta(peer.pagesJson);
+    if (peer.mimeType !== "application/pdf" || paired.review?.saved?.length || paired.review?.companion)
+      throw new ServiceError("请选择未经修改的配套 PDF", 409);
+    // Register the user's choice only. Qwen matches the printed answers later.
+    original.review = { ...original.review, companion: {
+      id: peer.id, title: peer.title, sha256: peer.sha256, fileAssetId: peer.fileAssetId,
+    } };
+    original.layoutPending = true;
+    const pagesJson = JSON.stringify(original);
+    const result = await prisma.sourceMaterial.updateMany({
+      where: { id, pagesJson: row.pagesJson, appearances: { none: {} } }, data: { pagesJson },
+    });
+    if (!result.count) throw stale();
+    return { count: original.questions.length, revision: reviewKey(pagesJson) };
   }
   const meta = parseStoredMaterialMeta(row.pagesJson);
   const nos = validateNos(meta);
@@ -172,18 +164,6 @@ export async function updateReview(id: string, raw: unknown) {
       review.adopted = review.proposal.items;
     } else review.shared = !!meta.review?.shared;
     delete review.proposal;
-  } else if (input.action === "prepare" && input.answerId) {
-    if (meta.intake?.suggestions && Object.keys(meta.intake.suggestions).length)
-      throw new ServiceError("请先处理已交回的标注建议，再匹配解析", 409);
-    if (meta.review?.saved?.length || meta.review?.companion) throw stale();
-    const target = await load(input.answerId);
-    if (target.mimeType !== "application/pdf") throw new ServiceError("请选择 PDF 解析卷", 400);
-    const peer = await ensureParsed(target);
-    const parsed = parseStoredMaterialMeta(peer.pagesJson);
-    if (parsed.review?.companion || parsed.review?.saved?.length)
-      throw new ServiceError("解析卷已人工调整或关联其他来源，请核对原件", 409);
-    meta.questions = pairQuestions(meta.questions, parsed.questions);
-    review.companion = { id: peer.id, title: peer.title, fileAssetId: peer.fileAssetId, sha256: peer.sha256 };
   } else if (input.action === "edit") {
     const saved = new Set(review.saved);
     const taken = await prisma.questionSourceAppearance.findMany({
@@ -251,8 +231,11 @@ export async function updateReview(id: string, raw: unknown) {
     )
       throw new ServiceError("检测到学生信息，请勿共享此材料", 400);
     review.shared = input.shared;
+    if (input.shared && input.shareCrops) review.shareCrops = true;
+    else delete review.shareCrops;
     review.excludeAgentSearch = !input.shared;
   }
+  if (!review.shared) delete review.shareCrops;
   const pagesJson = JSON.stringify({ ...meta, review });
   const changed = await prisma.sourceMaterial.updateMany({
     where: { id, pagesJson: row.pagesJson },
@@ -298,8 +281,9 @@ export async function readCollection(raw: unknown) {
   if (input.target) {
     if (input.search || input.query || input.materialId || input.revision || input.offset)
       throw new ServiceError("核对时只传回命中的 target，不混用其他查询条件", 400);
-    return inspectSharedTask(input.target);
+    return inspectSharedTask(input.target, prisma, input.tool);
   }
+  if (input.tool) throw new ServiceError("请带回当前题目的 target", 400);
   if (input.query) {
     if (input.search) throw new ServiceError("查询设问用 query，查询材料名称用 search", 400);
     return searchSharedTasks(input.query,input.offset,input.limit,input.revision,input.materialId);

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const methods = ["VPS","断点四判据","停钉探递退","ChemReview"] as const;
-export const skillIds = ["st-research","st-lesson-prep","st-question-bank","st-class-review","st-family-service","st-intelligent-ui","student-track-after-class"] as const;
+export const skillIds = ["st-research","st-lesson-prep","st-question-bank","st-class-review","st-family-service","st-intelligent-ui","student-track-after-class","yeerba-tutoring"] as const;
 export type SkillId = typeof skillIds[number];
 
 type Preset = {
@@ -45,6 +45,12 @@ export const presets:Record<SkillId,Preset> = {
     steps:"先核对宿主支持的呈现能力。明确分母、来源和时点，提供下钻。区分实时查询与本地快照。",
     output:"受控报告或带证据链接的摘要",gate:"保存选区或收藏需另行确认。",
     tools:["rc_report","get_fixed_report","resolve_report_selection","get_question_matrix"],session:false,version:"1.0.0",
+  },
+  "yeerba-tutoring":{
+    name:"个辅教学与接班",input:"学生、当前教学目标，以及手头的交接材料、课堂记录或作业",
+    steps:"从上次停下的地方继续。分清学生独立写出的步骤和提示后接上的步骤，找一处会改变后续教学的证据。",
+    output:"一对一接班、周练与作业复盘。说明学生自己走到哪一步，怎样调整后续练习或下次课。",gate:"按授权范围读材料，保留原答和教师修正。",
+    tools:["get_student_profile_analytics","get_question_matrix","list_session_facts","list_commitments","get_question_collection","get_question_detail"],session:false,version:"1.0.0",
   },
   "student-track-after-class":{
     name:"完整课后助教",input:"目标课次、已授权材料来源、反馈要求",

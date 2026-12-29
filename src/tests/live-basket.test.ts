@@ -53,7 +53,7 @@ it("同篮推荐、换手、冲突、默认清空、恢复与正式双版输出"
  const d=await readDraft(prisma,h.draftId!,"teacher");
  expect(d.body.items.map(i=>i.kind)).toEqual(["bank","candidate"]);
  expect(d.initial?.recommended[0].reason).toBe("课堂开场");
- expect(await request("read",{draftId:d.draftId})).toMatchObject({revision:1});
+ expect(await request("read",{draftId:d.draftId})).toMatchObject({revision:1,selectedAtCreation:[2,1]});
  expect(d.issues.flatMap(i=>i.blockers)).toEqual([]);
  expect((await teacherBasket(prisma,{action:"restore",expectedRevision:3,requestKey:prefix+"restore"})).basket.items).toHaveLength(2);
  const approve={draftId:d.draftId,expectedRevision:1,digest:d.digest,collect:[d.body.items[1].itemId],requestKey:prefix+"approve"};
@@ -111,4 +111,32 @@ it("摘取子问时保留该组条件，去掉无关的空序号",()=>{
  expect(text).toContain("另给乙为两份");
  expect(text).not.toContain("物质甲");
  expect(text).not.toContain("①");
+});
+
+it("共享篮的一条来源失效时保留其余推荐，隐藏失效项，教师仍可核对",async()=>{
+ const target=await setup();
+ await request("recommend",{expectedRevision:0,requestKey:prefix+"two-picks",picks:[
+   {target,reason:"不应回传已撤回理由"},{questionId:q,versionId:v,reason:"测试保留"}]});
+ await prisma.sourceMaterial.update({where:{id},data:{pagesJson:"{}"}});
+ const {basket}=await request("basket") as {basket:unknown};
+ expect(basket).toMatchObject({total:2,unavailablePositions:[1],
+   items:[{position:2,initialPosition:2,reason:"测试保留"}]});
+ expect(JSON.stringify(basket)).not.toMatch(/撤回理由|计算样品|合成公共条件/);
+ vi.stubEnv("YEERBA_AGENT_BANK_READ","0");
+ const revoked=await request("basket");
+ expect(revoked).toMatchObject({basket:{items:[],unavailablePositions:[1,2]}});
+ expect(JSON.stringify(revoked)).not.toMatch(/测试保留|正式题|撤回理由/);
+ vi.stubEnv("YEERBA_AGENT_BANK_READ","1");
+ const teacher=await readTray(prisma,"teacher") as Tray;
+ expect(teacher.items[0].warning).toContain("来源有变化");
+ await expect(teacherBasket(prisma,{action:"generate",expectedRevision:1,requestKey:prefix+"invalid"})).rejects.toThrow();
+ expect((await readTray(prisma,"teacher") as Tray).items).toHaveLength(2);
+});
+
+it("按序号回答时带回同组备选，不把下一问混进来",()=>{
+ const stem="合成材料。\n(1)现有：①甲；②乙；③丙；其中可用的是____（填序号）。\n(2)请解释原因。";
+ const text=excerptText("",stem,[],"(1)③","丙；其中可用的是____（填序号）。");
+ expect(text).toContain("①甲；②乙；③丙");
+ expect(text).not.toContain("解释原因");
+ expect(text.match(/①甲/g)).toHaveLength(1);
 });

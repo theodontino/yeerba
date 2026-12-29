@@ -50,14 +50,14 @@ export function IntakeWorkBar({
     };
   }, [url, revision, locked, shared, tick, refresh]);
 
-  async function send(action: "runLocal" | "pauseWork", limit?: number) {
+  async function send(action: "runLocal" | "pauseWork") {
     setSending(true);
     setError("");
     try {
       await requestJson(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-st-material-source": "local" },
-        body: JSON.stringify({ action, revision, limit }),
+        body: JSON.stringify({ action, revision }),
       });
       setTick((t) => t + 1);
     } catch (e) {
@@ -69,7 +69,7 @@ export function IntakeWorkBar({
   if (!work) return error ? <p role="alert">{error}</p> : null;
   const { running, completed, remaining, partial, held, total } = work;
   const solveCount = work.review.pendingSolutions?.length ?? 0;
-  const canContinue = remaining.length > 0 || solveCount > 0;
+  const canContinue = !!work.agentPaper && (remaining.length > 0 || solveCount > 0);
   const actor = running?.source === "local" ? "本机 Qwen" : "外部助教";
   return (
     <section className={styles.intakeWork} aria-label="收题进度">
@@ -134,21 +134,12 @@ export function IntakeWorkBar({
                     ? "本机 Qwen 继续整理"
                     : "交给本机 Qwen"}
               </button>
-              {!work.agentPaper && !work.layout && remaining.length > 1 && (
-                <button
-                  type="button"
-                  className={styles.quiet}
-                  disabled={locked || sending}
-                  onClick={() => void send("runLocal", 1)}
-                >
-                  先处理 1 题
-                </button>
-              )}
             </>
           )
         )}
       </div>
-      {work.agentPaper && <small>
+      {work.archiveNote && <p>仅归档 · {work.archiveNote}</p>}
+      {work.agentPaper && !work.archiveNote && <small>
         已读原卷 {work.agentPaper.read} / {work.agentPaper.pages} 页 · 已交回 {total}{work.agentPaper.expected ? " / "+work.agentPaper.expected : ""} 题
         {!!work.agentPaper.missing.length && " · 待交齐 "+work.agentPaper.missing.join("、")}
       </small>}
@@ -212,6 +203,7 @@ type Matches = {
     parentAnswer?: { part: string; text: string };
     kind?: string;
     review: string[];
+    matchReasons?: string[];
     qualityFlags?: string[];
     pages: number[];
   }[];
@@ -264,7 +256,7 @@ function TaskLookup({
               void find(query);
             }
           }}
-          placeholder="输入关键词或考法"
+          placeholder="空格同时满足，? 优先，- 排除"
         />
         <button
           className={styles.primary}
@@ -306,6 +298,7 @@ function TaskLookup({
                 {t.kind} · 第 {t.pages[0]} 页起
               </span>
               <div>{t.quote}</div>
+              {t.matchReasons?.length ? <small>{t.matchReasons.join("　")}</small> : null}
               {!!t.qualityFlags?.length && <strong>{t.qualityFlags.join(" · ")}</strong>}
               {t.answer && <p>原卷答案　{t.answer}</p>}
               {t.parentAnswer && (

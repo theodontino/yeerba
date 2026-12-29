@@ -13,7 +13,7 @@ const api="/api/questions/paper-assets";
 const primary=(r:{questionId:string})=>JSON.stringify([r.questionId,""]);
 type Mutation=Omit<TrayAction,"requestKey"|"expectedRevision">;
 type Result={basket:Tray;draftId?:string};
-type Hit={target:SharedTaskTarget;origin:string;title:string;quote:string;review:string[];kind?:string;questionId?:string;versionId?:string;description?:string};
+type Hit={target:SharedTaskTarget;origin:string;title:string;quote:string;teacherPath?:string;matchReasons?:string[];review:string[];kind?:string;questionId?:string;versionId?:string;description?:string};
 type Found={items:Hit[];matches:number;nextOffset:number|null;revision:string};
 const initial:Tray={revision:0,items:[],recommended:[],shared:false,title:"化学专项练习"};
 export function useTray(){
@@ -111,19 +111,21 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
     <div className={css.body}>
      <div className={css.main}>
       <div className={css.row}>
-       <input className={css.search} value={keyword} placeholder="跨卷查找题干、考法或设问" aria-label="检索全部题源" onChange={e=>{search(e.target.value);results(undefined);page(0)}} onKeyDown={e=>{if(e.key==="Enter")void find()}}/>
+       <input className={css.search} value={keyword} placeholder="例如：陌生氧还 离子方程式 ?酸性 -电极" aria-label="检索全部题源" onChange={e=>{search(e.target.value);results(undefined);page(0)}} onKeyDown={e=>{if(e.key==="Enter")void find()}}/>
        <button className={css.cta} disabled={finding||!keyword.trim()} onClick={()=>void find()}><Search size={15}/>{finding?"检索中":"全库查题"}</button>
        {found&&<button onClick={()=>{results(undefined);msg("")}}>回到篮中</button>}
       </div>
+      <small>空格表示同时满足，? 表示优先，- 表示排除，| 表示任选其一。可加“排序”或“选项”区分练习方式。</small>
       <div role="status" className={error?css.warn:css.note}>{error||notice}</div>
       {found?<><div className={css.row}><b>命中 {found.matches} 个设问</b>
        <button disabled={!offset||finding} onClick={()=>void find(Math.max(0,offset-20))}>上一页</button>
        <button disabled={found.nextOffset==null||finding} onClick={()=>void find(found.nextOffset??0)}>下一页</button>
        <button disabled={busy||!found.items.length} onClick={()=>void add([...new Map(found.items.map(t=>[t.questionId||keyFor(pick(t)),pick(t)])).values()])}>本页整题入篮</button></div>
        {found.items.map((q,i)=><article className={css.card} key={i}>
-        <small>{q.origin==="bank"?"正式题":"待核候选"} · {q.title} · 第 {q.target.no} 题 {q.target.part}</small>
-        <TextBlock text={q.quote}/>{q.description&&<p>{q.description}</p>}
+        <small>{q.origin==="bank"?"正式题":q.origin==="inbox"?"旧收件箱":"待核候选"} · {q.title} · 第 {q.target.no} 题 {q.target.part}</small>
+        <TextBlock text={q.quote}/>{!!q.matchReasons?.length&&<small>{q.matchReasons.join("　")}</small>}{q.description&&<p>{q.description}</p>}
         <div className={css.row}><button disabled={busy||already(q)} onClick={()=>void add([pick(q)])}><Plus size={14}/>{already(q)?"已在篮中":"整题入篮"}</button>
+         {q.teacherPath&&<a href={q.teacherPath} target="_blank" rel="noopener noreferrer">核对原题</a>}
          {q.target.part&&<button disabled={busy} onClick={()=>void add([pick(q,true)])}>摘取 {q.target.part}</button>}</div>
         <small className={css.warn}>{q.review.join(" · ")}</small>
        </article>)}</>:<>

@@ -782,7 +782,7 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
     return {
       title: input.title, sourceKind, pageCount: pages.length, pages, generatedPageImages: images,
       questions: [], embeddedImages: [], leakedMarkersFound: [], needsManualRegion: false,
-      manualRegionReason: "已保存原页，等待本机千问整理题号。",
+      manualRegionReason: "已保留原页，等待助教整理材料。",
     };
   }
   if (sourceKind === "image") {
@@ -808,6 +808,13 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
         const result=await parseSourceMaterial({...input,mimeType:"application/pdf",buffer:rendered});
         return {...result,sourceKind,embeddedImages:docx.embeddedImages};
       }
+      return {
+        title:input.title,sourceKind,pageCount:1,questions:[],leakedMarkersFound:[],
+        embeddedImages:docx.embeddedImages,needsManualRegion:true,
+        manualRegionReason:"Word 原件已归档。无可用页图，保留原生文字，等待助教核对，未自动拆题。",
+        pages:[{pageNumber:1,width:0,height:0,hasText:!!docx.lines.length,diagramHints:[],
+          textLines:docx.lines.map(l=>({page:1,x:0,y:0,width:0,height:0,text:l.text}))}],
+      };
     }
     // Word may put the drawing runs before the paragraph's number. Move
     // just the number forward so the images stay attached to this question.

@@ -4,16 +4,14 @@ import { prisma } from "@/lib/prisma";
 import { splitTranscript, transcriptEvidence } from "@/lib/classroom-transcript";
 import { readChunk, submitAnalysis } from "@/lib/contracts/recording-analysis";
 import { analyzeClassroomTranscript } from "./classroom-transcript-service";
-import { getSessionRecording } from "./student-media-service";
+import { getSessionRecording, recordedText } from "./student-media-service";
 import { processSessionRecording } from "./session-recording-processing-service";
 import { ServiceError } from "./service-error";
 
 async function source(recordingId: string) {
   const recording = await getSessionRecording(recordingId);
   await assertSessionAvailable(recording.sessionId, prisma);
-  const cached = await prisma.recordingTranscript.findUnique({
-    where: { recordingId: recording.id },
-  });
+  const cached = await recordedText(recording);
   if (!cached) throw new ServiceError("请先在叶儿粑完成录音转写", 409);
   const transcript = cached.transcript;
   const fingerprint = createHash("sha256")
@@ -31,16 +29,18 @@ async function source(recordingId: string) {
     recording,
     transcript,
     fingerprint,
+    sourceType: cached.source,
     parts: splitTranscript(transcript),
   };
 }
 export async function readRecordingChunk(raw: unknown) {
   const { recordingId, index } = readChunk.parse(raw);
-  const { recording, fingerprint, parts } = await source(recordingId);
+  const { recording, fingerprint, parts, sourceType } = await source(recordingId);
   if (!parts[index]) throw new ServiceError("逐字稿分块不存在", 400);
   return {
     recordingId,
     sessionId: recording.sessionId,
+    textSource: sourceType,
     fingerprint,
     index,
     count: parts.length,
@@ -56,7 +56,9 @@ export async function submitRecordingAnalysis(raw: unknown) {
   const { recording, fingerprint, parts, transcript } = await source(
     input.recordingId,
   );
-  if (recording.status !== "transcribed" || fingerprint !== input.fingerprint)
+  const retryAnalysis = recording.status==="failed" && recording.processingErrorCode==="transcript_analysis_failed" &&
+    recording.transcriptDraft?.status==="pending";
+  if (recording.transcriptDraft?.status==="confirmed" || (recording.status !== "transcribed" && !retryAnalysis) || fingerprint !== input.fingerprint)
     throw new ServiceError("录音状态或文本已变化，不能覆盖已有草稿", 409);
   if (parts.length !== input.chunks.length)
     throw new ServiceError("请提交全部转写分块", 400);

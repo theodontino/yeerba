@@ -1,3 +1,4 @@
+import { blockProgramIntake } from "@/services/intake-policy";
 import { agentCanFindMaterial } from "@/services/bank-search-entries";
 import { docx, intakeSheet, changeIntake, publishReviewed } from "@/services/question-intake";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
@@ -7,7 +8,7 @@ import { localWorkAction } from "@/lib/contracts/question-intake";
 import { findLocalIntake, readIntakeProgress, pauseIntakeWork, startIntakeWork, intakeActivity } from "@/services/intake-work";
 import { prisma } from "@/lib/prisma";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
-import { parseStoredMaterialMeta, previewReparse, reparsePdfSourceMaterial } from "@/services/question-capture-service";
+import { parseStoredMaterialMeta } from "@/services/question-capture-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +17,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   try {
     const { id } = await params;
     if(new URL(_request.url).searchParams.get("preview")==="structure")
-      return NextResponse.json(await previewReparse(id),{headers:{"Cache-Control":"no-store"}});
+      blockProgramIntake();
     const p=new URL(_request.url).searchParams;
     if(p.has("find")){
       if(_request.headers.has("authorization")||_request.headers.get("x-st-caller-kind")==="agent")return NextResponse.json({error:"请用收题工具查询"},{status:403});
@@ -138,7 +139,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
           return NextResponse.json({error:"请从本机 叶儿粑 题库发起整理"},{status:403});
         const input=localWorkAction.parse(body);
         if(input.action==="pauseWork")pauseIntakeWork(id);
-        else after(await startIntakeWork(id,input.revision,input.limit??500));
+        else after(await startIntakeWork(id,input.revision,input.limit??500,undefined,{ coordinator:true, batch:input.batch }));
         return NextResponse.json(intakeActivity(id),{headers:{"Cache-Control":"no-store"}});
       }
       if (body?.action === "publish") {
@@ -150,8 +151,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       if (body?.action === "share") await requireB5Actor(_request.headers);
       return NextResponse.json(await updateReview(id, body), { headers: { "Cache-Control": "no-store" } });
     }
-    const result = await reparsePdfSourceMaterial(id);
-    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+    return blockProgramIntake();
   } catch (error) {
     return questionBankRouteError(error, "重新识别来源材料失败");
   }

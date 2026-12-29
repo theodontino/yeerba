@@ -51,6 +51,7 @@ export type IntakeSolution = {
 export type IntakeState = {
   briefs?: Record<string,{text:string;keywords:string[];issue?:string}>;
   agentPaper?: {
+    archiveNote?: string;
     expected: string[];
     delivered: string[];
     delegated: number;
@@ -64,7 +65,7 @@ export type IntakeState = {
     catalogSize?: number;
     catalog?: Record<string, { questions: string[]; answers: string[] }>;
   };
-  layout?: { by:"qwen";kind:string };
+  layout?: { by:"qwen"|"agent";kind:string };
   notes?: Record<string, IntakeNote>;
   suggestions?: Record<string, Suggestion>;
   // Teacher review only. Never use as an original answer or a publishing default.
@@ -75,6 +76,7 @@ export type IntakeState = {
   exam?: ExamSource | null;
 };
 export type IntakeProgress = {
+  archiveNote?:string;
   coverage?:import("@/lib/question-bank/intake-coverage").Coverage;
   agentPaper?: { read:number; pages:number; expected:number; delegated:number; missing:string[] };
   total: number;
@@ -93,7 +95,10 @@ const responseItem = z.strictObject({
 });
 export const intakeWorkOp = z.strictObject({
   operation: z.literal("work_question_intake"),
-  action: z.enum(["status","take","submit","release","local","pause","find","suggest"]),
+  action: z.enum(["status","take","submit","release","local","pause","find","suggest","desk"]),
+  tool:z.enum(["help","paper","key","review","draft","preview","deliver"]).optional(),
+  params:z.record(z.string(),z.unknown()).optional(),
+  revision:z.string().max(128).optional(),
   target: sharedTaskTarget.optional(),
   suggestion: taskSuggestion.optional(),
   query:z.string().trim().min(1).max(100).optional(),
@@ -110,6 +115,7 @@ export const intakeWorkOp = z.strictObject({
 export type IntakeWorkRequest = z.infer<typeof intakeWorkOp>;
 export const localWorkAction = z.strictObject({
   action: z.enum(["runLocal","pauseWork"]),
+  batch: z.boolean().optional(),
   revision,
   limit: z.int().min(1).max(500).optional(),
 });

@@ -128,10 +128,8 @@ it("教师可继续选题和修改，未授权的助教无权分享或读取，�
   const data = async () => await (await GET(new Request(url), ctx)).json();
   const info = await data();
   expect(info.companions[0].id).toBe(id + "-key");
-  const pair = await updateReview(id, { action: "prepare", revision: initial, answerId: id + "-key" });
-  await expect(
-    updateReview(id, { action: "prepare", revision: pair.revision, answerId: id + "-key" }),
-  ).resolves.toMatchObject({ revision: pair.revision, count: 3 });
+  await expect(updateReview(id,{action:"prepare",reader:"basic",revision:initial,answerId:id+"-key"})).rejects.toMatchObject({status:403});
+  const pair={revision:initial};
   const items = [
     {
       questionNo: "2",

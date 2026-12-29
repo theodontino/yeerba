@@ -1,6 +1,6 @@
 ---
 name: student-track-after-class
-description: Use a local 叶儿粑 agent connection to enable/verify local access, import or update student rosters, prepare regular/group sessions (including after recording gaps), and complete post-class work. Use for a teacher's 叶儿粑 tasks; do not treat WCG draft filling as sending.
+description: Use a local 叶儿粑 agent connection to enable/verify local access, import or update student rosters, prepare regular/group sessions (including after recording gaps), and complete post-class work. Use for a teacher's 叶儿粑 tasks; route homework and feedback via WCG or Clipbara and reconcile confirmed sends with teacher tasks and Mac Reminders.
 ---
 
 # 叶儿粑 课前与课后事务
@@ -41,6 +41,10 @@ Before creating sessions, read the real state with `list_semesters`, `list_class
   - `classroomContent`: **Actual lesson brief (transcript brief)** — pre-class may hold a brief outline or stay empty; post-class, treat the confirmed classroom recording/transcript as the authoritative source summarizing what was actually taught, key examples, and pacing.
   - When multiple classes in a group have recordings, refine the shared `GroupLesson` draft from the lead class's confirmed transcript for teacher review; record class-specific deviations in that class's own transcript facts or `set_group_lesson_link_details` rather than overwriting the other class.
 
+## 个辅教学与接班
+
+一对一接班、收作业、调整周练和下次课，用[个辅教学与接班](../yeerba-tutoring/SKILL.md)。从最近一次实际交付接起，先听老师这次想知道什么。对照原题、首答和提示，讲清哪一步已有独立证据、哪一步还值得换个问法试试。先前备好的下一组可以按新证据换掉。只有确实布置过的内容才需要追收。
+
 ## Post-Class Intake, Drafts & Feedback Plans
 
 用项目内的[追哥式沟通](../zhuige-voice/SKILL.md)起草家长微信。外部助教按授权用 wcg-local-evidence 阅读材料，受限宿主只用已开放的资料。
@@ -51,7 +55,11 @@ Before creating sessions, read the real state with `list_semesters`, `list_class
 
 **逐家写，整批读。** 用本家的课堂证据和谈话写一条微信，按需分段。分清首答、重做和提示，缺记录不当未交。交回前站在老师的位置连读全部正文，听听哪句像在套话，哪家还有话没说完。跨家只比较表达，事实回本家核对。自行修订初稿，改过的再读一遍。来源、疑点和真实承诺的待办另列给老师。
 
-**按授权交接。** 已存稿与教师手改按下方规则保护。已授权填入时按最后审过的版本逐个核对会话、只填空白框，保留原稿，回执不明先核实。区分已起草、已保存、已填入与发送。未授权不写入、不代发。
+**按授权交接。** 沿用教师定稿和指定渠道。要交付作业、反馈或资料时，逐户核对收件人、文字、链接和学生版附件，解析按本次约定附上。只要求看稿时停在预览。
+
+- 企微批量用下方 WCG 流程，只填空白框，保留手改。个人微信、少量手发或老师说“放剪贴板”时，用宿主的 `agent-delivery` 把材料按户交给 Clipbara。每户一组，切好聊天再换人。要在手机或平板粘贴时点「跨设备复制当前项」，队列随即暂停。
+- **老师说“发完了”时**，按本批实际发出的对象、日期和材料匹配发送待办。范围清楚就直接办，部分发完只勾对应几户。WCG 填入、剪贴板走完只表示备料进度，不能据此推断已发送或家长已收到。
+- 由有权限的宿主用 `list_teacher_tasks`、`get_teacher_task` 核对原项，带最新 `expectedUpdatedAt` 调 `set_teacher_task_status` 设为 `completed`。Mac 提醒事项按对应业务清单和完整 ID 勾原项。两边分别读回，已有一边完成只补另一边。收作业、批改、下次跟进继续保留。受限只读步骤只交回核对结果。
 
 在教师已授权的范围内，可按需参考该家庭的称呼、明确关切和教师已核实的答疑，作为下文中的个体上下文。教师侧核对和家长正文分开。
 

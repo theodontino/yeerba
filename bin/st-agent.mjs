@@ -91,6 +91,10 @@ async function catalog(name,task) {
 }
 
 function mcpResult(value) {
+  if(value.ok && ["work_question_intake","get_question_collection"].includes(value.data.operation) && Array.isArray(value.data.resource?.content)){
+    const {content,isError,...receipt}=value.data.resource;
+    return {content:[{type:"text",text:JSON.stringify(receipt)},...content],isError:!!isError};
+  }
   if(value.ok && value.data.operation==="grade_papers" && typeof value.data.resource?.imageJpeg==="string"){
     const {imageJpeg,...resource}=value.data.resource;
     return {content:[{type:"text",text:JSON.stringify({...value.data,resource})},{type:"image",mimeType:"image/jpeg",data:imageJpeg}],isError:false};

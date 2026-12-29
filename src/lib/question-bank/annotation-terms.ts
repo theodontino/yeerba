@@ -61,6 +61,7 @@ const common: Record<string, string[]> = {
 // name only within its dimension. Do not relabel saved teacher work.
 export const intakeVariants: Record<string, Record<string, string[]>> = {
   exam_pattern: {
+    缺项配平: ["补全方程式并配平", "补微粒配平"],
     选项正误判断: ["选项正误辨析", "选项正误判别", "正误判断型选择", "选项正确性判断"],
     说法正误判断: ["命题正误判断", "说法正误辨析", "叙述正误判断", "叙述正误辨析"],
     离子方程式正误判断: ["离子方程式正误辨析", "离子方程式书写正误判断"],
@@ -107,6 +108,7 @@ export const intakeVariants: Record<string, Record<string, string[]>> = {
     离子方程式正误判断: ["离子方程式正误辨析"],
   },
   knowledge_point: {
+    元素周期律: ["周期律"],
     物质的量浓度: ["溶质的物质的量浓度"],
     一定物质的量浓度溶液的配制: ["一定物质的量浓度溶液配制", "配制一定物质的量浓度溶液"],
     氧化还原滴定: ["氧化还原滴定法"],

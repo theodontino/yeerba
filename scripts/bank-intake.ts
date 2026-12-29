@@ -8,6 +8,7 @@ import { z } from "zod";
 import { prisma } from "../src/lib/prisma";
 import { parseStoredMaterialMeta } from "../src/services/question-capture-service";
 import { receiveIntakeFile } from "../src/services/intake-delivery";
+import { blockedIntakeMessage } from "../src/services/intake-policy";
 import { readIntakeProgress, startIntakeWork } from "../src/services/intake-work";
 import { updateReview } from "../src/services/material-review";
 import { intakeModelPath } from "../src/services/qwen-intake-runner";
@@ -19,19 +20,23 @@ const manifest = z
   .max(500);
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
-const qwen = !args.includes("--basic");
+
 function report(number: number, state: string, fields: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ number, state, ...fields }));
 }
 async function run() {
-  const inputs = args.filter((v) => v !== "--apply" && v !== "--qwen-pages" && v !== "--basic");
-  if (!qwen && args.includes("--qwen-pages")) throw Error("conflicting modes");
+  if (args.includes("--basic") || args.includes("--qwen-pages") || (apply && !args.includes("--agent"))) {
+    console.error(blockedIntakeMessage + " 指定千问自主录卷时使用 --apply --agent。");
+    process.exitCode = 1;
+    return;
+  }
+  const inputs = args.filter(v => v !== "--apply" && v !== "--agent");
   if (inputs.length !== 2 || inputs.some((s) => s.startsWith("--"))) throw Error("usage");
   const root = await realpath(inputs[0]);
   if (root === path.parse(root).root) throw Error("root");
   const jobs = manifest.parse(JSON.parse(await readFile(inputs[1], "utf8")));
   if (new Set(jobs.map((t) => t.number)).size !== jobs.length) throw Error("numbers");
-  if (apply && qwen && !intakeModelPath()) throw Error("local");
+  if (apply && !intakeModelPath()) throw Error("local");
   const seen = new Set<string>();
   for (const { number, files, ...hints } of jobs) {
     let stage = "verify";
@@ -63,12 +68,12 @@ async function run() {
         continue;
       }
       stage = "receive";
-      const paper = await receiveIntakeFile(docs[0], files[0].sha, qwen);
+      const paper = await receiveIntakeFile(docs[0], files[0].sha, true);
       if (!paper.fresh) {
         // Opt-in only for a local, version-matched work order. An identical file
         // sent by a client must never claim an old material or a teacher edit.
         const ticket=await readFile(path.join(root,"resume.json"),"utf8").catch(()=>"");
-        if(!ticket||!qwen||docs.length>1){report(number,"protected");continue}
+        if(!ticket||docs.length>1){report(number,"protected");continue}
         const pin=z.strictObject({sha:z.string(),revision:z.string(),materialId:z.string()}).parse(JSON.parse(ticket));
         const existing=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:paper.id},select:{
           pagesJson:true,usageScope:true,_count:{select:{appearances:true,paperIntakeBatches:true}},
@@ -85,13 +90,13 @@ async function run() {
       let state = await readIntakeProgress(id);
       if (docs[1]) {
         stage = "pair";
-        const answer = await receiveIntakeFile(docs[1], files[1].sha, qwen);
+        const answer = await receiveIntakeFile(docs[1], files[1].sha, true);
         if (!answer.fresh) {
           report(number, "check_pair", { id });
           continue;
         }
         try {
-          await updateReview(id, { action: "prepare", revision: state.revision, answerId: answer.id, reader: qwen ? "qwen" : "basic" });
+          await updateReview(id, { action: "prepare", revision: state.revision, answerId: answer.id, reader: "qwen" });
           state = await readIntakeProgress(id);
         } catch {
           report(number, "check_pair", { id, peer: answer.id, questions: state.total });
@@ -102,15 +107,12 @@ async function run() {
         id, files: files.length, questions: current.total, held: current.held.length,
         missing: current.review.answer.length, figures: current.review.figure.length,
       });
-      if (!qwen) {
-        prepared(state);
-        continue;
-      }
       stage = "model";
-      const execute = await startIntakeWork(id, state.revision, 500, undefined, hints);
+      const execute = await startIntakeWork(id, state.revision, 500, undefined, { ...hints, coordinator: true, batch: jobs.length > 2 });
       report(number, "reading", { id, files: files.length });
       await execute().then(async () => {
         const now = await readIntakeProgress(id);
+        if (now.archiveNote) return report(number, "archived", { id, questions: 0, formalWrites: 0, notice: now.archiveNote });
         if (now.layout || now.coverage?.repairs.length || now.coverage?.missing.length || now.coverage?.unread.length) return report(number, "attention", { id, stage: "structure", questions:now.total, completed:now.completed.length, repairs:now.coverage?.repairs.length, notice: now.message });
         prepared(now);
         report(number, "processed", {
@@ -129,7 +131,7 @@ async function run() {
 run()
   .catch(() => {
     console.error(
-      "请检查本地目录、批次清单和 Qwen 运行环境。用法 bank:intake -- 根目录 清单路径 [--apply] [--basic | --qwen-pages]",
+      "请检查本地目录、批次清单和 Qwen 运行环境。用法 bank:intake -- 根目录 清单路径 [--apply --agent]",
     );
     process.exitCode = 1;
   })

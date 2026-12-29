@@ -1,0 +1,4 @@
+interface:
+  display_name: "叶儿粑 · 批量收题"
+  short_description: "助教自主组织多套试卷，保存可检索候选，复核原页并报告缺件"
+  default_prompt: "请用 $yeerba-batch-intake 整理我指定的这批卷子，逐卷交回并抽查能否按教学任务找回原题。"

@@ -187,7 +187,9 @@ export async function agentPaperDraft(db:PrismaClient,raw:unknown){
   if(p.action==="read"){
     if(!p.draftId)throw new ServiceError("read 需要 draftId",400);
     const {sources,initial,...paper}=await readDraft(db,p.draftId,"agent",p.revision);
-    return {...paper,recommendedCount:initial?.recommended.length,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
+    const positions = new Map(initial?.recommended.map((item,i)=>[item.key,i+1]));
+    const selectedAtCreation = initial?.items.map(item=>positions.get(item.key)??null);
+    return {...paper,recommendedCount:initial?.recommended.length,selectedAtCreation,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
   }
   if(p.action==="create"&&(!p.title||!p.items?.length||p.draftId||p.expectedRevision||p.changes))fail("create 需要 title、items 和 requestKey");
   if(p.action==="patch"&&(!p.draftId||!p.expectedRevision||p.items||p.selection||p.revision||!(p.changes?.length||p.title||p.minutes||p.instructions!==undefined)))fail("patch 需指定 draftId、expectedRevision 和 changes，不能整体覆盖或改变选题约束");

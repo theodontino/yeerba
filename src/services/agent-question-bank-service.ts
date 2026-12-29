@@ -136,6 +136,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           decodeBase64Strict(item, `pageImagesBase64[${idx}]`),
         );
         const result = await ingestSourceMaterial({
+          readWithQwen:true, ensureRasters:true,
           title: input.title,
           sourceKind: input.sourceKind,
           mimeType: input.mimeType,

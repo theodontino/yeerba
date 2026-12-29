@@ -1,3 +1,4 @@
+import { blockProgramIntake } from "@/services/intake-policy";
 import { createHash } from "node:crypto";
 import { dimensions } from "@/lib/contracts/question-network";
 import { likelyFigure } from "@/lib/question-bank/intake-analysis";
@@ -30,14 +31,13 @@ import type { QuestionCreatedBy, RegionRect } from "@/lib/contracts/question-ban
 import { prisma } from "@/lib/prisma";
 import {
   normalizeQuestionNo,
-  parseSourceMaterial,
   sanitizeStudentAnswerLeak,
   type ParsedPageInfo,
   type ParsedQuestionCandidate,
   type ParsedTextLine,
 } from "@/lib/question-bank/paper-parser";
 import { decodeBase64Strict } from "@/lib/question-bank/route-helpers";
-import { readQuestionAsset, storeQuestionAsset } from "@/services/question-asset-storage";
+import { storeQuestionAsset } from "@/services/question-asset-storage";
 import {
   StudentAnswerLeakError,
   captureQuestionFromMaterial,
@@ -1098,36 +1098,12 @@ async function extractSplitSlotsFromMaterial(
   },
   meta: StoredMaterialPagesMeta,
 ): Promise<SplitSlotPlanItem[]> {
-  let pages = meta.pages;
-  let candidates = meta.questions;
-  let needsManualRegion = meta.needsManualRegion;
-  let embeddedMap = meta.embeddedImageAssetMap;
+  const pages = meta.pages;
+  const candidates = meta.questions;
+  const needsManualRegion = meta.needsManualRegion;
+  const embeddedMap = meta.embeddedImageAssetMap;
 
-  if (pages.length === 0 && candidates.length === 0 && !needsManualRegion) {
-    const { buffer } = await readQuestionAsset(sourceMaterial.fileAssetId);
-    const pageImages: Buffer[] = [];
-    for (const rasterId of meta.pageRasterAssetIds) {
-      const loaded = await readQuestionAsset(rasterId);
-      pageImages.push(loaded.buffer);
-    }
-    const parsed = await parseSourceMaterial({
-      buffer,
-      mimeType: sourceMaterial.mimeType,
-      title: sourceMaterial.title,
-      pageImages: pageImages.length > 0 ? pageImages : undefined,
-    });
-    pages = parsed.pages;
-    candidates = parsed.questions;
-    needsManualRegion = parsed.needsManualRegion;
-    if (parsed.embeddedImages.length > 0 && Object.keys(embeddedMap).length === 0) {
-      const nextMap: Record<string, string> = {};
-      for (const img of parsed.embeddedImages) {
-        const asset = await storeQuestionAsset(img.buffer, "diagram_crop", img.mimeType);
-        nextMap[img.key] = asset.id;
-      }
-      embeddedMap = nextMap;
-    }
-  }
+  if (meta.layoutPending || (!candidates.length && !needsManualRegion)) blockProgramIntake();
 
   if (needsManualRegion && candidates.length === 0) {
     return [{
@@ -1203,6 +1179,9 @@ export async function splitPaperIntakeBatch(
   }
 
   const meta = parseStoredMaterialMeta(batch.sourceMaterial.pagesJson);
+  // Never revive a rule-generated plan. Existing completed ledgers above stay readable.
+  if (meta.layoutPending || !(meta.review || meta.intake) || meta.intake?.agentPaper?.catalog)
+    blockProgramIntake();
   if (checkpoint.slotPlan.length === 0) {
     const extracted = await extractSplitSlotsFromMaterial(batch.sourceMaterial, meta);
     if (extracted.length === 0) {

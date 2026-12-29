@@ -273,7 +273,9 @@ it("WCG 交接只返回白名单元数据，校验失败不入库，Core 不调�
     const received = await wcgQuestions(receive, command);
     if (!received.material) throw Error("not received");
     documents.push(received.material.id);
-    expect(received).toMatchObject({ count: 3, deduplicated: false });
+    expect(received).toMatchObject({ count: 0, deduplicated: false });
+    expect((await fetchView(received.material.id)).questions).toEqual([]);
+    await expect(wcgQuestions({...receive,reader:"basic"},command)).rejects.toMatchObject({status:403});
     expect(await wcgQuestions(receive, command)).toMatchObject({ deduplicated: true });
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -743,73 +745,86 @@ it("模型失败后保留已完成题，重开后可继续。迟到的结果不�
  expect(current.intake.rows[1].suggested).toBeUndefined();
  expect(current.capturedQuestionNos).toEqual([]);
 });
-it("只有原附件所属连接能跟进，重复交付不取得已有材料的权限",async()=>{
- const delivery=()=>{
-   const form=new FormData();
-   form.set("file",new File([new Uint8Array(make("delivery"))],"合成投递.pdf",{type:"application/pdf"}));
-   form.set("mode","basic");
-   return form;
- };
- const result=await acceptDelivery(delivery(),{client:"test-a"});
- const id=result.materialId;
- documents.push(id);
- const op={operation:"work_question_intake" as const,materialId:id,action:"status" as const};
- await expect(workQuestionIntake(op,{client:"test-a"})).resolves.toMatchObject({remaining:["1","2","3"]});
- expect((await acceptDelivery(delivery(),{client:"test-b"})).state).toBe("duplicate");
- await expect(workQuestionIntake(op,{client:"test-b"})).rejects.toMatchObject({status:403});
- const v=await fetchView(id);
- await post(id,v.revision,{action:"sequence",sequence:["1"]});
- await expect(workQuestionIntake(op,{client:"test-a"})).rejects.toMatchObject({status:403});
+it("基础和旧本地派工在收文件前拒绝，不能用一次同意打开下一次", async()=>{
+  for (const mode of ["basic","local","basic"]) {
+    const f=new FormData();
+    f.set("mode",mode);
+    f.set("file",new File([new Uint8Array(make("blocked"))],"合成禁用.pdf",{type:"application/pdf"}));
+    await expect(acceptDelivery(f,{client:"owner"})).rejects.toMatchObject({status:403});
+  }
+  expect(await prisma.sourceMaterial.count({where:{title:"合成禁用.pdf"}})).toBe(0);
+  await expect(startIntakeWork("never", "stale", 1, undefined, {coordinator:false})).rejects.toMatchObject({status:403});
+});
+
+it("外部助教通读后可把分节重号拆成独立条目，跨页保持同一条，禁止越权和旧版本覆盖",async()=>{
+  const pdf=buildTestPdf(["钠及其化合物 2．合成钠与水反应。","续上页 补充条件。","铁及其化合物 2．合成铁与溴反应。"].map(text=>[{text,x:42,y:704}]));
+  const f=new FormData();
+  f.set("mode","self");
+  f.set("file",new File([new Uint8Array(pdf)],"合成分节重号.pdf",{type:"application/pdf"}));
+  const schedule=vi.fn();
+  const holder={client:"holder",schedule};
+  const res=await acceptDelivery(f,holder);
+  const id=res.materialId;documents.push(id);
+  const op={operation:"work_question_intake" as const,materialId:id,action:"desk" as const};
+  expect(schedule).not.toHaveBeenCalled();
+  expect((await acceptDelivery(f,{client:"other"})).state).toBe("duplicate");
+  await expect(workQuestionIntake(op,{client:"other"})).rejects.toMatchObject({status:403});
+  const initial=await fetchView(id);
+  expect(initial.questions).toHaveLength(0);
+  const call=async(tool:NonNullable<Parameters<typeof workQuestionIntake>[0]["tool"]>,params:Record<string,unknown>={},revision?:string)=>{
+    const r=await workQuestionIntake({...op,tool,params,revision},holder);
+    if(!("revision" in r))throw Error("missing revision");
+    return r;
+  };
+  const help=await call("help");
+  expect(JSON.stringify(help)).not.toContain('"name":"catalog"');
+  await expect(call("review",{expected:["钠-2","铁-2"]})).rejects.toMatchObject({status:409});
+  for(const page of [1,2,3])await call("paper",{page});
+  const planned=await call("review",{expected:["钠-2","铁-2"]},initial.revision);
+  const a={no:"钠-2",sectionTitle:"钠",rawLabel:"2",regions:[1,2].map(page=>({page,top:20,bottom:210})),stem:"合成钠与水反应。补充条件。",brief:"钠与水反应"};
+  const b={no:"铁-2",sectionTitle:"铁",rawLabel:"2",regions:[{page:3,top:20,bottom:210}],stem:"合成铁与溴反应。",brief:"铁与溴反应"};
+  const first=await call("draft",a,planned.revision);
+  await expect(call("draft",b,planned.revision)).rejects.toMatchObject({status:409});
+  const second=await call("draft",b,first.revision);
+  expect(await call("deliver",{items:[{no:a.no},{no:b.no}]},second.revision)).toMatchObject({complete:true,delivered:2,formalWrites:0});
+  const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
+  const m=JSON.parse(row.pagesJson);
+  expect(m.questions).toMatchObject([{questionNo:a.no,rawLabel:"2",sectionTitle:"钠",hasCrossPage:true},{questionNo:b.no,rawLabel:"2",sectionTitle:"铁",hasCrossPage:false}]);
+  expect(m.intake.layout.by).toBe("agent");
+  expect(m.intake.agentPaper.catalog).toBeUndefined();
+  const found=await workQuestionIntake({...op,action:"find",query:"铁与溴反应"},holder);
+  expect(JSON.stringify(found)).not.toContain("钠与水反应");
+  expect(await prisma.questionSourceAppearance.count({where:{materialId:id}})).toBe(0);
+  const v=await fetchView(id);
+  await post(id,v.revision,{action:"sequence",sequence:["铁-2"]});
+  await expect(workQuestionIntake(op,holder)).rejects.toMatchObject({status:403});
 });
 
 it("交卷后按考法定位具体小问，查找不授予其他宿主读取权，也不登记使用",async()=>{
   const form=new FormData();
-  const bytes=buildTestPdf([[
-    "1 解答题","合成材料甲","（1）写出离子方程式。","（2）写出电极反应式。",
+  const bytes=buildTestPdf([["1 解答题","合成材料甲","（1）写出离子方程式。","（2）写出电极反应式。",
     "答案解析","1 解答题","答案","（1）合成首问答案。","（2）合成次问答案。","解析","合成解析"
   ].map((text,i)=>({text,y:752-i*32,x:48}))]);
   form.set("file",new File([new Uint8Array(bytes)],"合成设问.pdf",{type:"application/pdf"}));
-  form.set("mode","basic");
+  form.set("mode","self");
   const {materialId}=await acceptDelivery(form,{client:"holder"});
   documents.push(materialId);
+  const base={operation:"work_question_intake" as const,action:"desk" as const,materialId};
+  const holder={client:"holder"};
+  await workQuestionIntake({...base,tool:"paper",params:{page:1}},holder);
+  const rev=async()=>(await fetchView(materialId)).revision;
+  await workQuestionIntake({...base,tool:"review",params:{expected:[1]},revision:await rev()},holder);
+  await workQuestionIntake({...base,tool:"draft",params:{no:1,stem:"合成材料甲\n（1）写出离子方程式。\n（2）写出电极反应式。",regions:[{page:1,top:5,bottom:180}],brief:"离子及电极反应式书写"},revision:await rev()},holder);
+  await workQuestionIntake({...base,tool:"deliver",params:{items:[{no:1,printed:"（1）合成首问答案。\n（2）合成次问答案。",answerPage:1}]},revision:await rev()},holder);
   const op={operation:"work_question_intake" as const,action:"find" as const,query:"电极反应式书写",materialId};
   await expect(workQuestionIntake(op,{client:"second"})).rejects.toMatchObject({status:403});
-  const r=await workQuestionIntake(op,{client:"holder"});
+  const r=await workQuestionIntake(op,holder);
   expect(r).toMatchObject({matches:1,items:[{no:"1",part:"（2）",answer:expect.stringContaining("次问")}]});
   expect(JSON.stringify(r)).not.toContain("首问答案");
-  await expect(workQuestionIntake({...op,query:"缺项配平"},{client:"holder"})).resolves.toMatchObject({matches:0});
+  await expect(workQuestionIntake({...op,query:"缺项配平"},holder)).resolves.toMatchObject({matches:0});
   expect(await prisma.questionSourceAppearance.count({where:{materialId}})).toBe(0);
 });
 
-it("检测到答案区尚未配对时先按原页重排，定位失败保留候选并禁止拿错误拆分继续标注",async()=>{
-  const layout=await import("@/services/paper-structure");
-  const form=new FormData();
-  const bytes=buildTestPdf([[
-    "1. 合成题甲，写出化学方程式。","2. 合成题乙，说明理由。","答案解析","甲答案","乙答案"
-  ].map((text,i)=>({text,y:750-i*34,x:45}))]);
-  form.set("file",new File([new Uint8Array(bytes)],"合成排版对照.pdf",{type:"application/pdf"}));
-  form.set("mode","basic");
-  const {materialId}=await acceptDelivery(form,{client:"layout-test"});
-  documents.push(materialId);
-  const v=await fetchView(materialId);
-  const proposal=vi.spyOn(layout,"proposeStructure");
-  const infer=vi.fn(async(_text:string,plan:Parameters<NonNullable<Parameters<typeof startIntakeWork>[3]>>[1])=>
-    parseTaskAnnotations(JSON.stringify({items:plan.tasks.map(t=>({ref:t.ref,labels:{knowledge_point:["合成待核词"]}}))}),plan.tasks));
-  try{
-    proposal.mockRejectedValueOnce(new Error("bad positions"));
-    await (await startIntakeWork(materialId,v.revision,3,infer))();
-    expect(infer).not.toHaveBeenCalled();
-    expect((await fetchView(materialId)).revision).toEqual(v.revision);
-    proposal.mockResolvedValueOnce({kind:"exam",items:[["1",1,1,4,4,0,0,0,0],["2",2,2,5,5,0,0,0,0]]});
-    await (await startIntakeWork(materialId,v.revision,3,infer))();
-    expect(infer).toHaveBeenCalledTimes(2);
-    expect(infer.mock.calls[0][0]).toContain("甲答案");
-    expect(infer.mock.calls[0][0]).not.toContain("乙答案");
-    const op={operation:"work_question_intake" as const,materialId,action:"find" as const,query:"说明理由"};
-    await expect(workQuestionIntake(op,{client:"layout-test"})).resolves.toMatchObject({items:[{no:"2",answer:"乙答案"}]});
-    await expect(workQuestionIntake(op,{client:"another"})).rejects.toMatchObject({status:403});
-  }finally{proposal.mockRestore()}
-});
 
 it("本机收卷直接读图并联读只有答案的卷子，失败保留原件待重试", async () => {
   const model = await import("@/services/qwen-intake-runner");
@@ -822,6 +837,7 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
     prefix + text + ".pdf", { type: "application/pdf" });
   form.set("file",file("合成编码"));
   form.set("answer",file("只有答案"));
+  form.set("mode","qwen");
   const scheduled: Array<() => Promise<void>> = [];
   const context = {client:"local-test", schedule:(run:()=>Promise<void>)=>scheduled.push(run)};
   try {
@@ -834,6 +850,7 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
     const stored=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
     documents.push(JSON.parse(stored.pagesJson).review.companion.id);
     await scheduled.shift()!();
+    expect(run.mock.calls[0][0].coordinator).toBe(true);
     expect((await readIntakeProgress(id)).layout).toBeTruthy();
     expect((await fetchView(id)).questions).toEqual([]);
     const first={no:1,regions:[{page:1,top:50,bottom:200}],stem:"合成甲？",solution:{answer:"甲",explanation:"试解依据"}};
@@ -850,7 +867,7 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
       results.push(await desk.call("deliver",{items:[{no:1,printed:"A",answerPage:1,labels}]}));
       throw Error("中断");
     });
-    await (await startIntakeWork(id,initial.revision,2))();
+    await (await startIntakeWork(id,initial.revision,2,undefined,{coordinator:true}))();
     expect(results).toMatchObject([{isError:true},{content:expect.any(Array)},{content:expect.any(Array)},{isError:true},{isError:true}]);
     const partial=await fetchView(id);
     expect(partial.questions).toMatchObject([{stemText:"合成甲？",answerText:null}]);
@@ -862,7 +879,7 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
       await desk.call("draft",second);
       await desk.call("deliver",{items:[{no:1,printed:"A",answerPage:1,labels},{no:2,printed:"B",answerPage:1,labels}]});
     });
-    await (await startIntakeWork(id,partial.revision,2))();
+    await (await startIntakeWork(id,partial.revision,2,undefined,{coordinator:true}))();
     const saved=await fetchView(id);
     expect(saved.questions).toMatchObject([{answerText:"A",answerPages:[1,1]},{answerText:"B",answerPages:[1,1]}]);
     expect(saved.intake.rows[0].solution).toBeUndefined();

@@ -6,6 +6,16 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.0.0-beta.5",
+    title: "助教自主录卷与按设问选题",
+    changes: [
+      "助教按原页判断分节、跨页和答案归属。程序按题号归并和自动派工的旧入口已锁定。",
+      "选题时区分作答处、题干和选项的命中依据。摘问时保留同一清单的必要条件。",
+      "共享篮里个别题源变动时，助教仍可按原顺序查看其余题。需核对的位置留给教师处理。",
+      "旧录音可从直接关联的逐字稿查证。共享大纲支持组合查词，个辅助教可按上次交接继续跟进。",
+    ],
+  },
+  {
     version: "1.0.0-beta.4",
     title: "统一检索与常驻试题篮",
     changes: [

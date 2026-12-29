@@ -1,3 +1,4 @@
+import { blockProgramIntake } from "@/services/intake-policy";
 import {wcgQuestions} from "@/services/wcg-question-import";
 import {localBatchOverview} from "@/services/intake-batch-receipt";
 import {importWebArchive} from "@/services/webarchive-intake";
@@ -74,6 +75,7 @@ export async function POST(request: NextRequest) {
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.includes("multipart/form-data")) {
       const form = await request.formData();
+      if (form.has("reader") && form.get("reader") !== "qwen") blockProgramIntake();
       const file = form.get("file");
       if (!(file instanceof File) || file.size < 1) {
         throw new ApiError("请上传真实试卷或图片文件", 400, "invalid_request", false);
@@ -99,7 +101,7 @@ export async function POST(request: NextRequest) {
 
       const result = await ingestSourceMaterial({
         ensureRasters:true,
-        readWithQwen: form.get("reader") === "qwen",
+        readWithQwen: true,
         title,
         sourceKind,
         mimeType: file.type || "application/octet-stream",
@@ -130,7 +132,7 @@ export async function POST(request: NextRequest) {
     );
 
     const result = await ingestSourceMaterial({
-        ensureRasters:true,
+      ensureRasters:true, readWithQwen:true,
       title: body.title,
       sourceKind: body.sourceKind,
       mimeType: body.mimeType,

@@ -193,8 +193,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const reviewDirty=useRef(false);
   const stopBatch=useRef(false);
   const [batch,setBatch]=useState("");
-  const [autoIntake,setAutoIntake]=useState(process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION === "full");
-  const reader = autoIntake ? "qwen" : "basic";
+  const reader = "qwen" as const;
   useEffect(()=>()=>{stopBatch.current=true},[]);
   const [offset, setOffset] = useState(starting.offset);
   const [maintenanceOffset, setMaintenanceOffset] = useState(0);
@@ -314,13 +313,13 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({action:"prepare", reader, revision:row.revision}),
       });
-      if (autoIntake) await runLocal(path, result.revision);
+      await runLocal(path, result.revision);
     }));
   }
-  async function runLocal(path: string, revision: string) {
+  async function runLocal(path: string, revision: string, batch = false) {
     await requestJson(path, {
       method: "POST", headers: {"Content-Type":"application/json", "x-st-material-source":"local"},
-      body: JSON.stringify({action:"runLocal",revision}),
+      body: JSON.stringify({action:"runLocal",revision,batch}),
     });
   }
   async function upload(files:File[]){
@@ -348,22 +347,16 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
     });
   }
   async function processImported(results: {id:string;title?:string;duplicate:boolean}[], count:number) {
-      const paired=count===2&&results.length===2&&results.every(r=>/\.pdf$/i.test(r.title??""))&&results.filter(r=>/解析|答案|详解|教师版/.test(r.title??"")).length===1;
-      const first=results.length===1?results[0]:paired?results.find(r=>!/解析|答案|详解|教师版/.test(r.title??"")):undefined;
-      if(autoIntake && results.length){
+      const first = results.length === 1 ? results[0] : undefined;
+      if(results.length){
         const failed:string[]=[];
         let queued=0;
         for(const item of results){
-          if (item.duplicate || (paired && item !== first)) continue;
+          if (item.duplicate) continue;
           const path="/api/questions/materials/"+encodeURIComponent(item.id);
           try{
-            let {revision}=await requestJson<{revision:string}>(path);
-            const headers={"Content-Type":"application/json","x-st-material-source":"local"};
-            const peer=paired&&first===item?results.find(r=>r!==first):undefined;
-            if(peer && /\.pdf$/i.test(peer.title??"") && /\.pdf$/i.test(item.title??"")){
-              ({revision}=await requestJson<{revision:string}>(path,{method:"POST",headers,body:JSON.stringify({action:"prepare",revision,answerId:peer.id,reader})}));
-            }
-            await runLocal(path, revision);
+            const {revision}=await requestJson<{revision:string}>(path);
+            await runLocal(path, revision, results.length > 2);
             queued++;
           }catch(e){failed.push((item.title??"材料")+" · "+(e instanceof Error?e.message:"请打开后继续"))}
         }
@@ -371,7 +364,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       }
       setView("maintenance");setMaintenanceView("materials");setMaintenanceOffset(0);
       setMaintenanceSearch(first?.title??"");setReviewMaterialId(first?.id??null);
-      if(count===1&&!autoIntake)setMessage("材料已保存，请集中核对题目候选");
+
   }
 
   async function confirmAnnotation(questionId: string, annotationId: string, secret: string) {
@@ -398,10 +391,8 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
     <QuestionAreaHeader view={view} matrixHref={starting.matrixHref} onViewChange={changeView} actions={maintenance ? <>
       {process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION==="full" && (
         <div role="group" aria-label="试卷录入方式" className={styles.intakeReader}>
-          <button type="button" disabled={busy} aria-pressed={autoIntake} onClick={()=>setAutoIntake(true)}
-            title="提取原题和检索简述，保留印刷答案，默认不试解。中断可续">千问自主录卷</button>
-          <button type="button" disabled={busy} aria-pressed={!autoIntake} onClick={()=>setAutoIntake(false)}
-            title="用原有文字提取、OCR 和规则拆题，手动核对">基础识别</button>
+          <span title="由千问阅读原件、自主组织并交回候选">千问自主录卷</span>
+          <button type="button" disabled title="基础识别和按题号派工已停用，每次开启前须单独征得教师同意">基础与程序派工 · 已锁定</button>
         </div>
       )}
       <label className={styles.button}><Upload size={14} aria-hidden="true" />导入试卷、讲义或网页<input className="sr-only" type="file" multiple accept=".webarchive,.docx,.pdf,.png,.jpg,.jpeg,.webp" disabled={busy} onChange={(event) => {

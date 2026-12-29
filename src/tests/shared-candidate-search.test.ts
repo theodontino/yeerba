@@ -298,6 +298,9 @@ it("新 MCP 进程能用上一会话的引用核对小问，原始合列答案�
     const verified = await invoke({ action: "inspect", target: latest });
     expect(verified.resource.original.answer).toBe("(4) 甲、乙、丙");
     expect(JSON.stringify(verified)).not.toContain(suggestion.proposedText);
+    const checked = await invoke({action:"inspect",target:latest,tool:"review"});
+    expect(checked.resource.pendingSuggestions).toEqual([suggestion]);
+    expect((await invoke({action:"inspect",target:latest,tool:"preview"})).state).toBe("blocked");
     expect(
       (await invoke({ action: "suggest", target: latest, suggestion: { ...suggestion, reason: "冲突说明" } }))
         .state,
@@ -397,4 +400,51 @@ it("本机统一检索按题只读，区分当前正式版本、未审拆题、�
     await prisma.bankIntake.deleteMany({where:{materialId:mid}});
     await prisma.question.deleteMany({where:{id:questionId}});
   }
+});
+
+it("多条件先按设问证据排序再分页，教师撤回后旧链接和图均失效", async()=>{
+  const id=prefix+"A";
+  const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
+  const meta=JSON.parse(row.pagesJson);
+  const weak=q("1","硫与氧气发生反应，写出化学方程式。",null);
+  const strong=q("2","补全方程式并配平。□MnO₄⁻ + □Fe²⁺ + □ → □Mn²⁺ + □Fe³⁺ + □H₂O",null);
+  Object.assign(meta,{questions:[weak,strong],intake:{suggestions:{"1":{labels:[{part:"",dimension:"exam_pattern",tag:"缺项配平",evidence:weak.stemText}]}}},review:{sequence:["1","2"],shared:true}});
+  await prisma.sourceMaterial.update({where:{id},data:{pagesJson:JSON.stringify(meta)}});
+  const find=()=>search("缺项配平",{materialId:id,limit:1});
+  const first=await find();
+  expect(first).toMatchObject({matches:2,items:[{target:{no:"2"},answerState:"missing"}],nextOffset:1});
+  const second=await search("缺项配平",{materialId:id,limit:1,offset:1,revision:first.revision});
+  expect(second.items[0].target.no).toBe("1");
+  expect(second.items[0].matchReasons.join()).toContain("待核标签");
+  const {target}=first.items[0];
+  await updateReview(id,{action:"share",shared:false,revision:target.revision});
+  await expect(readCollection({operation,target,tool:"preview"})).rejects.toMatchObject({status:403});
+});
+
+it("只按教师单独开启的授权返回单题区域，不能看原页或注入坐标",async()=>{
+  const sharp=(await import("sharp")).default;
+  const {storeQuestionAsset}=await import("@/services/question-asset-storage");
+  const data=await sharp({create:{width:300,height:200,channels:3,background:"#87aba2"}}).png().toBuffer();
+  const asset=await storeQuestionAsset(data,"page_raster","image/png",{width:300,height:200});
+  const id=prefix+"A";
+  try{
+    const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
+    const meta=JSON.parse(row.pagesJson);
+    meta.pages=[{pageNumber:1,width:300,height:200,textLines:[],diagramHints:[]}];
+    meta.pageRasterAssetIds=[asset.id];
+    meta.questions.find((s:{questionNo:string})=>s.questionNo==="4").regions=[{page:1,x:20,y:10,w:100,h:56}];
+    await prisma.sourceMaterial.update({where:{id},data:{pagesJson:JSON.stringify(meta)}});
+    const latest=async()=>(await search(query,{materialId:id})).items[0].target;
+    const prev=await latest();
+    await expect(readCollection({operation,target:prev,tool:"preview"})).rejects.toMatchObject({status:403});
+    await updateReview(id,{action:"share",shared:true,shareCrops:true,revision:prev.revision});
+    const target=await latest();
+    const result=await readCollection({operation,target,tool:"preview"});
+    if(!("content"in result)||!result.content)throw new Error("未取得已授权裁图");
+    const img=await sharp(Buffer.from(result.content[0].data,"base64")).metadata();
+    expect([img.width,img.height]).toEqual([100,56]);
+    await expect(readCollection({operation,target,tool:"preview",page:1})).rejects.toThrow();
+    await updateReview(id,{action:"share",shared:false,revision:target.revision});
+    await expect(readCollection({operation,target,tool:"preview"})).rejects.toMatchObject({status:403});
+  }finally{await prisma.questionAsset.delete({where:{id:asset.id}})}
 });

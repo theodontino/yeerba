@@ -171,6 +171,23 @@ export async function getSessionRecording(id: string, db: Db = prisma) {
   return recording;
 }
 
+// Before RecordingTranscript was introduced the linked classroom draft kept
+// the original text. Never pick a draft by date, lesson number or similarity.
+export async function recordedText(
+  recording: Awaited<ReturnType<typeof getSessionRecording>>, db:Db=prisma,
+) {
+  const cached=await db.recordingTranscript.findUnique({where:{recordingId:recording.id}});
+  if (cached?.transcript.trim()) return {transcript:cached.transcript,source:"recording" as const};
+  if (!recording.transcriptDraftId) return null;
+  const draft=await db.draftRecord.findFirst({
+    where:{id:recording.transcriptDraftId,kind:"classroom_transcript",sessionCode:recording.session.code,
+      sessionRecording:{is:{id:recording.id,sessionId:recording.sessionId,revision:recording.revision}},
+      status:{in:["pending","confirmed"]}},
+    select:{rawText:true},
+  });
+  return draft?.rawText.trim()?{transcript:draft.rawText,source:"linked_draft" as const}:null;
+}
+
 export async function listSessionRecordings(sessionId: string, db: Db = prisma) {
   const session = await resolveRegularSession(sessionId, db);
   return db.sessionRecording.findMany({

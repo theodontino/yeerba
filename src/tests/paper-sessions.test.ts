@@ -1,6 +1,7 @@
 import { it, expect, vi } from "vitest";
 import sharp from "sharp";
 import { paperDesk, nativePage } from "@/services/paper-desk";
+import { simulateLegacyDirectory } from "./fixtures/legacy-directory-simulation";
 import { runPaperSessions, type Session } from "@/services/paper-sessions";
 import type { StoredMaterialPagesMeta as Paper } from "@/services/question-capture-service";
 import * as reader from "@/services/qwen-intake-runner";
@@ -95,7 +96,7 @@ it("原件读目录、跨页题独立并行、答案另读，重开仅补缺项"
   const first = desk();
   let count = 0,
     peak = 0;
-  await runPaperSessions(first, signal, async (s: Session) => {
+  await simulateLegacyDirectory(first, signal, async (s: Session) => {
     if (s.role === "catalog") {
       if (s.tools.some((t) => t.name === "key")) {
         expect(s.prompt).not.toContain("题干开始");
@@ -137,7 +138,7 @@ it("原件读目录、跨页题独立并行、答案另读，重开仅补缺项"
   const kept = structuredClone(saved.questions[0]);
   const roles: string[] = [];
   const second = desk();
-  await runPaperSessions(second, signal, async (s) => {
+  await simulateLegacyDirectory(second, signal, async (s) => {
     roles.push(s.role);
     if (s.role === "reader") {
       expect(s.prompt).toContain("原题号 2");
@@ -157,7 +158,7 @@ it("原件读目录、跨页题独立并行、答案另读，重开仅补缺项"
   expect(saved.questions[0]).toEqual(kept);
   expect(second.status().complete).toBe(true);
   expect(saved.questions[1].answerText).toBeNull();
-  await runPaperSessions(desk(), signal, async () => {
+  await simulateLegacyDirectory(desk(), signal, async () => {
     throw Error("不应重复运行");
   });
 });
@@ -175,7 +176,7 @@ it("少交一页也不能算完整，下次只交缺页，旧标签保留", asyn
       () => {},
     );
   const a = desk();
-  await runPaperSessions(a, signal, async (s) => {
+  await simulateLegacyDirectory(a, signal, async (s) => {
     if (s.role === "catalog")
       await s.call("catalog", { pages: [{ page: 1, questions: [1] }] });
     if (s.role === "reader") await s.call("draft", row(1, 1));
@@ -184,7 +185,7 @@ it("少交一页也不能算完整，下次只交缺页，旧标签保留", asyn
   });
   expect(a.status().complete).toBe(false);
   const b = desk();
-  await runPaperSessions(b, signal, async (s) => {
+  await simulateLegacyDirectory(b, signal, async (s) => {
     expect(s.role).toBe("catalog");
     expect(s.prompt).not.toContain("合成卷第一页");
     await s.call("catalog", { pages: [{ page: 2, questions: [] }] });
@@ -205,7 +206,7 @@ it("已确认的答案起始页优先，答案里重复出现的题号不能污�
     () => {},
     { answerStart: 2 },
   );
-  await runPaperSessions(desk, signal, async (s) => {
+  await simulateLegacyDirectory(desk, signal, async (s) => {
     if (s.role === "catalog") {
       const p = s.prompt.includes("印刷答案专属内容") ? 2 : 1;
       await s.call("catalog", {
@@ -236,7 +237,7 @@ it("已确认的答案起始页优先，答案里重复出现的题号不能污�
   expect(saved.questions[0].stemText).not.toContain("印刷答案");
 });
 
-it("单组选项无损分栏，多个小问的内嵌选项仍保留在小问中", async () => {
+it("助教决定选项分栏，保留原顺序、原文与原有标记", async () => {
   const src = sheet(["原题含选择题和多个小问的合成化学试卷"]);
   let current = src;
   const desk = paperDesk(
@@ -253,7 +254,7 @@ it("单组选项无损分栏，多个小问的内嵌选项仍保留在小问中"
   const options = "A. 甲\nB. 乙\nC. 丙\nD. 丁";
   await desk.call("draft", {
     ...row(1, 1),
-    stem: "选择合成示例。\n" + options,
+    stem: "选择合成示例。", options: options.split("\n"),
   });
   expect(current.questions[0].options).toEqual([
     "A. 甲",
@@ -277,7 +278,7 @@ it("无预设页序时，单独答案页上的重号不能让读题助手看见�
     async () => {},
     () => {},
   );
-  await runPaperSessions(desk, signal, async (s) => {
+  await simulateLegacyDirectory(desk, signal, async (s) => {
     if (s.role === "catalog")
       await s.call("catalog", {
         pages: [
@@ -330,7 +331,7 @@ it("两卷共用两个读题名额，各自的草稿和确认进度相互独立"
     let current = sheet([name + "这是合成的两道选择题"]);
     const desk = paperDesk(current, undefined, undefined, new Map(), async n => { current = n; }, () => {});
     let owned = 0;
-    await runPaperSessions(desk, signal, async s => {
+    await simulateLegacyDirectory(desk, signal, async s => {
       if (s.role === "catalog") {
         await s.call("catalog", { pages: [{page: 1, questions: [1, 2]}] });
       } else if (s.role === "reader") {
@@ -360,7 +361,7 @@ it("漏字的空目录可用核过的页号补缺，保留跨页与已记录结�
       saved = structuredClone(next);
     }, () => {}, {checkedNumbers});
   const empty = desk();
-  await runPaperSessions(empty, signal, async (s) => {
+  await simulateLegacyDirectory(empty, signal, async (s) => {
     expect(s.prompt).toContain("view=image");
     expect(s.prompt).not.toContain("\0");
     await s.call("catalog", {pages:[{page:1,questions:[]},{page:2,questions:[]}]});
@@ -368,7 +369,7 @@ it("漏字的空目录可用核过的页号补缺，保留跨页与已记录结�
   expect(empty.plan().expected).toEqual([]);
   const repair = desk([["1"],["1","2"]]);
   const read: number[] = [];
-  await runPaperSessions(repair, signal, async (s) => {
+  await simulateLegacyDirectory(repair, signal, async (s) => {
     expect(s.role).toBe("reader");
     const n = Number(s.prompt.match(/原题号 (\d+)/)?.[1]);
     if (n === 1) expect(s.prompt).toContain("续文");
@@ -386,15 +387,18 @@ it("轻量录入缺答案可检索，发现串题会请求复核，核实后保�
  let saved=sheet(["合成文字材料题干条件与选项一二三四。"]);
  const desk=paperDesk(saved,undefined,undefined,new Map(),async next=>{saved=next},()=>{});
  const roles:string[]=[];
- await runPaperSessions(desk,signal,async s=>{
+ await simulateLegacyDirectory(desk,signal,async s=>{
    roles.push(s.role);
    if(s.role==="catalog"){await s.call("catalog",{pages:[{page:1,questions:[1,2]}]});return}
    const no=Number(s.prompt.match(/原题号 (\d+)/)?.[1]);
    const payload={no,regions:[{page:1,top:50,bottom:200}],stem:"合成材料中的两种气体混合反应，根据实验现象计算摩尔质量。",brief:"根据气体混合物计算摩尔质量",keywords:["气体计算"]};
    const first=await s.call("draft",payload);
    if(no===2){
-     expect(first).toHaveProperty("isError",true);
-     await s.call("draft",{...payload,issue:"原卷确有重印"});
+     const part=first.content[0];
+     if(!("text" in part))throw Error("missing receipt");
+     const receipt=JSON.parse(part.text);
+     expect(receipt).toMatchObject({received:true,warning:expect.stringContaining("同文")});
+     await s.call("draft",{...payload,revision:receipt.revision,issue:"原卷确有重印"});
    }
  },undefined,1);
  expect(roles).toEqual(["catalog","reader","reader"]);
@@ -402,4 +406,10 @@ it("轻量录入缺答案可检索，发现串题会请求复核，核实后保�
  expect(saved.intake?.solutions).toBeUndefined();
  expect(saved.questions.every(q=>!q.answerText)).toBe(true);
  expect(intakeCoverage(saved).repairs).toHaveLength(2);
+});
+
+it("已停用的调度入口不启动任何模型", async () => {
+  const start=vi.fn();
+  await expect(runPaperSessions({},signal,start)).rejects.toMatchObject({status:403});
+  expect(start).not.toHaveBeenCalled();
 });

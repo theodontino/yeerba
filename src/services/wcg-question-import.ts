@@ -1,3 +1,4 @@
+import { blockProgramIntake } from "@/services/intake-policy";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -80,6 +81,7 @@ async function call(args: string[]) {
 export async function wcgQuestions(raw: unknown, command: WcgCommand = call) {
   assertProductCapability("wecomIntegration");
   const input = request.parse(raw);
+  if (input.action==="wcgReceive" && input.reader==="basic") blockProgramIntake();
   const listed = z
     .object({
       items: z.array(z.object({ file: z.unknown() })).max(250),
@@ -176,7 +178,7 @@ export async function wcgQuestions(raw: unknown, command: WcgCommand = call) {
     mimeType,
     buffer,
     ensureRasters: true,
-    readWithQwen: input.reader === "qwen",
+    readWithQwen: true,
     originNote: "WCG 本机实验桥 · 教师选取",
   });
   return {

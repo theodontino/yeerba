@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 
+// Agent-selected regions on buildExamPage1Svg / buildExamPage2Svg, ending before the key.
+// The fixture intentionally includes a typo later corrected in the revision step.
+export const syntheticQ3Selection = {
+  regions: [{page:1,x:70,y:1190,w:1060,h:240},{page:2,x:70,y:120,w:1060,h:85}],
+  sharedStemOverride:"某小组用 Cu 与浓 H₂SO₄ 共热制备 SO₂，如图1所示。",
+  stemOverride:"将生成的 SO₂ 气体通入品红溶夜中，如图1所示观察现象。\n(1) 写出品红溶夜中的颜色变化。\n(2) 加热褪色后的溶液，颜色是否恢复？说明原因。",
+  answerOverride:"品红褪色；加热后恢复红色，SO₂ 与有色物质化合生成不稳定无色物质。",
+};
+
 export interface SyntheticChemistryAssets {
   apparatusSvgBuffer: Buffer;
   apparatusPngBuffer: Buffer;
@@ -182,8 +191,8 @@ export async function buildSyntheticChemistryAssets(): Promise<SyntheticChemistr
       { x: 60, y: 140, text: "(1) 写出品红溶夜中的颜色变化。" },
     ],
     [
-      { x: 60, y: 740, text: "(2) 加热褪色后的溶液，颜色是否恢复？说明原因。" },
-      { x: 60, y: 700, text: "【答案】品红褪色；加热后恢复红色，SO₂ 与有色物质化合生成不稳定无色物质。" },
+      { x: 60, y: 710, text: "(2) 加热褪色后的溶液，颜色是否恢复？说明原因。" },
+      { x: 60, y: 680, text: "【答案】品红褪色；加热后恢复红色，SO₂ 与有色物质化合生成不稳定无色物质。" },
     ],
   ]);
 

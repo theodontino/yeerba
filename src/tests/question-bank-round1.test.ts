@@ -14,6 +14,7 @@ import {
   buildRound1ZhangSanAndLiSiResponses,
   buildSection5ResponseItems,
   buildSyntheticChemistryAssets,
+  syntheticQ3Selection,
   seedRound1QuestionWorkspace,
   seedSection5RegressionWorkspace,
 } from "@/lib/question-bank/synthetic-chemistry-fixture";
@@ -98,13 +99,14 @@ describe("ST 2.0 round-1 5-step E2E & section-5 regression", () => {
 
     const captureRes = await runAgentOperation(AgentOperationSchema.parse({
       operation: "capture_question",
+      ...syntheticQ3Selection,
       materialId,
       questionNo: "保存第 3 题".replace("保存", "").trim(),
       subject: "chemistry",
       level: "L2",
       diagramAssetIds: [diagramAsset.id],
     }));
-    expect(captureRes.state).toBe("completed");
+    expect(captureRes.state, String((captureRes.resource as {reason?:string})?.reason)).toBe("completed");
     const capPayload = captureRes.resource as {
       status: string;
       question: { id: string; analysisStatus: string; currentVersionId: string };
@@ -268,6 +270,7 @@ describe("ST 2.0 round-1 5-step E2E & section-5 regression", () => {
     expect((dupIngest.resource as { material: { id: string } }).material.id).toBe(materialId);
     const dupCapture = await runAgentOperation(AgentOperationSchema.parse({
       operation: "capture_question",
+      ...syntheticQ3Selection,
       materialId,
       questionNo: "3",
     }));
@@ -351,12 +354,14 @@ describe("ST 2.0 round-1 5-step E2E & section-5 regression", () => {
     cleanupState.materialIds.push(materialId);
     const capRes = await runAgentOperation(AgentOperationSchema.parse({
       operation: "capture_question",
+      ...syntheticQ3Selection,
       diagramAssetIds: [(await storeQuestionAsset(assets.apparatusPngBuffer, "diagram_crop", "image/png")).id],
       materialId,
       questionNo: "3",
       subject: "chemistry",
       level: "L2",
     }));
+    expect(capRes.state, String((capRes.resource as {reason?:string})?.reason)).toBe("completed");
     const cap = capRes.resource as {
       question: { id: string };
       version: { id: string };

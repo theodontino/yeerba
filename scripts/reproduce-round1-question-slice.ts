@@ -70,6 +70,7 @@ async function main() {
     buildRound1ZhangSanAndLiSiResponses,
     buildSection5ResponseItems,
     buildSyntheticChemistryAssets,
+    syntheticQ3Selection,
     seedRound1QuestionWorkspace,
     seedSection5RegressionWorkspace,
   } = await import("../src/lib/question-bank/synthetic-chemistry-fixture");
@@ -132,7 +133,7 @@ async function main() {
     const material = ing.resource.material as { id: string; sha256: string };
     const { storeQuestionAsset } = await import("../src/services/question-asset-storage");
     const diagram = await storeQuestionAsset(assets.apparatusPngBuffer, "diagram_crop", "image/png");
-    const cap = await runCliCall(agentUrl, { operation: "capture_question", diagramAssetIds: [diagram.id], materialId: material.id, questionNo: "第 3 题", subject: "chemistry", level: "L2" });
+    const cap = await runCliCall(agentUrl, { operation: "capture_question", ...syntheticQ3Selection, diagramAssetIds: [diagram.id], materialId: material.id, questionNo: "第 3 题", subject: "chemistry", level: "L2" });
     const q3 = cap.resource.question as { id: string };
     const v1 = cap.resource.version as { id: string; stemText: string; analysisStatus: string };
     const app = cap.resource.appearance as { id: string; hasCrossPage: boolean; hasSharedStem: boolean };
@@ -162,7 +163,7 @@ async function main() {
     await runCliCall(agentUrl, { operation: "remove_shortlist_item", targetSessionId: r1.futureSessionId, questionId: q3.id });
 
     // 5. 幂等 + v1->v2 + 前后端矩阵一致
-    const dupCap = await runCliCall(agentUrl, { operation: "capture_question", materialId: material.id, questionNo: "3" });
+    const dupCap = await runCliCall(agentUrl, { operation: "capture_question", ...syntheticQ3Selection, materialId: material.id, questionNo: "3" });
     assert.equal(dupCap.resource.deduplicated, true);
     const rev = await runCliCall(agentUrl, {
       operation: "revise_question_version",

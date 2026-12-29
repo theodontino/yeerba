@@ -1,3 +1,7 @@
+import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
+import {taskSearch} from "@/lib/question-bank/task-search";
+import {intakeAliases} from "@/lib/question-bank/annotation-terms";
+import {teacherTerms} from "./annotation-terms";
 import {intakeCoverage} from "@/lib/question-bank/intake-coverage";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
@@ -88,9 +92,9 @@ function* sharedQuestions(source: Source, only?: string, library = false) {
 
 // Only the selected version and question may supply text to a review. No
 // raster IDs, local filenames, drawing regions or full source pages leave ST.
-export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma) {
+export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma, tool?: "preview"|"review") {
   if (target.origin || target.recordId) {
-    if (!target.origin || !target.recordId || !canReadBank()) throw denied();
+    if (tool || !target.origin || !target.recordId || !canReadBank()) throw denied();
     for await (const entry of bankEntries(target.materialId, target, db)) {
       const { q, context, origin, revision } = entry;
       if (entry.materialId !== target.materialId || q.questionNo !== target.no) throw denied();
@@ -157,7 +161,19 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
   const { q, context, focus, saved, contentIssue, answerSource } = source;
   const hit = Array.from(candidateTasks(q, context)).find((t) => t.ref === target.ref && t.part === target.part);
   if (!hit) throw stale();
+  const meta = parseStoredMaterialMeta(row.pagesJson);
+  const permitted = !!meta.review?.shared && !!meta.review.shareCrops;
+  if (tool && !meta.review?.shared) throw denied();
+  const pending = tool==="review" ? (meta.review?.checks??[]).filter(c =>
+      !c.outdated && c.questionHash===reviewKey(JSON.stringify(q)) && c.target.no===target.no &&
+      c.target.part===target.part && c.target.ref===target.ref
+    ).map(c=>c.suggestion).filter(s=>permittedIntakeText(JSON.stringify(s))) : undefined;
+  const images = tool==="preview" ? await previewSharedQuestion(meta,q,permitted) : undefined;
   return {
+    ...(images ? {content:images} : {}),
+    ...(pending ? {pendingSuggestions:pending} : {}),
+    canPreview: permitted && !!q.regions?.length && !q.requiresManualCrop && !q.hasLeakMarkers,
+    canSuggest:!!meta.review?.shared,
     status: "review_only",
     origin: "candidate",
     target,
@@ -178,9 +194,32 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
     needsVisualReview: context.hasImages || !!q.requiresManualCrop || !!contentIssue,
     contentIssue,
     teacherPath: candidatePath(target),
-    notice:
+    notice: permitted ? "已允许按题核图。用 inspect 带 tool=preview 取裁图，tool=review 查待核建议。建议不等于教师确认。" :
       "保留原文和教师修订。合列答案仅供查证，不直接视为该小问的答案。需看图时请教师在本机核对。未确认入库。",
   };
+}
+
+// Use stored regions only. Do not accept a page, asset id or coordinates from a search client.
+async function previewSharedQuestion(
+  meta: ReturnType<typeof parseStoredMaterialMeta>, q: Parameters<typeof candidateTasks>[0], enabled:boolean
+) {
+  if (!enabled) throw new ServiceError("教师尚未允许助教查看本卷裁图。可从核对页管理共享。",403);
+  if (q.hasLeakMarkers || q.requiresManualCrop || !q.regions?.length ||
+      !permittedIntakeText(textFor(q)) || unsafeStudentText(q.stemText) || q.stemText.includes("〔身份栏已隐藏〕")) throw denied();
+  const { studentCrop } = await import("./question-asset-storage");
+  const { readIntakePage } = await import("./qwen-intake-runner");
+  const images = [];
+  for (const rect of q.regions) {
+    const page = rect.page ?? q.pageStart, pg = meta.pages[page-1], id=meta.pageRasterAssetIds[page-1];
+    if (!pg || !id || rect.w<=0 || rect.h<=0 || (rect.w>=pg.width && rect.h>=pg.height) ||
+        (!meta.review?.companion && q.answerPages?.includes(page)) ||
+        meta.intake?.agentPaper?.catalog?.["p"+page]?.answers.length ||
+        pg.textLines.some(l=>l.y+l.height>rect.y && l.y<rect.y+rect.h && (!permittedIntakeText(l.text)||unsafeStudentText(l.text)))) throw denied();
+    const masks=pg.textLines.flatMap(l=>l.overprints?.map(o=>o.rect)??[]);
+    const img=await studentCrop(await readIntakePage(id),rect,masks);
+    images.push({type:"image" as const,mimeType:"image/png",data:img.data.toString("base64")});
+  }
+  return images;
 }
 
 // Corrections never become question text, annotations, sharing settings or
@@ -252,6 +291,9 @@ export async function searchSharedTasks(
   // Read and discard one small group of materials at a time. This avoids
   // building a complete intake sheet and running duplicate checks per paper.
   const library = canReadBank();
+  const clauses = taskSearch(query, library
+    ? intakeAliases((await teacherTerms()).filter(t=>permittedIntakeText(JSON.stringify([t.tag,t.aliases]))))
+    : undefined);
   type Hit = ReturnType<typeof result>;
   const groups: Record<"bank" | "candidate" | "inbox", Hit[]> = { bank: [], candidate: [], inbox: [] };
   function result(
@@ -260,10 +302,11 @@ export async function searchSharedTasks(
     title: string,
     saved: boolean,
     hasAnswer: boolean,
-    extra: { questionId?: string; versionId?: string; catalogTerms?: string[] },
+    extra: { teacherPath?: string; questionId?: string; versionId?: string; catalogTerms?: string[] },
   ) {
     return {
       origin: target.origin ?? "candidate",
+      teacherPath: extra.teacherPath ?? candidatePath(target),
       target,
       title,
       teacherEdited: saved,
@@ -282,6 +325,7 @@ export async function searchSharedTasks(
             ? "grouped"
             : "check_parent",
       matchScope: hit.matchScope,
+      score: hit.score, matchReasons:hit.matchReasons,
       qualityFlags: hit.qualityFlags,
       review: hit.review,
     };
@@ -332,7 +376,7 @@ export async function searchSharedTasks(
     const { q, context, origin, saved, revision: version, materialId: id, title } = entry;
     totals[origin]++;
     let counted = false;
-    for (const hit of candidateTasks(q, context, query)) {
+    for (const hit of candidateTasks(q, context, query, clauses)) {
       if (!counted) {
         matched[origin]++;
         counted = true;
@@ -340,7 +384,7 @@ export async function searchSharedTasks(
         snapshot.update(JSON.stringify([origin, id, title, version, hit.no]));
       }
       matches++;
-      if (groups[origin].length >= offset + limit) continue;
+      snapshot.update(JSON.stringify([hit.ref,hit.part,hit.score,hit.matchReasons]));
       const target: SharedTaskTarget = {
         materialId: id,
         revision: version,
@@ -352,23 +396,24 @@ export async function searchSharedTasks(
       groups[origin].push(
         result(hit, target, title, saved, !!q.answerText, {
           ...(entry.origin === "bank" ? { questionId: entry.id, versionId: entry.questionVersionId } : {}),
-          ...(entry.origin !== "candidate" ? { catalogTerms: entry.context.catalogTerms.slice(0, 12) } : {}),
+          ...(entry.origin !== "candidate" ? { teacherPath:entry.teacherPath, catalogTerms: entry.context.catalogTerms.slice(0, 12) } : {}),
         }),
       );
     }
   }
-  // Don't bury all formal hits behind hundreds of pending subquestions.
-  const items: Hit[] = [];
-  let cursor = 0;
+  // Stable source order for equal scores, including pages beyond the first.
+  const ranked: Hit[] = [];
   for (
     let i = 0;
-    i < Math.max(groups.bank.length, groups.candidate.length, groups.inbox.length) && items.length < limit;
+    i < Math.max(groups.bank.length, groups.candidate.length, groups.inbox.length);
     i++
   ) {
     for (const group of Object.values(groups)) {
-      if (group[i] && cursor++ >= offset && items.length < limit) items.push(group[i]);
+      if (group[i]) ranked.push(group[i]);
     }
   }
+  // Rank before paginating.
+  const items = ranked.sort((a,b)=>b.score-a.score).slice(offset,offset+limit);
   const version = snapshot.digest("hex");
   if (revision && version !== revision) throw stale();
   return {

@@ -134,6 +134,18 @@ export function excerptText(shared:string|null|undefined,stem:string,options:str
   const pre=stem.indexOf(sections[0]?.text??"");
   const intro=pre>0?stem.slice(0,pre).trim()
     .replace(/[①-⑳]\s*$/u,"").replace(/[（(]\s*\d+\s*[）)]\s*$/u,"").trim():"";
-  return [shared,intro,condition&&!intro.includes(condition)?condition:"",sections.find(s=>s.part===part)?.text??quote]
+  // A numbered list followed by "填序号" is shared input. An older task
+  // reference can point at its last bullet. Preserve that source span only.
+  let selected=sections.find(s=>s.part===part)?.text??quote;
+  if(parent!==part && /填(?:写)?序号/.test(selected)){
+    const group=sections.filter(s=>s.part.startsWith(parent)&&/^[①-⑳]$/u.test(s.part.slice(parent.length)));
+    const at=group.findIndex(s=>s.part===part);
+    if(at>0&&group.slice(0,at).every(s=>!/[？?＿_]|填(?:写)?序号/.test(s.text))){
+      const first=group[0],start=stem.indexOf(first.text),end=stem.indexOf(selected,start);
+      const mark=stem.lastIndexOf(first.part.slice(-1),start);
+      if(mark>=0&&end>start)selected=stem.slice(mark,end+selected.length);
+    }
+  }
+  return [shared,intro,condition&&!intro.includes(condition)?condition:"",selected]
     .filter(Boolean).join("\n");
 }

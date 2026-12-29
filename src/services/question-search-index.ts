@@ -1,3 +1,4 @@
+import { normalizeQuestionText } from "@/lib/question-bank/task-search";
 import { prisma } from "@/lib/prisma";
 interface DatabaseSync {
   exec(sql: string): void;
@@ -11,8 +12,7 @@ interface DatabaseSync {
 // Derived, local, disposable. QuestionVersion is immutable, only current IDs are indexed.
 let cache: DatabaseSync | undefined;
 const known = new Set<string>();
-export const normalizeQuestionText = (s: string) =>
-  s.normalize("NFKC").replace(/[−–]/g, "-").replace(/\s+/g, " ").trim();
+export { normalizeQuestionText };
 function getIndex() {
   if (!cache) {
     const sqlite = process.getBuiltinModule("node:sqlite") as {

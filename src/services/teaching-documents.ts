@@ -1,4 +1,5 @@
 import path from "node:path";
+import {searchText} from "@/lib/question-bank/task-search";
 import { z } from "zod";
 import * as XLSX from "xlsx";
 import { prisma } from "@/lib/prisma";
@@ -266,6 +267,7 @@ export async function teachingOutline(
       revisions: { orderBy: { revision: "desc" }, take: 1 },
     },
   });
+  const terms = search?.trim().split(/\s+/).map(searchText).filter(Boolean) ?? [];
   let currentDocument = "";
   let parents: { depth: number; title: string; id: string }[] = [];
   const list = rows.flatMap((s) => {
@@ -287,17 +289,13 @@ export async function teachingOutline(
         !current.questions.some((q) => q.questionId === questionId))
     )
       return [];
-    if (
-      search &&
-      ![
-        s.document.title,
-        ...ancestry.map((a) => a.title),
-        current.title,
-        current.body,
-        ...current.tags,
-      ].some((t) => t.includes(search))
-    )
-      return [];
+    if (terms.length) {
+      // Require all terms within one authorized section, including its visible ancestry.
+      const fields = [
+        s.document.title, ...ancestry.map(a=>a.title), current.title, current.body, ...current.tags,
+      ].map(searchText);
+      if (!terms.every(t=>fields.some(f=>f.includes(t)))) return [];
+    }
     return [
       {
         documentId: s.document.id,

@@ -19,6 +19,11 @@ test("两类来源入常驻篮，刷新、交接、生成并自动清空，旧�
    page.once("dialog",d=>d.accept());await tray.getByRole("button",{name:"全部清空"}).click();
    await expect(tray.getByRole("button",{name:"全部清空"})).toBeDisabled();
  }
+ await tray.getByLabel("检索全部题源").fill("合成专用检索词"+id+" 解释 ?理由 -电极");
+ await tray.getByRole("button",{name:"全库查题"}).click();
+ await expect(tray.getByText(/解释 · 设问/).first()).toBeVisible();
+ await expect(tray.getByRole("link",{name:"核对原题"}).first()).toHaveAttribute("href",/checkNo=1/);
+ await tray.getByRole("button",{name:"回到篮中"}).click();
  await tray.getByLabel("检索全部题源").fill("合成专用检索词"+id);
  await tray.getByRole("button",{name:"全库查题"}).click();
  await tray.getByRole("button",{name:"整题入篮",exact:true}).first().click();

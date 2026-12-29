@@ -10,7 +10,7 @@ import {
 import { runDiarizeTask } from "@/lib/diarize-runner";
 import { analyzeClassroomTranscript } from "@/services/classroom-transcript-service";
 import { ServiceError } from "@/services/service-error";
-import { getSessionRecording } from "@/services/student-media-service";
+import { getSessionRecording, recordedText } from "@/services/student-media-service";
 import { readStudentMedia } from "@/services/student-media-storage";
 
 type TaskLink = { segmentIndex: number; taskId: string };
@@ -70,7 +70,7 @@ export async function processSessionRecording(
   const transcribeOnly = options.transcribeOnly ?? (!options.analyze && !builtinEnabled());
   if (!transcribeOnly && !options.analyze) requireBuiltin();
   const recording = await getSessionRecording(recordingId, db);
-  if (recording.status === "review_pending" || recording.status === "completed") return recording;
+  if (recording.transcriptDraft?.status === "confirmed" || recording.status === "review_pending" || recording.status === "completed") return recording;
   if (transcribeOnly && recording.status === "transcribed") return recording;
   if (recording.receivedSegments !== recording.totalSegments || recording.status === "receiving") {
     throw new ServiceError("录音分片尚未收齐，不能开始处理", 409);
@@ -88,7 +88,7 @@ export async function processSessionRecording(
   const taskLinks = new Map(readTaskLinks(recording.diarizeTaskIds).map((link) => [link.segmentIndex, link]));
   const transcriptParts: string[] = [];
   try {
-    const cached = await db.recordingTranscript.findUnique({ where: { recordingId } });
+    const cached = await recordedText(recording,db);
     if (!cached) {
       for (const segment of recording.segments) {
         const previous = taskLinks.get(segment.segmentIndex);
@@ -103,7 +103,15 @@ export async function processSessionRecording(
       }
     }
     const transcript = cached?.transcript ?? transcriptParts.join("\n\n");
-    if (!cached) await db.recordingTranscript.create({ data: { recordingId, transcript } });
+    if (cached?.source!=="recording") {
+      const saved=await db.recordingTranscript.upsert({where:{recordingId},create:{recordingId,transcript},update:{}});
+      if (!saved.transcript.trim()) {
+        const filled = await db.recordingTranscript.updateMany({
+          where:{recordingId,transcript:saved.transcript}, data:{transcript}
+        });
+        if (!filled.count) throw new ServiceError("录音转写已更新，请重新读取",409);
+      } else if (saved.transcript!==transcript) throw new ServiceError("录音转写已更新，请重新读取",409);
+    }
     if (transcribeOnly) {
       await db.sessionRecording.update({ where: { id: recordingId }, data: { status: "transcribed" } });
       return getSessionRecording(recordingId, db);

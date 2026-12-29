@@ -10,7 +10,6 @@ import { termKey } from "@/lib/question-bank/annotation-terms";
 import { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
 import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
 import {
-  presplitBlock,
   type ParsedQuestionCandidate,
 } from "@/lib/question-bank/paper-parser";
 import type { StoredMaterialPagesMeta as Paper } from "./question-capture-service";
@@ -18,7 +17,7 @@ import { readIntakePage } from "./qwen-intake-runner";
 import { studentCrop } from "./question-asset-storage";
 import { reviewKey } from "./shared-candidate-search";
 
-const no = z.union([z.int().positive(), z.string().trim().min(1).max(80)]);
+const no = z.union([z.int().positive(), z.string().trim().min(1).max(80)]).describe("助教指定的卷内唯一标识。分节重号时分别命名，不能只用印刷题号");
 const page = z.int().positive();
 const coord = z.number().min(0).max(1000);
 const region = z.strictObject({
@@ -37,6 +36,8 @@ const description = {
 const draft = z.strictObject({
   ...description,
   no,
+  rawLabel: words.max(80).optional().describe("原件上的印刷编号，可重复"),
+  sectionTitle: words.max(160).optional().describe("原件分节或专题名"),
   regions: z
     .array(region)
     .min(1)
@@ -71,6 +72,7 @@ const row = z.strictObject({
     .describe("有多个设问时按 review 中的 T 编号交回"),
 });
 const review = z.strictObject({
+  archiveNote: words.max(400).optional().describe("仅作参考资料时交回用途说明，不建题。与 expected 二选一"),
   now: z
     .boolean()
     .optional()
@@ -80,7 +82,7 @@ const review = z.strictObject({
     .array(no)
     .nonempty()
     .optional()
-    .describe("整卷题号清单，按原序，含未交回题"),
+    .describe("整卷唯一标识清单，按助教确定的顺序，含未交回项"),
 });
 const pageArgs = z.strictObject({
   page: page.optional(),
@@ -100,6 +102,8 @@ const directory = z.strictObject({
 });
 export type ReadingHints = {
   coordinator?:boolean;
+  batch?:boolean;
+  host?: { read: Set<number>; keys: Set<number> };
   answerStart?: number;
   // Local, source-matched page numbers may repair a completely empty index.
   checkedNumbers?: string[][];
@@ -193,9 +197,8 @@ export function paperDesk(
   });
   const inspectPages = new Set(state?.inspectPages ?? hints.inspectPages ?? []);
   const raster = new Set(state?.rasterPages ?? hints.rasterPages ?? []);
-  const checkedOnce = new Set<string>();
-  const seen = new Set(state?.read);
-  const keys = new Set(state?.sourcePages);
+  const seen = hints.host?.read ?? new Set(state?.read);
+  const keys = hints.host?.keys ?? new Set(state?.sourcePages);
   let delegated = state?.delegated ?? 0;
   const tools = [
     tool(
@@ -215,7 +218,7 @@ export function paperDesk(
     tool("preview", "回看某题实际裁图，核对边界与公式", preview),
     tool(
       "review",
-      "查看草稿、版本、缺题与设问编号。通读后登记整卷题号 expected",
+      "查看草稿、版本和缺件。用 expected 登记自主确定的条目标识顺序",
       review,
     ),
     tool(
@@ -232,14 +235,15 @@ export function paperDesk(
       received: meta.questions.length,
       delivered: a?.delivered.length ?? 0,
       missing,
-      complete:
+      archiveNote: a?.archiveNote,
+      complete: !!a?.archiveNote || (
         !!a?.expected.length &&
         (!a.catalog ||
           Object.keys(a.catalog).length ===
             meta.pages.length + (peer?.pages.length ?? 0)) &&
         !missing.length &&
         a.delivered.length === meta.questions.length &&
-        seen.size === meta.pages.length,
+        seen.size === meta.pages.length),
       delegated,
     };
   };
@@ -252,7 +256,7 @@ export function paperDesk(
   ) {
     const next = structuredClone(meta);
     const intake = (next.intake ??= {});
-    intake.layout = { by: "qwen", kind: "agent" };
+    intake.layout = { by: hints.host ? "agent" : "qwen", kind: "agent" };
     const a = (intake.agentPaper ??= {
       expected: [],
       delivered: [],
@@ -291,7 +295,7 @@ export function paperDesk(
     }
     next.needsManualRegion = next.questions.some((q) => q.requiresManualCrop);
     next.manualRegionReason =
-      "千问自主录卷，题面、公式、图和答案仍需对照原件。";
+      "助教自主录卷，题面、公式、图和答案仍需对照原件。";
     await save(next, nos);
     meta = next;
   }
@@ -361,6 +365,7 @@ export function paperDesk(
   }
   async function submit(d: z.infer<typeof draft>) {
     const n = String(d.no);
+    check(!meta.intake?.agentPaper?.archiveNote, "已仅归档。需要收题时先用 review 登记新的 expected");
     if(d.brief||d.keywords||d.issue)check(permittedIntakeText(JSON.stringify([d.brief,d.keywords,d.issue])),"请移除简述中的个人信息");
     check(
       isSafeNo(n) &&
@@ -391,32 +396,16 @@ export function paperDesk(
       "跨页题请按页码顺序交回",
     );
     const prior = find(n);
-    // Preserve inline options if moving them out of the stem would lose any
-    // non-formatting character, split a subpart or change their order.
-    const inline = d.options?.length ? undefined : presplitBlock(d.stem);
-    const compact = (s: string) => s.replace(/[．、]/g, ".").replace(/\s/g, "");
-    const separate =
-      inline &&
-      !!inline.stemText &&
-      inline.options.length >= 2 &&
-      inline.options.every((o, i) =>
-        o.startsWith(String.fromCharCode(65 + i) + "."),
-      ) &&
-      compact(inline.stemText + inline.options.join("")) === compact(d.stem);
     const q: ParsedQuestionCandidate = {
       qSeq: prior?.qSeq ?? meta.questions.length + 1,
       questionNo: n,
-      rawLabel: n,
-      sectionIdx: 0,
-      sectionTitle: null,
-      stemText: separate ? inline.stemText : d.stem,
+      rawLabel: d.rawLabel ?? prior?.rawLabel ?? n,
+      sectionIdx: prior?.sectionIdx ?? 0,
+      sectionTitle: d.sectionTitle ?? prior?.sectionTitle ?? null,
+      stemText: d.stem,
       sharedStemText: d.shared || null,
       hasSharedStem: !!d.shared,
-      options: (separate ? inline.options : (d.options ?? [])).map((o, i) =>
-        i < 26 && !/^[A-Z][.．、:：)）\s]/.test(o)
-          ? String.fromCharCode(65 + i) + ". " + o
-          : o,
-      ),
+      options: d.options ?? [],
       pageStart,
       pageEnd,
       hasCrossPage: pageEnd > pageStart,
@@ -429,8 +418,9 @@ export function paperDesk(
       analysisText: null,
       analysisStatus: "pending_supplement",
     };
-    // Ask the reader once to look again. An actual repeated question can still be handed in.
-    if(d.brief&&!checkedOnce.has(n)){
+    // A repeated passage may be intentional. Save the draft and return the observation.
+    let warning: string | undefined;
+    if(d.brief){
       const normal=(item:ParsedQuestionCandidate)=>[item.sharedStemText,item.stemText,...item.options].join("").normalize("NFKC")
         .replace(/\s/g,"").replace(/△/g,"Δ").replace(/[。，,]/g,"");
       const signature=normal(q);
@@ -439,10 +429,8 @@ export function paperDesk(
         const rec=meta.intake?.agentPaper?.catalog?.[pageKey(ix+1,false)];
         return rec?.questions.includes(n)&&!rec.answers.includes(n)&&!regions.some(r=>r.page===ix+1)?[ix+1]:[];
       });
-      if(repeated||absent.length){
-        checkedOnce.add(n);
-        throw new Correction((repeated?"与已录的第 "+repeated.questionNo+" 题同文。":"目录中还有第 "+absent.join("、")+" 页。")+"请看原页复核，修正后再提交。原件确实如此可保留并注明 issue。");
-      }
+      if(repeated) warning="与已录的 "+repeated.questionNo+" 同文，请核对是否刻意重复。";
+      else if(absent.length) warning="旧目录另列第 "+absent.join("、")+" 页，请按原件判断是否属于本条。";
     }
     if (
       prior &&
@@ -487,6 +475,7 @@ export function paperDesk(
         no: n,
         revision: version(q),
         received: true,
+        warning,
         check: d.figure ? "请用 preview 复核裁图" : undefined,
       }),
     ];
@@ -504,9 +493,10 @@ export function paperDesk(
         expected.every(isSafeNo) &&
           new Set(expected).size === expected.length &&
           meta.questions.every((q) => expected.includes(q.questionNo)),
-        "题号需唯一且覆盖全部草稿。请核对题号清单",
+        "条目标识需唯一并覆盖已有草稿。不同章节的印刷题号可重复，请给它们不同标识",
       );
       await change([], (_, a) => {
+        delete a.archiveNote;
         a.expected = expected;
       });
     }
@@ -532,6 +522,8 @@ export function paperDesk(
         read: [...seen],
         questions: meta.questions.map((q) => ({
           no: q.questionNo,
+          rawLabel: q.rawLabel,
+          sectionTitle: q.sectionTitle,
           revision: version(q),
           regions: q.regions.map((r) => {
             const p = meta.pages[(r.page ?? q.pageStart) - 1];
@@ -674,11 +666,22 @@ export function paperDesk(
           ),
         };
       }
-      if (name === "catalog" && scope)
+      if (name === "catalog" && scope && !hints.coordinator)
         return { content: await saveIndex(args, scope.answer, scope.pages) };
       if (name === "draft") return { content: await submit(draft.parse(args)) };
       if (name === "review") {
         const r = review.parse(args);
+        if (r.archiveNote) {
+          check(!r.expected && !meta.questions.length && !meta.intake?.agentPaper?.delivered.length,
+            "仅归档不清空已交回的草稿。请先核对已有内容。");
+          check(seen.size === meta.pages.length && !!seen.size, "请先通读原件再说明归档用途");
+          check(permittedIntakeText(r.archiveNote), "说明中不能包含个人信息");
+          await change([], (next,a) => {
+            a.archiveNote=r.archiveNote;
+            a.expected=[];
+            next.manualRegionReason="仅归档 · "+r.archiveNote;
+          });
+        }
         return { content: await inspect(r.expected?.map(String), r.full) };
       }
       if (name === "deliver")
@@ -723,7 +726,8 @@ export function paperDesk(
   }
   return {
     coordinator:hints.coordinator,
-    tools,
+    batch: hints.batch === true,
+    tools:hints.coordinator ? tools.filter(t=>t.name!=="catalog") : tools,
     async recoverEmptyIndex() {
       const numbers = hints.checkedNumbers;
       const current = meta.intake?.agentPaper;

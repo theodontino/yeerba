@@ -36,6 +36,27 @@ const cleanup = {
 async function ingestTestPaper(input: Parameters<typeof ingestSourceMaterial>[0]) {
   const ing = await ingestSourceMaterial(input);
   cleanup.materialIds.push(ing.material.id);
+  // The original is only a source. Define the synthetic agent's three
+  // choices explicitly; no parser or automatic subquestion split is needed.
+  if (input.mimeType.includes("wordprocessingml")) {
+    const material = await prisma.sourceMaterial.findUniqueOrThrow({where:{id:ing.material.id}});
+    const meta = JSON.parse(material.pagesJson);
+    const shared = "工业上以黄铁矿（FeS₂）为原料制备 H₂SO₄ 的流程如图所示：";
+    const items = [
+      ["1","下列气体中属于酸性氧化物的是","B","SO₂ 能与碱反应生成亚硫酸盐和水。"],
+      ["15(1)","写出沸腾炉中煅烧 FeS₂ 的化学方程式。","4FeS₂ + 11O₂ ==高温== 2Fe₂O₃ + 8SO₂","硫元素被氧化为 +4 价。"],
+      ["15(2)","吸收塔中为何用 98.3% 浓硫酸吸收 SO₃ 而不用水？","防止形成酸雾，提高吸收效率","SO₃ 与水放热易形成酸雾。"],
+    ];
+    meta.questions=items.map(([number,stemText,answerText,analysisText],index)=>({
+      questionNo:number,rawLabel:number,qSeq:index+1,sectionIdx:0,sectionTitle:null,
+      stemText,sharedStemText:index?shared:null,hasSharedStem:index!==0,
+      options:index?[]:["A. CO","B. SO₂"],answerText,analysisText,analysisStatus:"complete",
+      pageStart:1,pageEnd:1,hasCrossPage:false,regions:[],diagramRefs:index?Object.keys(meta.embeddedImageAssetMap??{}):[],
+      visualCount:index?1:0,hasLeakMarkers:false,reviewRequired:true,
+    }));
+    meta.review={sequence:items.map(([no])=>no),saved:items.map(([no])=>no)};
+    await prisma.sourceMaterial.update({where:{id:material.id},data:{pagesJson:JSON.stringify(meta)}});
+  }
   return ing;
 }
 
@@ -537,7 +558,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     expect(await prisma.questionSourceAppearance.count({ where: { materialId: ing.material.id } })).toBe(3);
   });
 
-  it("records needs_manual_region in failedSlots when source material requires manual region", async () => {
+  it("requires an agent to provide a region for a bare image and never auto-dispatches it", async () => {
     const suffix = randomUUID().slice(0, 8);
     const { klass, session, activeStudents } = await seedRosterContext(suffix);
     const imgBuf = await makePng(100, 100, { r: 200, g: 200, b: 200 });
@@ -555,11 +576,11 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
       receipts: [{ studentId: activeStudents[0].id, status: "received" }],
     });
 
-    const splitRes = await splitPaperIntakeBatch(batchRes.ledger.batch.id);
-    expect(splitRes.alreadySplit).toBe(false);
-    expect(splitRes.failedCount).toBe(1);
-    expect(splitRes.ledger.batch.status).toBe("split_partial");
-    expect(splitRes.ledger.splitCheckpoint.failedSlots["1"]?.draftId).toBeTruthy();
+    await expect(splitPaperIntakeBatch(batchRes.ledger.batch.id)).rejects.toMatchObject({status:403});
+    const after = await getPaperIntakeLedger(batchRes.ledger.batch.id);
+    expect(after.splitQuestions).toHaveLength(0);
+    expect(after.splitCheckpoint.completedSlots).toEqual({});
+    expect(await prisma.questionSourceAppearance.count({where:{materialId:ing.material.id}})).toBe(0);
   });
 
   it("exposes GET/POST /api/questions/batches and /api/questions/batches/[id] end-to-end", async () => {

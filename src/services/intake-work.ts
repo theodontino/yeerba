@@ -1,9 +1,9 @@
+import {taskSearch} from "@/lib/question-bank/task-search";
 import {intakeCoverage} from "@/lib/question-bank/intake-coverage";
 import { paperDesk, type ReadingHints } from "./paper-desk";
 import { runPaperAgent, type PaperLane } from "./local-paper-agent";
-import { readOriginalPages } from "./qwen-page-reader";
+import { blockProgramIntake } from "./intake-policy";
 import { randomUUID } from "node:crypto";
-import { proposeStructure, useStructure as applyLayout } from "./paper-structure";
 import { candidateTasks } from "@/lib/question-bank/candidate-tasks";
 import { intakeContentIssue } from "@/lib/question-bank/intake-analysis";
 import { inLocalBatch } from "./intake-batch-receipt";
@@ -37,7 +37,7 @@ type Reservation = {
   controller?: AbortController;
 };
 type Runtime = { active?: Reservation; message?: string; time: number };
-type Delivery = { client: string; revision: string; until: number };
+type Delivery = { client: string; revision: string; until: number; desk?: NonNullable<ReadingHints["host"]> & {peerRevision?:string} };
 const host = globalThis as typeof globalThis & {
   stIntakeWork?: Map<string, Runtime>;
   stIntakeDirect?: Map<string, Delivery>;
@@ -46,9 +46,10 @@ const host = globalThis as typeof globalThis & {
 const grants = (host.stIntakeDirect ??= new Map<string, Delivery>());
 // Only the uploading MCP process can read a new delivery. No reusable host
 // secret is stored in the material. Editing or re-sharing invalidates it.
-export function registerDelivery(id: string, client: string, revision: string) {
+export function registerDelivery(id: string, client: string, revision: string, self?: {peerRevision?:string}) {
   for (const [key, d] of grants) if (d.until < Date.now()) grants.delete(key);
-  grants.set(id, { client, revision, until: Date.now() + 12 * 60 * 60_000 });
+  grants.set(id, { client, revision, until: Date.now() + 12 * 60 * 60_000,
+    desk: self && {...self,read:new Set(),keys:new Set()} });
 }
 function canResume(id: string, client: string | undefined, revision: string) {
   const grant = grants.get(id);
@@ -176,7 +177,8 @@ async function queue(id: string, external: boolean, client?: string) {
   const paper=meta.intake?.agentPaper;
   if (paper) progress.agentPaper={read:paper.read.length,pages:meta.pages.length,delegated:paper.delegated,expected:paper.expected.length,
     missing:paper.expected.filter(n=>!paper.delivered.includes(n))};
-  if (paper && !taken.length && !meta.review?.saved?.length && !meta.intake?.notes &&
+  if (paper?.archiveNote) progress.archiveNote=paper.archiveNote;
+  if (paper && !paper.archiveNote && !taken.length && !meta.review?.saved?.length && !meta.intake?.notes &&
     (!paper.expected.length || (paper.catalogSize != null && Object.keys(paper.catalog ?? {}).length !== paper.catalogSize) || paper.expected.some(n=>!paper.delivered.includes(n)) ||
      paper.delivered.length!==meta.questions.length || paper.read.length!==meta.pages.length))
     progress.layout="千问自主录卷 · 已收 "+meta.questions.length+" 题，已交回 "+paper.delivered.length+" 题";
@@ -280,8 +282,8 @@ async function persist(batch: Queue, active: Reservation, nos: string[]) {
 // Look up the same task the model saw. A label without a matching quote
 // cannot turn a different subpart (or an option) into a writing exercise.
 function findInBatch(batch: Queue, query: string, offset = 0, limit = 10) {
-  const normalized = (s: string) => s.normalize("NFKC").replace(/\s/g, "").toLowerCase();
-  const key = normalized(query);
+  const key = query.trim();
+  const clauses=taskSearch(key,batch.aliases);
   if (!key) throw new ServiceError("请填写考法或题面关键词", 400);
   const results = [];
   // Manual notes prevent automatic re-labelling, but must not hide the
@@ -306,7 +308,7 @@ function findInBatch(batch: Queue, query: string, offset = 0, limit = 10) {
         contentIssue: batch.progress.layout || intakeContentIssue(q) || row.gaps.find(g => /缺图|公式待补|跨页范围|同卷重题|未定位题面|识别截断/.test(g)),
         solution: answerHint({draft:row.solution, held:row.answerHolds}),
       },
-      key,
+      key, clauses,
     )) {
       const { annotations, ...hit } = item;
       if (annotations.every((l) => permittedIntakeText(l.tag))) results.push(hit);
@@ -318,7 +320,7 @@ function findInBatch(batch: Queue, query: string, offset = 0, limit = 10) {
     title: batch.original.title,
     revision: batch.revision,
     matches: results.length,
-    items: results.slice(offset, offset + count),
+    items: results.sort((a,b)=>b.score-a.score).slice(offset, offset + count),
     nextOffset: results.length > offset + count ? offset + count : null,
     layout: batch.progress.layout,
     held,
@@ -345,6 +347,7 @@ export async function startIntakeWork(
   hints: ReadingHints = {},
   lane?: PaperLane,
 ) {
+  if ((infer === runLocalIntakeModel && hints.coordinator !== true) || hints.coordinator === false || hints.checkedNumbers || hints.host) blockProgramIntake();
   let start = await queue(id, false);
   if (start.revision !== revision) throw changed();
   if (await inLocalBatch(id)) throw new ServiceError("本机批次已接收这份材料，不必重复提交。", 409);
@@ -365,6 +368,9 @@ export async function startIntakeWork(
     !start.meta.review?.saved?.length && !start.meta.intake?.notes && start.meta.pageRasterAssetIds.length>0;
   if (start.meta.intake?.agentPaper && !autonomous)
     throw new ServiceError("草稿已由教师接手，请在当前题目中核对，已保存内容不会重拆。",409);
+  // Do not convert an old catalog into a binding assignment or fall back to rule-driven layout.
+  if (start.meta.intake?.agentPaper?.catalog || (!autonomous && (layout || infer === runLocalIntakeModel)))
+    blockProgramIntake();
   const active = reserve(id, "local", revision, []);
   active.locating = !!layout;
   return async function execute() {
@@ -389,8 +395,6 @@ export async function startIntakeWork(
           active.expires = Date.now() + ttl;
           active.phase = phase;
         };
-        const vision = infer === runLocalIntakeModel && start.original.mimeType !==
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         const peerRevision = peer ? reviewKey(peer.pagesJson) : undefined;
         if (autonomous) {
           if (peer && peer.sha256!==other?.sha256) throw changed();
@@ -400,7 +404,7 @@ export async function startIntakeWork(
             check(s);
             active.expires=Date.now()+30*60_000;
           };
-          phase("千问按页建目录，续接未完成的题目");
+          phase("千问自主阅读和组织原卷");
           const desk=paperDesk(start.meta,companion,peerRevision,start.aliases,async (next,nos)=>{
             phase(active.phase??"保存单题");
             if (other) {
@@ -410,7 +414,7 @@ export async function startIntakeWork(
             const saved={...start,meta:next};
             await persist(saved,active,nos);
             start=saved;
-          },phase,hints);
+          },phase,{...hints, coordinator:true});
           const timer=setInterval(()=>runtime(id),60_000);
           try {
             await runPaperAgent(desk,controller.signal,id,lane);
@@ -418,41 +422,11 @@ export async function startIntakeWork(
             clearInterval(timer);
           }
           const status=desk.status();
+          if (status.archiveNote) return finish(id,active,"仅归档 · "+status.archiveNote);
           const summary="已收 "+status.received+" 题 · 已完成整理 "+status.delivered+" 题 · 派出 "+status.delegated+" 次单题任务";
           return finish(id,active,status.complete?summary:summary+"，仍有页面或题目未交齐，可继续录入。");
         }
-        const draft = start.meta.pageDraft ?? { original: [], answers: [], peerRevision };
-        if (draft.peerRevision !== peerRevision) throw changed();
-        const savePage = async () => {
-          start.meta.layoutPending = true;
-          start.meta.pageDraft = draft;
-          await persist(start, active, []);
-        };
-        const pages = vision ? await readOriginalPages(start.meta,
-          n => check("读原卷第 " + n + " / " + start.meta.pages.length + " 页"), draft.original, savePage) : undefined;
-        const answers = vision && companion ? await readOriginalPages(companion,
-          n => check("读配套卷第 " + n + " / " + companion.pages.length + " 页"), draft.answers, savePage) : undefined;
-        check("按原页拆题、匹配答案");
-        const plan = await proposeStructure(
-          pages ? { ...start.meta, pages } : start.meta,
-          answers && companion ? { ...companion, pages: answers } : companion,
-        );
-        check("保存拆题与配对结果");
-        const saved = await applyLayout(id, start.revision, plan, true, peerRevision,
-          pages, 0, answers);
-        if (!("revision" in saved) || !saved.revision) throw changed();
-        const grant = grants.get(id);
-        if (grant?.revision === start.revision) grant.revision = saved.revision;
-        active.revision = saved.revision;
-        active.expires = Date.now() + ttl;
-        start = await queue(id, false);
-        if (start.revision !== active.revision) throw changed();
-        if (!start.ready.length && !start.solveOnly.length)
-          return finish(
-            id,
-            active,
-            plan.kind === "reference" ? "仅参考资料，未作为练习。" : "已按原页拆题，请核对待补项。",
-          );
+        blockProgramIntake();
       } catch (error) {
         const cause = error instanceof IntakeTimeout ? "模型超时"
           : error instanceof SyntaxError ? "返回内容不完整"
@@ -546,7 +520,51 @@ export async function startIntakeWork(
   };
 }
 
-export type IntakeContext = { coordinator?:boolean; client?: string; schedule?: (work: () => Promise<void>) => void };
+// Same working surface for a teacher-designated host and the local Qwen agent.
+// Access belongs to the connection that supplied these files, not to every
+// client with read access to a shared candidate.
+async function hostDesk(batch: Queue, input: IntakeWorkRequest, client?: string) {
+  const { id, meta, revision } = batch;
+  const grant = grants.get(id);
+  if (!grant?.desk || !canResume(id, client, revision))
+    throw new ServiceError("仅可整理本连接用 self 交付的原件。", 403);
+  if (runtime(id)?.active || await inLocalBatch(id)) throw changed();
+  if (meta.pageDraft || meta.intake?.agentPaper?.catalog || meta.intake?.notes ||
+    meta.review?.shared || meta.review?.sequence || meta.review?.saved?.length ||
+    meta.review?.proposal || meta.review?.adopted || !meta.pageRasterAssetIds.length)
+    throw changed();
+  const tool = input.tool ?? "help";
+  const params = input.params ?? {};
+  const editing = tool === "draft" || tool === "deliver" || (tool === "review" && ("expected" in params || "archiveNote" in params));
+  if (editing && input.revision !== revision) throw changed();
+  const peerId = meta.review?.companion?.id;
+  const peer = peerId ? await prisma.sourceMaterial.findUnique({where:{id:peerId},select:{pagesJson:true}}) : null;
+  const peerRevision = peer ? reviewKey(peer.pagesJson) : undefined;
+  if (peerRevision !== grant.desk.peerRevision) throw changed();
+  const active = reserve(id, "agent", revision, []);
+  try {
+    const desk = paperDesk(meta, peer ? parseStoredMaterialMeta(peer.pagesJson) : undefined,
+      peerRevision, batch.aliases, async (next, nos) => {
+        if (peerId) {
+          const row = await prisma.sourceMaterial.findUnique({where:{id:peerId},select:{pagesJson:true}});
+          if (!row || reviewKey(row.pagesJson) !== peerRevision) throw changed();
+        }
+        batch.meta = next;
+        await persist(batch,active,nos);
+      }, () => {}, {coordinator:true, host:grant.desk});
+    const info = () => ({materialId:id, revision:batch.revision, ...desk.status(), formalWrites:0});
+    if (tool === "help") return {...info(), assignment:desk.assignment,
+      tools:desk.tools,
+      next:"按需阅读原件，自定结构及卷内唯一标识。更新时传回最新 revision，draft 修订另传题目版本。"};
+    const response = await desk.call(tool,params);
+    return {...info(), ...response};
+  } finally {
+    finish(id,active,"助教自主录卷，原件和草稿已保留。");
+  }
+}
+
+
+export type IntakeContext = { batch?:boolean; client?: string; schedule?: (work: () => Promise<void>) => void };
 export async function workQuestionIntake(input: IntakeWorkRequest, context: IntakeContext = {}) {
   const { materialId: id, action, results, ticket } = input;
   if (action === "suggest") {
@@ -558,6 +576,7 @@ export async function workQuestionIntake(input: IntakeWorkRequest, context: Inta
   if (action==="find" && canReadBank() && input.query?.trim() && (!context.client || grants.get(id)?.client!==context.client))
     return searchSharedTasks(input.query,input.offset??0,Math.min(20,input.limit??10),undefined,id);
   const batch = await queue(id, true, context.client);
+  if (action === "desk") return hostDesk(batch,input,context.client);
   const { progress, ready, meta, revision } = batch;
   const current = runtime(id)?.active;
   if (current?.source === "agent" && current.revision !== revision)
@@ -582,11 +601,11 @@ export async function workQuestionIntake(input: IntakeWorkRequest, context: Inta
     }
     if (!context.schedule) throw new ServiceError("当前宿主不支持本机任务", 409);
     if (!active && (ready.length || batch.solveOnly.length || progress.layout))
-      context.schedule(await startIntakeWork(id, revision, input.limit ?? 500,undefined,{coordinator:context.coordinator}));
+      context.schedule(await startIntakeWork(id, revision, input.limit ?? 500,undefined,{coordinator:true,batch:context.batch}));
     return status();
   }
   if (action === "take") {
-    if (progress.layout) return { ...status(), notice: progress.layout + "，请先用 local 按原页拆题配答案。" };
+    if (progress.layout) return { ...status(), notice: "请用 desk 读取原件，教师指定千问时才用 local。" };
     if (active || localBatch || !ready.length) return status();
     const items = ready.slice(0, Math.min(5, input.limit ?? 3));
     const shared = reserve(

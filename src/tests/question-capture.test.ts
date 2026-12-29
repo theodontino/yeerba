@@ -172,15 +172,24 @@ describe("question-capture & chem-qb import", () => {
     expect(pixels[Math.ceil(mask.y+1-10)*500+Math.ceil(mask.x+1-20)]).toBe(255);
     expect(createHash("sha256").update(source).digest("hex")).toEqual(digest);
   });
-  it("从旧题库归档的 PDF 原件恢复候选，保留来源并防止重复导入清空教师修订",async()=>{
+  it("旧 PDF 只恢复原页，助教提交后保留来源并防止重复导入清空教师修订",async()=>{
     assertSafeTestDatabaseUrl();
     const buffer=buildTestPdf([["1 填空题","合成旧卷校验","2 解答题","第二题测试"].map((text,i)=>({x:60,y:740-32*i,text}))]);
     const mimeType="application/pdf";
     const file=await storeQuestionAsset(buffer,"source_material",mimeType);
     const row=await prisma.sourceMaterial.create({data:{fileAssetId:file.id,title:"合成旧资料",mimeType,sha256:file.sha256,sourceKind:"chem_qb_import"}});
     const initial=await updateReview(row.id,{action:"prepare",revision:reviewKey("[]")});
-    expect(initial.count).toBe(2);
-    await updateReview(row.id,{action:"edit",revision:initial.revision,items:[{questionNo:"1",stemText:"合成旧卷校验修订",answerText:null,analysisText:null,options:[]}]});
+    expect(initial.count).toBe(0);
+    const {registerDelivery,workQuestionIntake}=await import("@/services/intake-work");
+    registerDelivery(row.id,"test-recovery",initial.revision,{});
+    const desk={operation:"work_question_intake" as const,materialId:row.id,action:"desk" as const};
+    const self={client:"test-recovery"};
+    await workQuestionIntake({...desk,tool:"paper",params:{page:1}},self);
+    const receipt=await workQuestionIntake({...desk,tool:"draft",revision:initial.revision,params:{
+      no:"1",stem:"合成旧卷校验",regions:[{page:1,top:20,bottom:130}],brief:"合成条件"
+    }},self);
+    if (!("revision" in receipt)) throw Error("missing agent receipt");
+    await updateReview(row.id,{action:"edit",revision:receipt.revision,items:[{questionNo:"1",stemText:"合成旧卷校验修订",answerText:null,analysisText:null,options:[]}]});
     const reopened=await ingestSourceMaterial({title:"合成副本",mimeType,buffer});
     expect(reopened.material).toMatchObject({id:row.id,sourceKind:"chem_qb_import",fileAssetId:file.id});
     expect(reopened.parsed.questions[0].stemText).toBe("合成旧卷校验修订");

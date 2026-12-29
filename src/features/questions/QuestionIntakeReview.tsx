@@ -56,40 +56,6 @@ const fail = (error: unknown) => (error instanceof Error ? error.message : "操�
 
 type FreshItem = {no:string;stem:string;answer:string|null;options:number;issue?:string;first:number;last:number};
 
-function ReparsePreview({url, questions}:{url:string;questions: Candidate[]}) {
-  const [preview,setPreview]=useState<FreshItem[]>();
-  const [pending,setPending]=useState(false);
-  const [error,setError]=useState("");
-  const flagged=questions.filter(q=>intakeContentIssue(q));
-  if(!questions.length)return null;
-  async function open() {
-    if(preview){setPreview(undefined);return;}
-    setPending(true);
-    setError("");
-    try{setPreview(await requestJson<FreshItem[]>(url+"?preview=structure"));}
-    catch(e){setError(fail(e));}
-    finally{setPending(false);}
-  }
-  return <section className={styles.reparse} aria-label="重拆对照">
-    <div className={styles.materialLine}>
-      <strong>{flagged.length?"有 "+flagged.length+" 道题需核对拆分或答案位置":"核对原件中的题面、公式与答案"}</strong>
-      <button className={styles.button} type="button" disabled={pending} onClick={open}>
-        {pending?"正在读取原件…":preview?"收起预览":"预览重新拆题"}
-      </button>
-    </div>
-    {error && <p role="alert">{error}</p>}
-    {preview && <>
-      <p>原有 {questions.length} 道 · 重新拆出 {preview.length} 道。仅预览原件中的文字，未重新调用 Qwen，跨页题序可能不同。原有内容和标注保持不变。</p>
-      {preview.map((q,i)=><details key={i}>
-        <summary>{q.no} · 第 {q.first}{q.last!==q.first?`–${q.last}`:""} 页
-          {q.options>0?` · ${q.options} 个选项`:""} · {q.issue || (q.answer?"有答案候选":"未定位答案")}</summary>
-        <div className={styles.intakeWordText}><strong>题面</strong><pre>{q.stem}</pre>
-          {q.answer && <><strong>答案候选</strong><pre>{q.answer}</pre></>}
-        </div>
-      </details>)}
-    </>}
-  </section>;
-}
 const json = { "Content-Type": "application/json" };
 function candidateNotes(question: Candidate, data: ReviewData) {
   const notes: string[] = [];
@@ -120,7 +86,7 @@ export default function QuestionIntakeReview({
   onBrowse,
   onDirty,
 }: {
-  reader: "qwen" | "basic";
+  reader: "qwen";
   materialId: string;
   initialTask?: SharedTaskTarget;
   onClose: () => void;
@@ -273,21 +239,12 @@ export default function QuestionIntakeReview({
   function prepare(answerId?: string) {
     void run(async () => {
       const result = await update({ action: "prepare", answerId, reader });
-      if (reader === "qwen") {
-        await requestJson(url, {
-          method: "POST", headers: { ...json, "x-st-material-source": "local" },
-          body: JSON.stringify({ action: "runLocal", revision: result.revision }),
-        });
-        return "已交本机千问按原页整理。";
-      }
-      return `已识别 ${result.count} 道候选${answerId ? "，已对照题干配对解析" : ""}。请核对公式和配图。`;
+      await requestJson(url, {
+        method: "POST", headers: { ...json, "x-st-material-source": "local" },
+        body: JSON.stringify({ action: "runLocal", revision: result.revision }),
+      });
+      return "已交千问自主读卷。";
     }, true);
-  }
-  function reparse() {
-    void run(async () => {
-      const result = await requestJson<{ questionCount: number }>(url, { method: "POST" });
-      return `已重新识别 ${result.questionCount} 个候选，请逐题核对`;
-    });
   }
   function decide(adopt: boolean) {
     void run(async () => {
@@ -299,11 +256,12 @@ export default function QuestionIntakeReview({
   function share(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const secret = String(new FormData(e.currentTarget).get("secret") ?? "");
+    const shareCrops = new FormData(e.currentTarget).has("shareCrops");
     const stop = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="stop";
     e.currentTarget.reset();
     void run(async () => {
       const shared = !stop && !data?.review?.shared;
-      await update({ action: "share", shared }, secret);
+      await update({ action: "share", shared, shareCrops: shared && shareCrops }, secret);
       return shared ? "已允许接入本库的助教读取本次选题，仍为待核候选。" : "已停止共享。";
     });
   }
@@ -366,16 +324,16 @@ export default function QuestionIntakeReview({
           </p>
         </div>
         {data?.pdf &&
-          !data.review && (!data.layoutPending || reader === "basic") &&
+          !data.review && !data.layoutPending &&
           !data.intake.rows.some((r) => r.hasEdits||r.suggested) &&
           !data.capturedQuestionNos.length && (
             <button
               type="button"
               className={styles.button}
               disabled={busy || dirty || orderChanged}
-              onClick={() => (data.pages.length && reader === "basic" ? reparse() : prepare())}
+              onClick={() => prepare()}
             >
-              {busy ? "处理中…" : reader === "qwen" ? "按原页交给千问" : data.pages.length ? "用基础识别重新拆题" : "处理原件"}
+              {busy ? "处理中…" : "按原页交给千问"}
             </button>
           )}
         {!!data?.captured.length && (
@@ -421,15 +379,13 @@ export default function QuestionIntakeReview({
               disabled={busy || dirty || orderChanged || !peer}
               onClick={() => prepare(peer)}
             >
-              {reader==="qwen" ? "千问读卷并配答案" : "匹配解析并拆题"}
+              {"千问读卷并配答案"}
             </button>
           </div>
         )}
       {data?.questions.length && data.manualRegionReason ? (
         <p role="status">{data.manualRegionReason}</p>
       ) : null}
-      {data?.material.id===materialId && (data.pdf||data.docx) &&
-        <ReparsePreview key={"preview-"+materialId+data.revision} url={url} questions={data.questions}/>}
       {status && (
         <p role="status" className={styles.notice}>
           {status}
@@ -621,6 +577,8 @@ export default function QuestionIntakeReview({
                   内容可能进入外部模型。原件和页图不共享。
                 </p>
                 <form onSubmit={share}>
+                  {!data.review?.shared ? <label><input name="shareCrops" type="checkbox" /> 同时允许按题查看裁图。请先核对框内无作答和个人信息，裁图可能交给外部模型。</label>
+                    : data.review.shareCrops && <small>已允许按题查看裁图，停止共享将同时撤回。</small>}
                   <input
                     name="secret"
                     type="password"
