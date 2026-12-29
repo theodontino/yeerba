@@ -1,4 +1,4 @@
-import {paperCode,itemRefs,paperKinds,type DraftView} from "@/lib/contracts/editable-paper";
+import {paperCode,itemRefs,paperKinds,paperAnswerLabel,type DraftView} from "@/lib/contracts/editable-paper";
 import {imageRefs} from "@/lib/question-bank/paper-images";
 import {loadQuestionImageAsset,renderDocumentFile} from "./bank-word";
 import {ServiceError} from "./service-error";
@@ -27,11 +27,13 @@ export async function printPaper(view:DraftView,mode:"teacher"|"student"){
       images[key]=image.toString("base64");
     }
     const sources=refs.map((s,k)=>[(members[k].locations[0]??"题库原题"),"v"+members[k].version,s.part].filter(Boolean).join(" ")).join(" / ");
+    const warnings=view.issues[index]?.warnings;
     items.push({stem:i.stem,options,images,q_type:i.title,points:i.points,partPoints:i.partPoints,
       section:body.items[index-1]?.section===i.section?"":i.section,
       columns:i.columns,lines:i.lines,spaceStyle:i.spaceStyle,pageBreak:index>0&&i.pageBreak,
       ...(mode==="teacher"?{answer:i.answer,analysis:i.analysis,note:i.note,topNote:i.topNote,
-        source:[i.webRef&&i.kind==="original"?"网页题":paperKinds[i.kind],sources].filter(Boolean).join(" · ")}:{})});
+        source:[i.webRef&&i.kind==="original"?"网页题":paperKinds[i.kind],sources,
+          i.answer.trim()&&paperAnswerLabel(i,view.sources),warnings?.length&&"待核事项　"+warnings.join("、")].filter(Boolean).join(" · ")}:{})});
   }
   return renderDocumentFile("pdf",{mode,items,paperTitle:body.title+(view.paperId?" · "+paperCode(view.paperId):""),minutes:body.minutes,instructions:body.instructions,
     total:body.items.reduce((v,q)=>v+q.points,0),revision:view.revision});

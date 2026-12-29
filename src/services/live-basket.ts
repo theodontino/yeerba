@@ -8,6 +8,7 @@ import {optionLines,imageRefs,imageRoles} from "@/lib/question-bank/paper-images
 import {pinCandidate,readPin,excerptText} from "./picked-candidates";
 import {ServiceError} from "./service-error";
 import {canReadBank} from "./bank-search-entries";
+import {permittedIntakeText} from "@/lib/question-bank/intake-privacy";
 import {unsafeStudentText} from "@/lib/question-bank/student-answer-markers";
 type DB=Prisma.TransactionClient|PrismaClient;
 const ownerKey="local_teacher:tray",basketKey="tray:active";
@@ -22,46 +23,57 @@ async function load(db:DB,revision?:number):Promise<Tray>{
   return JSON.parse(r.selectionJson);
 }
 function requireShared(b:Tray) {
-  if(!b.shared && b.items.length) fail("请老师在试题篮里开启助教接续",403);
+  if(!b.shared && (b.items.length||b.recommended.length)) fail("请老师在试题篮里开启助教接续",403);
 }
 
 // A withdrawn source invalidates its own projection, never the other picks.
 // Only the teacher can replace/remove a stale pick. Publishing still validates every pin.
 export async function readTray(db:DB,actor:Actor){
   const b=await load(db);
-  if(actor==="agent" && !b.shared && b.items.length)
+  if(actor==="agent" && !b.shared && (b.items.length||b.recommended.length))
     return {revision:b.revision,private:true,total:b.items.length,items:undefined};
+  const unavailable=await unavailablePositions(db,b.items,actor);
+  return projectTray(b,actor,unavailable);
+}
+export async function unavailablePositions(db:DB,items:PickRow[],actor:Actor){
   const unavailable:number[]=[];
-  const formal=b.items.filter(i=>!i.candidateRef);
+  const formal=items.filter(i=>!i.candidateRef);
   const readable=actor==="agent"&&!canReadBank()||!formal.length ? [] :
     await db.questionVersion.findMany({
       where:{OR:formal.map(i=>({id:i.versionId,questionId:i.questionId}))},select:{id:true}
     });
   const versions=new Set(readable.map(v=>v.id));
-  for (const [i,item] of b.items.entries()) {
+  for (const [i,item] of items.entries()) {
     if(!item.candidateRef) {
       if(!versions.has(item.versionId)) unavailable.push(i+1);
       continue;
     }
     try {
-      await readPin(db,item.candidateRef,actor==="agent"?"agent":"publish");
+      const pin=await readPin(db,item.candidateRef,actor==="agent"?"agent":"publish");
+      if(actor==="agent")item.target=pin.target;
     } catch (e) {
       if (!(e instanceof ServiceError) || ![403,404,409].includes(e.status)) throw e;
       unavailable.push(i+1);
     }
   }
+  return unavailable;
+}
+export const pickRevision=(row:Pick<PickRow,"key"|"versionId">)=>JSON.stringify([row.key,row.versionId]);
+function projectTray(b:Tray,actor:Actor,unavailable:number[]) {
   if(actor==="teacher") {
     if(unavailable.length) b.items=b.items.map((item,i)=>unavailable.includes(i+1)
       ? {...item,warning:"来源有变化，生成前请核对并重新选入或移出。"+item.warning} : item);
     return b;
   }
-  const order=new Map(b.recommended.map((item,i)=>[item.key,i+1]));
+  const order=new Map(b.recommended.map((item,i)=>[pickRevision(item),i+1]));
   return {
     revision:b.revision,title:b.title,total:b.items.length,recommendedCount:b.recommended.length,
     unavailablePositions:unavailable,
     ...(unavailable.length?{notice:"部分来源已变更或撤回，仅返回其位置。原篮未改动，请老师核对后再生成。"}:{}),
-    items:b.items.flatMap(({key,reason,location,part,warning,stem},i)=>unavailable.includes(i+1)?[]:
-      [{key,position:i+1,initialPosition:order.get(key),reason,location,part,warning,quote:stem.slice(0,140)}])
+    items:b.items.flatMap(({key,reason,location,part,warning,stem,target,questionId,versionId,candidateRef},i)=>
+      unavailable.includes(i+1)?[]:[{key,position:i+1,initialPosition:order.get(pickRevision({key,versionId})),
+        reason,location,part,warning,quote:stem.slice(0,140),target,
+        ...(!candidateRef?{questionId,versionId}:{})}])
   };
 }
 export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor):Promise<PickRow>{
@@ -124,7 +136,7 @@ export function pickItem(p:PickRow){
       title:p.type,answer:p.answer,analysis:p.analysis,note:p.reason});
   }
   return paperItem.parse({kind:p.part?"excerpt":"bank",sources:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
-    ...(p.part?{stem:p.stem,options:p.options,answer:""}:{}),title:p.type,note:p.reason});
+    ...(p.part?{stem:p.stem,options:p.options,answer:p.answer}:{}),title:p.type,note:p.reason});
 }
 type Create=(tx:Prisma.TransactionClient,b:Tray)=>Promise<DraftView>;
 export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?:Create,fromDraft?:PickRow[]){
@@ -152,7 +164,7 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
    if(b.revision!==p.expectedRevision)fail("试题篮已更新，保留了另一处的修改");
    if(actor==="agent")requireShared(b);
    let {items,recommended,shared}=b;
-   let title=p.title??b.title,generated:string|undefined;
+   let title=actor==="agent"&&(items.length||recommended.length)?b.title:p.title??b.title,generated:string|undefined;
    if(p.action==="fromDraft"&&fromDraft)added.push(...fromDraft);
    if(p.action==="reset"){items=[];recommended=[];shared=false;title=empty().title}
    if(p.action==="restore"){
@@ -162,13 +174,21 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
      ({items,shared,title,recommended}=await load(tx,prev));
    }
    if(p.action==="share")shared=!!p.shared;
+   if(p.action==="decision"){
+     if(!p.decision)return fail("请指定一条推荐和取舍理由",400);
+     const {key,note}=p.decision;
+     if(!recommended.some(r=>r.key===key))return fail("推荐已变化，请刷新试题篮");
+     if(note && (unsafeStudentText(note)||!permittedIntakeText(note)))return fail("取舍理由请勿填写学生信息或答案",400);
+     const record=(r:PickRow)=>r.key===key?{...r,decisionNote:note||undefined}:r;
+     recommended=recommended.map(record);
+   }
    if(p.action==="generate"){
      if(!items.length||!create)return fail("请先选题");
      const result=await create(tx,{...b,title});generated=result.draftId;
      if(p.clear!==false){items=[];shared=false;recommended=[];title=empty().title}
    }
    if(p.action==="add"&&!added.length)return fail("没有选题",400);
-   if(actor==="agent"&&!items.length)shared=true;
+   if(actor==="agent"&&!items.length&&!recommended.length)shared=true;
    const map=new Map(items.map(x=>[x.key,x]));
    for(const it of added)if(!map.has(it.key))map.set(it.key,it);
    if(p.action==="arrange"){
@@ -181,8 +201,7 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
      for(const it of added)if(!first.has(it.key))first.set(it.key,it);
      recommended=[...first.values()].slice(0,100);
    }
-   if(!items.length){recommended=[];shared=false}
-   const next:Tray={title,revision:b.revision+1,items,recommended,shared,generated,canRestore:!items.length&&b.items.length>0};
+   const next:Tray={title,revision:b.revision+1,items,recommended,shared,generated,canRestore:!items.length&&(b.items.length>0||b.canRestore)};
    const selectionJson=JSON.stringify(next);
    await tx.questionBasketRevision.create({data:{ownerKey,basketKey,title,requestKey,requestHash,revision:next.revision,
      selectionJson,contentHash:hash([next.revision,selectionJson])}});

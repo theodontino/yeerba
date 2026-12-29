@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from "react";
 import {BookOpen,ChevronLeft,ChevronRight,Copy,FilePlus2,Files,History,Plus,Redo2,Save,Search,ShoppingBasket,Undo2,X} from "lucide-react";
 import {type PickRow,type Tray} from "@/lib/contracts/live-basket";
 import {requestJson} from "@/lib/api-client";
-import {paperCode,itemRefs,paperItem,paperBody,type DraftItem,type DraftBody,type DraftView,type DraftSummary} from "@/lib/contracts/editable-paper";
+import {paperCode,itemRefs,paperItem,paperBody,paperAnswerLabel,type DraftItem,type DraftBody,type DraftView,type DraftSummary} from "@/lib/contracts/editable-paper";
 import type {PickedPaperQuestion} from "./IndependentPaperPanel";
 import {ItemMenu,PaperBlock,PaperItemEditor,TextBlock} from "./PaperItemEditor";
 import src from "./WorkbookSource.module.css";
@@ -21,6 +21,11 @@ type CatalogRow={id:string;version:string;stem:string;shared?:string;answer?:str
   annotations?:{dimension:string;tag:string}[];catalog?:{submitted:number;graded:number;independentCorrect:number;actualUsage:number;promptImages:string[]}};
 type Drawer="题库"|"相似题"|"题源与作答"|"试题篮"|"我的题集"|"出卷"|"换题"|"插入";
 type Sources=DraftView["sources"];
+function reviewLabel(item:DraftItem,sources:Sources){
+  const refs=itemRefs(item);
+  const levels=refs.map(r=>sources[r.versionId]?.difficulty||"未标注");
+  return (levels.length?"题源难度 "+levels.join(" / "):"难度未标注")+" · "+paperAnswerLabel(item,sources);
+}
 type Mode="student"|"teacher";
 const editions=["student","teacher"] as const;
 const modeLabel=(m:Mode)=>m==="student"?"学生版":"教师版";
@@ -285,13 +290,14 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
     </>:tab&&<>
       {tab==="题源与作答"&&saved?.initial&&<details><summary>入篮与筛选记录</summary>
         <p>助教推荐 {saved.initial.recommended.length} 题 · 生成时 {saved.initial.items.length} 题</p>
-        {saved.initial.recommended.map(x=><p key={x.key}>{saved.initial?.items.some(e=>e.key===x.key)?"保留":"未选"} · {x.stem.slice(0,60)}</p>)}
+        {saved.initial.recommended.map(x=><p key={x.key}>{saved.initial?.items.some(e=>e.key===x.key&&e.versionId===x.versionId)?"保留":"未选"} · {x.stem.slice(0,60)}
+          {x.decisionNote&&<span className={css.source}>　教师取舍　{x.decisionNote}</span>}</p>)}
       </details>}
       {tab==="题源与作答"&&current&&itemRefs(current).map((r,n)=>{
         const src=sources[r.versionId];
         return src?<details open key={n}><summary>{src.locations[0]||"原题"} · v{src.version} {r.part}</summary>
           <TextBlock text={src.stem} allowed={src.images}/>{src.options.map((t,i)=><TextBlock text={t} key={i} allowed={src.images}/>)}
-          <b>原答案</b><TextBlock text={src.answer} allowed={src.answerImages}/><b>原解析</b><TextBlock text={src.analysis} allowed={src.answerImages}/>
+          <b>原答案</b><TextBlock text={src.answer||"题源未附答案"} allowed={src.answerImages}/><b>原解析</b><TextBlock text={src.analysis} allowed={src.answerImages}/>
         </details>:null;
       })}
       {tab==="题源与作答"&&!current?.sources.length?<p>暂未关联题库作答。</p>:<SourcePicker key={tab+active} tab={tab} current={current} basket={basket}
@@ -361,6 +367,7 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
                 {i.section&&body.items[n-1]?.section!==i.section&&<h3>{i.section}</h3>}
                 {!student&&active===i.itemId&&!edit&&<ItemMenu index={n} total={body.items.length} act={a=>performItem(i,n,a)}/>}
                 {edit?.item.itemId===i.itemId?editor:<PaperBlock item={i} position={n+1} student={student} sources={sources}/>}
+                {!student&&edit?.item.itemId!==i.itemId&&<div className={css.source}>{reviewLabel(i,sources)}</div>}
                 {!student&&!!saved&&changed.has(i.itemId)&&!dirty&&<small className={css.editStamp}>{saved.author==="agent"?"助教":"教师"}修订 · r{saved.revision}</small>}
                 {!student&&issues[n]?.blockers.map(t=><p key={t} role="alert">{t}</p>)}
               </div>)}

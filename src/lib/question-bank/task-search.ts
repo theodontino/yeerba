@@ -90,6 +90,7 @@ function strength(word: string, e: Evidence, preferChoice: boolean): [number,str
 export function rankTask(clauses: Clause[], e: Evidence) {
   const reasons: string[] = [], missed: string[] = [];
   let score = 0, direct = clauses.length === 0;
+  let hasPromptEvidence = false;
   const preferChoice = clauses.some(c=>c.mode!=="exclude" && c.alternatives.includes("选项"));
   for (const { alternatives, label, mode } of clauses) {
     let best: ReturnType<typeof strength>;
@@ -109,9 +110,13 @@ export function rankTask(clauses: Clause[], e: Evidence) {
     const [points,via] = best;
     // A preference breaks ties. It must not make a weak tag beat the actual question.
     score+= mode==="prefer" ? points / (clauses.length * 10) : points;
+    if(mode==="must" && (via==="题干" || via==="作答处" || via==="选择题干")) hasPromptEvidence=true;
     reasons.push(label+" · "+via);
     if (via!=="共用题干" && via!=="整题信息" && via!=="来源标题") direct=true;
   }
   if (clauses.length && !reasons.length) return;
+  // A stack of inferred labels should not outrank a literal prompt by itself.
+  // Preserve optional-only and single-condition searches, including choice lookup.
+  if(hasPromptEvidence && !preferChoice && clauses.filter(c=>c.mode==="must").length>1) score+=3;
   return {score,direct,reasons,missed};
 }

@@ -61,7 +61,8 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
   const candidateSources=new Map<string,Awaited<ReturnType<typeof readPin>>>();
   for(const id of new Set(body.items.flatMap(i=>i.candidateRef?[i.candidateRef]:[]))){
     const pinned=await readPin(db,id);
-    candidateSources.set(id,pinned);sources[candidateKey(id)]=pinned.source;
+    candidateSources.set(id,pinned);
+    sources[candidateKey(id)]={...pinned.source,difficulty:pinned.difficulty?pinned.difficulty+"（建议）":undefined};
   }
   const webIds=[...new Set(body.items.flatMap(i=>i.webRef?[i.webRef]:[]))];
   const web=webIds.length?await db.bankIntake.findMany({where:{id:{in:webIds}},orderBy:{id:"asc"}}):[];
@@ -98,7 +99,10 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
       const placed=stem.replace(/\[(?:IMAGE|原图|SEE_IMAGE)\]/i,image);
       stem=placed===stem?[stem,image].filter(Boolean).join("\n"):placed;
     }
-    sources[versionId]={version:v.versionNumber,locations:question.appearances.map(a=>a.material.title+" · "+a.questionNo),
+    const labels=checked.versionMap.get(questionId+":"+versionId)?.question.annotations??[];
+    const difficulty=[...new Set(labels.filter(a=>a.dimension==="difficulty"&&!a.targetPart&&
+      (!a.questionVersionId||a.questionVersionId===versionId)).map(a=>a.tag+(a.source==="ai"?"（AI 建议）":"")))].join("、");
+    sources[versionId]={version:v.versionNumber,difficulty:difficulty||undefined,locations:question.appearances.map(a=>a.material.title+" · "+a.questionNo),
       stem,options,answer:fix(v.answerText??""),analysis:fix(v.analysisText??""),images:check.images,answerImages:check.answerImages};
     return {questionId,versionId,versionHash:digest(v),position:index+1,sourceRefsJson:JSON.stringify(question.appearances)};
   });

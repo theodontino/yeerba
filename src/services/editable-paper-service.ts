@@ -1,4 +1,4 @@
-import {changeTray,readTray,pickItem,materializePick} from "./live-basket";
+import {changeTray,readTray,pickItem,materializePick,unavailablePositions,pickRevision} from "./live-basket";
 import {parseStoredMaterialMeta} from "./question-capture-service";
 import {readPin} from "./picked-candidates";
 import {trayAction,type Tray,type PickRow} from "@/lib/contracts/live-basket";
@@ -156,7 +156,7 @@ export async function teacherBasket(db:PrismaClient,raw:unknown){
         const pin=await readPin(db,i.candidateRef,"publish");
         restored.push({key:JSON.stringify([pin.target.materialId,pin.target.recordId??pin.target.no,pin.part]),
           questionId:"candidate-"+i.candidateRef,versionId:i.candidateRef,candidateRef:i.candidateRef,author:"teacher",
-          target:pin.target,part:pin.part,reason:i.note,title:pin.description,type:pin.type,topic:pin.topic,difficulty:pin.difficulty,
+          target:pin.target,part:pin.part,reason:"",title:pin.description,type:pin.type,topic:pin.topic,difficulty:pin.difficulty,
           warning:pin.warning,href:pin.href,location:pin.location,...pin.source});
       }
     }
@@ -187,9 +187,15 @@ export async function agentPaperDraft(db:PrismaClient,raw:unknown){
   if(p.action==="read"){
     if(!p.draftId)throw new ServiceError("read 需要 draftId",400);
     const {sources,initial,...paper}=await readDraft(db,p.draftId,"agent",p.revision);
-    const positions = new Map(initial?.recommended.map((item,i)=>[item.key,i+1]));
-    const selectedAtCreation = initial?.items.map(item=>positions.get(item.key)??null);
-    return {...paper,recommendedCount:initial?.recommended.length,selectedAtCreation,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
+    const positions = new Map(initial?.recommended.map((item,i)=>[pickRevision(item),i+1]));
+    const selectedAtCreation = initial?.items.map(item=>positions.get(pickRevision(item))??null);
+    // Return only the teacher's explicit choices. Never expose a removed prompt via selection history.
+    const noted=initial?.recommended.filter(r=>r.decisionNote)??[];
+    const revoked=await unavailablePositions(db,noted,"agent");
+    const selectionNotes=noted.flatMap((r,i)=>revoked.includes(i+1)?[]:[
+      {initialPosition:positions.get(pickRevision(r)),kept:initial!.items.some(v=>pickRevision(v)===pickRevision(r)),note:r.decisionNote}
+    ]);
+    return {...paper,recommendedCount:initial?.recommended.length,selectedAtCreation,selectionNotes,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
   }
   if(p.action==="create"&&(!p.title||!p.items?.length||p.draftId||p.expectedRevision||p.changes))fail("create 需要 title、items 和 requestKey");
   if(p.action==="patch"&&(!p.draftId||!p.expectedRevision||p.items||p.selection||p.revision||!(p.changes?.length||p.title||p.minutes||p.instructions!==undefined)))fail("patch 需指定 draftId、expectedRevision 和 changes，不能整体覆盖或改变选题约束");

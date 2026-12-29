@@ -69,8 +69,9 @@ async function ensureServer(token) {
               LANG:process.env.LANG||"zh_CN.UTF-8", TMPDIR:process.env.TMPDIR,
               NODE_ENV:"production",NEXT_TELEMETRY_DISABLED:"1", DATABASE_URL:"file:"+db,
               STUDENT_TRACK_BASE_URL:origin,STUDENT_TRACK_MCP_HOST_HOME:home,
-              STUDENT_TRACK_AGENT_ENABLED:"1", STUDENT_TRACK_AGENT_TOKEN:token,
-              YEERBA_AGENT_BANK_READ:"1",
+              // Set explicit off values so Next cannot reload a dormant token from .env.
+              STUDENT_TRACK_AGENT_ENABLED:token?"1":"0", STUDENT_TRACK_AGENT_TOKEN:token,
+              YEERBA_AGENT_BANK_READ:token?"1":"0",
               STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER:verifier,
               STUDENT_TRACK_EDITION:"full",NEXT_PUBLIC_STUDENT_TRACK_EDITION:"full",
               ...(existsSync(join(root,"录卷","当前批次.jsonl"))
@@ -99,8 +100,10 @@ async function ensureServer(token) {
 async function main(){
   if(process.platform!=="darwin" || !["start","open","student-track"].includes(command)) throw Error("usage");
   const cfg=parseEnv(readFileSync(join(project,".env"),"utf8"));
-  const token=cfg.STUDENT_TRACK_AGENT_TOKEN;
-  if(!token || token.length<32 || cfg.STUDENT_TRACK_AGENT_ENABLED!=="1" ||
+  const enabled=cfg.STUDENT_TRACK_AGENT_ENABLED==="1" && process.env.STUDENT_TRACK_AGENT_ENABLED!=="0";
+  if(command==="student-track" && !enabled) throw Error("agent_disabled");
+  const token=enabled ? cfg.STUDENT_TRACK_AGENT_TOKEN : "";
+  if((enabled && (!token || token.length<32)) ||
     !["file:./dev.db","file:"+db].includes(cfg.DATABASE_URL) || !statSync(db).size ||
     !existsSync(join(project,".next/BUILD_ID")) || !existsSync(join(root,"student-media"))) throw Error("config");
   await ensureServer(token);
@@ -120,6 +123,7 @@ async function main(){
   console.log("叶儿粑 · "+origin+route);
 }
 main().catch(error=>{
-  console.error(error.message==="port"?"叶儿粑 启动中止。3000 端口由其他实例占用，未停止该实例。":"叶儿粑 未能连接本机教学库。请检查统一启动入口、构建及本机设置。");
+  if(error.message==="agent_disabled") console.error("叶儿粑 助教入口已停用。");
+  else console.error(error.message==="port"?"叶儿粑 启动中止。3000 端口由其他实例占用，未停止该实例。":"叶儿粑 未能连接本机教学库。请检查统一启动入口、构建及本机设置。");
   process.exitCode=1;
 });

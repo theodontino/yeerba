@@ -45,6 +45,10 @@ description: 使用 叶儿粑 批量标注、校准考法与解题方法、查�
 
 若 basket 返回 unavailablePositions，仅按返回的位置提示老师核对来源，保留这些位置。继续读取其余题时以 position 为原篮顺序，不能用可见数组的下标代替。不得从旧上下文补回撤权内容、移出失效项或默认为已解决。
 
+复合条件先看学生实际要做的动作。命中选项、整题简介或建议标签时，回到设问核实。先按意图搜，必要时改用具体反应物或题中条件补查，合并重复来源。找不到符合条件的书写题，就把可改编的材料分列，别把辨析题算成书写题。
+
+共享篮按返回的 target 回原题核对，正式题也可用 questionId 和 versionId。篮中短引文只作定位。读共享稿时，selectedAtCreation 是建稿时的初选位置，selectionNotes 是教师主动记录的本次取舍。复用前先检查当前稿、班型和进度。未选或未留理由不能推成长期偏好。只有教师明确允许时才补原创。试解保持独立，不能冒充原卷答案。
+
 教师委托初筛时先以 student_track_intake 的 find 检索，用 inspect 核对命中的小问、原题和缺口。用 paper_draft 的 basket 读取当前篮和 revision，再用 recommend 追加 picks，每项传原样 target 与简短 reason，摘问时加 excerpt=true。附 expectedRevision 和本次 requestKey。一个篮子里已有的老师选择不能擅自丢弃，未授权的篮子留给老师。把返回的 url 交给老师。生成题集后默认清篮，后续在我的题集按修订续改。题面缺件与待核项单列，不能用提交题数替代内容验收。
 
 ## 教研与选题

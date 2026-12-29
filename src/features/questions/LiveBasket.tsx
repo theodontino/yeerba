@@ -34,12 +34,24 @@ export function useTray(){
  const change=useCallback(async(action:Mutation)=>{
    if(pending.current){tell("正在保存前一步，请稍后重试");return}
    pending.current=true;setBusy(true);tell("");
+   const payload={...action,expectedRevision:state.current.revision,requestKey:crypto.randomUUID()};
    try{
      if(action.action==="share")show({...state.current,shared:!!action.shared});
      const result=await requestJson<Result>(api,{method:"POST",headers:{"Content-Type":"application/json"},
-       body:JSON.stringify({action:"tray",payload:{...action,expectedRevision:state.current.revision,requestKey:crypto.randomUUID()}})});
+       body:JSON.stringify({action:"tray",payload:payload})});
      state.current=result.basket;show(result.basket);return result;
-   }catch(e){tell((e as Error).message);pending.current=false;await refresh()}
+   }catch(e){
+     pending.current=false;await refresh();
+     if(action.action==="generate"&&state.current.generated&&state.current.revision===payload.expectedRevision+1){
+       // A lost response must not generate a second paper or open somebody else's.
+       try{
+         const replay=await requestJson<Result>(api,{method:"POST",headers:{"Content-Type":"application/json"},
+           body:JSON.stringify({action:"tray",payload})});
+         state.current=replay.basket;show(replay.basket);return replay;
+       }catch{ /* Report the original error below. */ }
+     }
+     tell((e as Error).message);
+   }
    finally{pending.current=false;setBusy(false)}
  },[refresh]);
  const picked:PickedPaperQuestion[]=tray.items.filter(p=>!p.candidateRef&&!p.part);
@@ -134,9 +146,23 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
         <button disabled={!list.length} onClick={()=>select(list.map(x=>x.key))}>选中当前组</button>
         <button disabled={!chosen.length||busy} onClick={()=>remove(chosen)}>移出已选 {chosen.length||""}</button>
         {tray.recommended.length>0&&<button onClick={()=>compare(!history)}>查看最初推荐</button>}
-        <button disabled={!rows.length||busy} onClick={()=>{if(window.confirm("清空试题篮？可在空篮恢复。"))void change({action:"reset"})}}>全部清空</button>
+        <button disabled={(!rows.length&&!tray.recommended.length)||busy} onClick={()=>{if(window.confirm("清空试题篮和本次推荐记录？可在空篮恢复上次清单。"))void change({action:"reset"})}}>全部清空</button>
        </div>
-       {history&&<div className={css.card}>{tray.recommended.map((x,i)=><p key={x.key}>{i+1}. {x.stem.slice(0,48)}　{order.includes(x.key)?"保留":"未选"}</p>)}</div>}
+       {history&&<div className={css.card}>
+        <small>只记录本次选择，随共享题集交给助教。可输入、口述或选一个短标签，也可以留空。</small>
+        <datalist id="pick-note"><option value="适合热身"/><option value="保留作变式"/><option value="设问重复"/><option value="超出进度"/></datalist>
+        {tray.recommended.map((x,i)=><form key={x.key} onSubmit={e=>{
+          e.preventDefault();
+          const note=String(new FormData(e.currentTarget).get("note")??"");
+          void change({action:"decision",decision:{key:x.key,note}}).then(r=>{if(r)msg("已更新第 "+(i+1)+" 条推荐的取舍记录")});
+        }}>
+         <p>{i+1}. {x.stem.slice(0,48)}　{rows.some(r=>r.key===x.key&&r.versionId===x.versionId)?"保留":"未选"}</p>
+         <div className={css.row}>
+          <input key={x.decisionNote??""} className={css.search} aria-label={"第"+(i+1)+"条取舍理由"} name="note" list="pick-note" maxLength={180} placeholder="本次取舍理由（可选）" defaultValue={x.decisionNote}/>
+          <button type="submit" disabled={busy}>保存理由</button>
+         </div>
+        </form>)}
+       </div>}
        {!rows.length&&<div className={css.empty}><Layers size={35}/><h3>从题库或助教推荐开始选题</h3>
         <p>这里会保存你挑选的题，生成后可在「我的题集」中继续编辑。</p>
         {tray.canRestore&&<button onClick={()=>void change({action:"restore"})}>恢复上一篮</button>}</div>}

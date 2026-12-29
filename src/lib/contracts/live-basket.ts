@@ -12,16 +12,17 @@ export type PickRow={
   key:string; questionId:string; versionId:string; stem:string; title:string; reason:string;
   options:string[]; answer:string; analysis:string; type:string; difficulty:string; topic:string;
   location:string; href:string; part:string; images:string[]; warning:string;
-  candidateRef?:string; target?:z.infer<typeof sharedTaskTarget>; author:"agent"|"teacher";
+  decisionNote?:string; candidateRef?:string; target?:z.infer<typeof sharedTaskTarget>; author:"agent"|"teacher";
 };
 export type Tray={
   revision:number; items:PickRow[]; recommended:PickRow[]; title:string; shared:boolean;
   generated?:string; canRestore?:boolean;
 };
 export const trayAction=z.strictObject({
-  action:z.enum(["add","arrange","restore","reset","generate","share","fromDraft"]),
+  action:z.enum(["add","arrange","restore","reset","generate","share","fromDraft","decision"]),
   expectedRevision:z.number().int().nonnegative(), requestKey:id, title:id.optional(),
   picks:z.array(pickRequest).max(100).optional(), order:z.array(z.string().max(1200)).max(100).optional(),
+  decision:z.strictObject({key:z.string().min(1).max(1200),note:z.string().trim().max(180)}).optional(),
   clear:z.boolean().optional(), shared:z.boolean().optional(),draftId:id.optional(),
 });
 export type TrayAction=z.infer<typeof trayAction>;

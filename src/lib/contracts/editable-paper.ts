@@ -75,9 +75,22 @@ export type DraftIssue={itemId:string;warnings:string[];blockers:string[]};
 export type DraftView={
   draftId:string; revision:number; digest:string; shared:boolean; author:"agent"|"teacher";
   body:DraftBody; issues:DraftIssue[]; url:string; paperId:string|null;
-  sources:Record<string,{version:number;locations:string[];stem:string;options:string[];answer:string;analysis:string;images:string[];answerImages:string[]}>;
+  sources:Record<string,{version:number;locations:string[];stem:string;options:string[];answer:string;analysis:string;images:string[];answerImages:string[];difficulty?:string}>;
   initial?:Pick<Tray,"revision"|"items"|"recommended">;changed:string[]; updatedAt:string;
 };
+// A revision author may have changed only the layout. Compare the actual answer
+// with the pinned source without assigning authorship to a teacher or assistant.
+export function paperAnswerLabel(item:DraftItem,sources:DraftView["sources"]){
+  if(!item.answer.trim())return "本卷答案待补";
+  const refs=itemRefs(item);
+  if(!refs.length)return "本卷答案来源未标明";
+  if(refs.length>1)return "本卷答案涉及多个题源";
+  const source=sources[refs[0].versionId];
+  if(!source)return "本卷答案来源未标明";
+  if(!source.answer.trim())return "本卷另附答案，题源未附答案";
+  if(item.answer.trim()===source.answer.trim())return "与题源答案一致";
+  return refs[0].part&&!item.webRef?"本卷小问答案，参照题源核对":"本卷答案与题源不同";
+}
 export type DraftSummary=Pick<DraftView,"draftId"|"revision"|"shared"|"author"|"url"|"updatedAt"|"paperId">&{title:string;count:number;points:number};
 export const paperCode=(id:string)=>"YB-"+id.replace(/[^A-Za-z0-9]/g,"").slice(-10).toUpperCase();
 export const paperKinds={candidate:"待核题",bank:"原题",excerpt:"摘问",adapted:"改编",original:"原创"};

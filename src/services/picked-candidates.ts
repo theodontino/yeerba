@@ -4,7 +4,6 @@ import {ServiceError} from "./service-error";
 import {inspectSharedTask,reviewKey} from "./shared-candidate-search";
 import {parseStoredMaterialMeta} from "./question-capture-service";
 import {cropRegion} from "./question-asset-storage";
-import {canReadBank} from "./bank-search-entries";
 import type {SharedTaskTarget} from "@/lib/contracts/material-review";
 import type {DraftView} from "@/lib/contracts/editable-paper";
 import {answerSections,partsOf} from "@/lib/question-bank/intake-analysis";
@@ -34,6 +33,9 @@ export async function pinCandidate(db:PrismaClient,target:SharedTaskTarget,excer
   const label=(dimension:string)=>tags.find(l=>l.dimension===dimension)?.tag??"";
   const warning:string[]=["来源为待核候选"];
   if(inspected.contentIssue)warning.push(inspected.contentIssue);
+  const solution=q&&meta.intake?.solutions?.[target.no];
+  if(solution?.draft&&solution.questionHash===reviewKey(JSON.stringify(q))&&
+    (!part||!solution.held?.some(h=>h.ref===target.ref)))warning.push("本机有 AI 试解，待核对");
   const images:string[]=[];
   const required=Boolean(q?.visualCount||inspected.needsVisualReview&&/图|装置|曲线/.test(orig.stem));
   // Only derived question crops may enter a paper. Never substitute a full page or an answer page.
@@ -119,9 +121,12 @@ export async function readPin(db:DB,id:string,check:"paper"|"agent"|"publish"="p
     if(!m||m.usageScope!=="private_teaching"||m._count.paperIntakeBatches)throw refused();
     const meta=parseStoredMaterialMeta(m.pagesJson),q=meta.questions.find(x=>x.questionNo===t.no);
     if(!q||q.hasLeakMarkers||meta.intake?.notes?.[t.no]?.excluded)throw refused();
-    if(check==="agent"&&(!canReadBank()&&!meta.review?.shared||meta.review?.excludeAgentSearch||
-        (meta.review?.shared===false&&meta.review?.excludeAgentSearch!==false&&!meta.review?.companion)))throw refused();
     if(clean(q)!==pin.originalHash)throw refused();
+    if(check==="agent"){
+      // A pin freezes content, not authorization. Reuse the live, per-question scope.
+      pin.target={...t,revision:reviewKey(m.pagesJson)};
+      await inspectSharedTask(pin.target,db);
+    }
   }
   return pin;
 }
