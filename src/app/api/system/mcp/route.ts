@@ -1,14 +1,13 @@
 import {z} from "zod";
 import {requireB5Actor} from "@/lib/b5-teacher-access";
 import {checkBridge,hostHome,manageHost,primaryHost,type Host} from "@/services/mcp-hosts";
-import {getProductCapabilities} from "@/lib/product-edition";
 
 const hosts:Host[]=["workbuddy","codex"];
 const schema=z.strictObject({host:z.enum(["workbuddy","codex","both"]),action:z.enum(["connect","disconnect"])});
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 async function handle(request:Request,write:boolean){
   const home=hostHome();
-  if(!home||!getProductCapabilities().integrationSettings)return reply({available:false});
+  if(!home)return reply({available:false});
   const primary=primaryHost();
   const host=primary?"127.0.0.1:3000":"127.0.0.1:3737";
   if(request.headers.get("host")!==host||request.headers.get("x-st-settings")!=="mcp"||

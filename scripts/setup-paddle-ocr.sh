@@ -1,8 +1,7 @@
 #!/bin/bash
-# macOS Full only. Models and the environment are local, never installed by Core.
+# This optional tool requires an Apple silicon Mac.
 set -euo pipefail
 test "$(uname -sm)" = 'Darwin arm64'
-test "${STUDENT_TRACK_EDITION:-full}" = full
 umask 077
 dest="$HOME/Library/Application Support/Yeerba/Tools/paddle-vl-1.8"
 if test -e "$dest"; then echo "工具目录已存在，未覆盖"; exit 1; fi

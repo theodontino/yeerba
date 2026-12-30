@@ -7,16 +7,10 @@ import { buildFeedbackPlanBatchExportWorkbook } from "@/services/feedback-export
 import {
   cloneFeedbackPlanBatchDraft,
   archiveFeedbackPlanBatch,
-  continueFeedbackPlanBatch,
   createFeedbackPlanBatch,
-  forceStopFeedbackPlanBatch,
   getFeedbackPlanBatch,
-  pauseFeedbackPlanBatch,
   renameFeedbackPlanBatch,
-  retryFeedbackPlanBatch,
-  retryFeedbackPlanBatchWithFree,
   saveFeedbackPlanBatchAs,
-  startFeedbackPlanBatch,
   unarchiveFeedbackPlanBatch,
   updateFeedbackPlanBatchDraft,
 } from "@/services/feedback-plan-batch-service";
@@ -346,40 +340,6 @@ describe("feedback plan batch service", () => {
     expect(renamed.planRevision).toBe(batch.planRevision + 1);
   });
 
-  it("refuses to start a historically inconsistent batch when a child already has generated output", async () => {
-    const batch = await createFeedbackPlanBatch({
-      requestKey: `${marker}-HISTORICAL-TRACE-LOCK`,
-      displayName: "历史生成痕迹保护",
-      semesterId,
-      type: "event_micro",
-      outputRequirement: "不能覆盖历史正文",
-      plans: classIds.map((classId, index) => ({
-        classId,
-        sessionId: sessionIds[index],
-        studentIds: [studentIds[index]!],
-      })),
-    });
-    const firstChild = await prisma.feedbackPlan.findUniqueOrThrow({
-      where: { id: batch.plans[0]!.id },
-      include: { items: true },
-    });
-    const finalText = "历史子计划已经生成的正文";
-    await prisma.feedbackPlanItem.update({
-      where: { id: firstChild.items[0]!.id },
-      data: { status: "needs_review", finalText, finalTextHash: "historical-trace" },
-    });
-
-    await expect(startFeedbackPlanBatch(batch.id, prisma, batch.planRevision)).rejects.toMatchObject({ status: 409 });
-    await expect(prisma.feedbackPlanBatch.findUniqueOrThrow({ where: { id: batch.id } })).resolves.toMatchObject({
-      status: batch.status,
-      planRevision: batch.planRevision,
-    });
-    await expect(prisma.feedbackPlanItem.findUniqueOrThrow({ where: { id: firstChild.items[0]!.id } })).resolves.toMatchObject({
-      status: "needs_review",
-      finalText,
-    });
-  });
-
   it("clones a generated batch into a clean draft without copying outputs", async () => {
     const source = await createFeedbackPlanBatch({
       requestKey: `${marker}-CLONE-SOURCE`,
@@ -467,7 +427,6 @@ describe("feedback plan batch service", () => {
 
     const unnamedClone = await cloneFeedbackPlanBatchDraft({ batchId: source.id });
     expect(unnamedClone.displayName).toBeNull();
-    await expect(startFeedbackPlanBatch(unnamedClone.id)).rejects.toMatchObject({ status: 409 });
   });
 
   it("creates a selected-class revision from current facts and links it to the source batch", async () => {
@@ -504,7 +463,6 @@ describe("feedback plan batch service", () => {
       }],
     });
     expect(unnamedRevision).toMatchObject({ displayName: null, basedOnBatchId: source.id, status: "draft" });
-    await expect(startFeedbackPlanBatch(unnamedRevision.id)).rejects.toMatchObject({ status: 409 });
 
     const revision = await createFeedbackPlanBatch({
       requestKey: `${marker}-CURRENT-FACTS-REVISION`,
@@ -713,15 +671,6 @@ describe("feedback plan batch service", () => {
     expect(batch.plans[0]?.id).not.toBe(archivedPlan.id);
     expect((await prisma.feedbackIntakeRun.findUniqueOrThrow({ where: { id: run.id } })).planId).toBe(archivedPlan.id);
     expect((await prisma.feedbackPlan.findUniqueOrThrow({ where: { id: archivedPlan.id } })).archivedAt).not.toBeNull();
-  });
-
-  it("rejects every historical batch generation control without modifying its rows", async () => {
-    const batch = await createFeedbackPlanBatch({ requestKey: `${marker}-RETIRED`, semesterId, type: "event_micro", outputRequirement: "只读历史", plans: classIds.map((classId, index) => ({ classId, sessionId: sessionIds[index], studentIds: [studentIds[index]] })) });
-    const before = await prisma.feedbackPlanBatch.findUniqueOrThrow({ where: { id: batch.id }, include: { plans: { include: { items: true } } } });
-    for (const action of [startFeedbackPlanBatch, pauseFeedbackPlanBatch, continueFeedbackPlanBatch, forceStopFeedbackPlanBatch, retryFeedbackPlanBatch, retryFeedbackPlanBatchWithFree]) {
-      await expect(action(batch.id)).rejects.toMatchObject({ status: 409, code: "legacy_generation_retired" });
-    }
-    expect(await prisma.feedbackPlanBatch.findUniqueOrThrow({ where: { id: batch.id }, include: { plans: { include: { items: true } } } })).toEqual(before);
   });
 
   it("downloads historical approved student items without updating export records", async () => {

@@ -1,3 +1,5 @@
+import {readMaterialMeta} from "./source-questions";
+import type {QuestionGroup} from "@/lib/question-bank/question-groups";
 import type { Prisma } from "@/generated/prisma/client";
 import { createHash } from "node:crypto";
 import {
@@ -43,6 +45,7 @@ export class StudentAnswerLeakError extends Error {
 }
 
 export interface StoredMaterialPagesMeta {
+  groups?:QuestionGroup[];
   layoutPending?: boolean;
   pageDraft?: { original: ParsedPageInfo[]; answers: ParsedPageInfo[]; peerRevision?: string };
   intake?: import("@/lib/contracts/question-intake").IntakeState;
@@ -56,9 +59,15 @@ export interface StoredMaterialPagesMeta {
   questions: ParsedQuestionCandidate[];
 }
 
+// Word paragraphs can be cited without page coordinates. Never treat a
+// damaged PDF, or a filename alone, as a native document.
+export function hasIntakeSource(meta: StoredMaterialPagesMeta, mimeType: string) {
+  if (meta.pageRasterAssetIds.length) return true;
+  return mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    && meta.pages.length === 1 && meta.pages[0].textLines.some(l => l.text.trim());
+}
+
 export interface IngestSourceMaterialInput {
-  ensureRasters?:boolean;
-  readWithQwen?: boolean;
   title: string;
   sourceKind?: SourceKind;
   mimeType: string;
@@ -164,6 +173,7 @@ export function parseStoredMaterialMeta(pagesJson: string): StoredMaterialPagesM
       return {
         version: parsed.version ?? 1,
         ...(parsed.layoutPending === true ? {layoutPending:true, pageDraft:parsed.pageDraft} : {}),
+        groups: parsed.groups,
         review: parsed.review,
         intake:parsed.intake,
         needsManualRegion: Boolean(parsed.needsManualRegion),
@@ -350,24 +360,6 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
   });
 }
 
-export function disambiguateNumbers(questions:ParsedQuestionCandidate[]){
-  const totals=new Map<string,number>();
-  const occurrences=new Map<string,number>();
-  for(const q of questions){
-    const key=normalizeQuestionNo(q.questionNo);
-    totals.set(key,(totals.get(key)??0)+1);
-  }
-  // Keep rawLabel intact. Repeated section numbers need different, stable
-  // locators before a reviewer or an agent can address a single occurrence.
-  for(const q of questions){
-    const key=normalizeQuestionNo(q.questionNo);
-    if((totals.get(key)??0)>1){
-      const n=(occurrences.get(key)??0)+1;occurrences.set(key,n);
-      q.questionNo="第"+n+"处·"+q.questionNo;
-    }
-  }
-}
-
 export async function ingestSourceMaterial(
   input: IngestSourceMaterialInput,
 ): Promise<IngestSourceMaterialResult> {
@@ -378,10 +370,10 @@ export async function ingestSourceMaterial(
   if (existing && existing.mimeType !== input.mimeType) throw new ServiceError("补录材料类型不一致", 409);
   const cached=existing?parseStoredMaterialMeta(existing.pagesJson):null;
   if (existing && !input.pageImages?.length && (cached?.intake||cached?.review ||
-      (kind!=="pdf" && !!cached?.questions.length) || (kind === "pdf" &&
+      !!cached?.questions.length || (kind === "pdf" &&
       typeof existing.pageCount === "number" && existing.pageCount > 0 &&
       parseStoredMaterialMeta(existing.pagesJson).pageRasterAssetIds.length >= existing.pageCount))) {
-    const meta = parseStoredMaterialMeta(existing.pagesJson);
+    const meta = await readMaterialMeta(existing.pagesJson);
     return {
       material: {
         id: existing.id,
@@ -420,9 +412,8 @@ export async function ingestSourceMaterial(
     mimeType: input.mimeType,
     title: input.title,
     pageImages: input.pageImages,
-    ensureRasters: input.ensureRasters,
-    readWithQwen: input.readWithQwen,
   });
+  if (cached?.questions.length) throw new ServiceError("原件已有题目，请保留当前结果，不可覆盖。",409);
   const pageImages = input.pageImages?.length ? input.pageImages : parsed.generatedPageImages;
 
   const pageRasterAssetIds: string[] = [];
@@ -447,10 +438,9 @@ export async function ingestSourceMaterial(
     embeddedImageAssetMap[img.key] = asset.id;
   }
 
-  disambiguateNumbers(parsed.questions);
   const pagesMeta: StoredMaterialPagesMeta = {
     version: 1,
-    ...(input.readWithQwen && { layoutPending: true }),
+    layoutPending: true,
     needsManualRegion: parsed.needsManualRegion,
     manualRegionReason: parsed.manualRegionReason,
     pageRasterAssetIds,
@@ -504,63 +494,6 @@ export async function ingestSourceMaterial(
   };
 }
 
-// A read-only comparison must not use the deduplicating importer, which
-// would return the old questions or replace the teacher's work.
-export async function previewReparse(id:string) {
-  const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
-  if (!["pdf","docx"].includes(inferSourceKindFromMime(row.mimeType))) throw new ServiceError("请核对原图",400);
-  const {buffer}=await readQuestionAsset(row.fileAssetId);
-  if(sha256Hex(buffer)!==row.sha256)throw new ServiceError("原件与记录不符",409);
-  const parsed=await parseSourceMaterial({buffer,mimeType:row.mimeType,title:row.title,nativeTextOnly:true});
-  if(parsed.leakedMarkersFound.length || parsed.questions.some(q=>q.hasLeakMarkers))
-    throw new ServiceError("原件可能含学生作答，请先核对原件",409);
-  return parsed.questions.map(q=>({
-    no:q.questionNo, stem:[q.sharedStemText,q.stemText,...q.options].filter(Boolean).join("\n"),
-    answer:q.answerText, options:q.options.length, issue:intakeContentIssue(q),
-    first:q.pageStart,last:q.pageEnd,
-  }));
-}
-
-export async function reparsePdfSourceMaterial(materialId: string): Promise<{ questionCount: number }> {
-  const material = await prisma.sourceMaterial.findUnique({ where: { id: materialId } });
-  if (!material) throw new ServiceError("来源材料不存在", 404);
-  if (material.mimeType !== "application/pdf") throw new ServiceError("目前只支持重新识别 PDF 来源材料", 400);
-  const prior = parseStoredMaterialMeta(material.pagesJson);
-  if(prior.review||prior.intake)throw new ServiceError("材料已有修订或共享记录，请在候选中继续核对，不能覆盖重识别",409);
-  if(!prior.pageRasterAssetIds.length){
-    const {buffer}=await readQuestionAsset(material.fileAssetId);
-    if(sha256Hex(buffer)!==material.sha256)throw new ServiceError("原件与记录不符",409);
-    const next=await ingestSourceMaterial({title:material.title,mimeType:material.mimeType,buffer,ensureRasters:true});
-    return {questionCount:next.parsed.questions.length};
-  }
-  if (!material.pageCount || prior.pageRasterAssetIds.length !== material.pageCount) {
-    throw new ServiceError("原页图片不完整，请先补齐页图", 409);
-  }
-  const [{ buffer }, ...pageAssets] = await Promise.all([
-    readQuestionAsset(material.fileAssetId),
-    ...prior.pageRasterAssetIds.map((id) => readQuestionAsset(id)),
-  ]);
-  const parsed = await parseSourceMaterial({
-    buffer, mimeType: material.mimeType, title: material.title,
-    pageImages: pageAssets.map((item) => item.buffer),
-  });
-  disambiguateNumbers(parsed.questions);
-  const updated = await prisma.sourceMaterial.updateMany({
-    where: { id: material.id, pagesJson: material.pagesJson },
-    data: { pageCount: parsed.pageCount, pagesJson: JSON.stringify({
-      ...prior,
-      layoutPending: undefined,
-      pageDraft: undefined,
-      needsManualRegion: parsed.needsManualRegion,
-      manualRegionReason: parsed.manualRegionReason,
-      pages: parsed.pages,
-      questions: parsed.questions,
-    } satisfies StoredMaterialPagesMeta) },
-  });
-  if (!updated.count) throw new ServiceError("材料已更新，请重新读取", 409);
-  return { questionCount: parsed.questions.length };
-}
-
 function canonicalRegionsKey(regions: RegionRect[]): string {
   return regions
     .map((r) => `${r.page ?? 1}:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.w)},${Math.round(r.h)}`)
@@ -598,8 +531,12 @@ async function cropAndStitchRegions(
 
 function findCandidate(questions: ParsedQuestionCandidate[], rawQuestionNo?: string): ParsedQuestionCandidate | null {
   if (!rawQuestionNo) return null;
+  const exact=questions.find(q=>q.questionNo===rawQuestionNo.trim());
+  if(exact)return exact;
   const target = normalizeQuestionNo(rawQuestionNo);
-  return questions.find((q) => normalizeQuestionNo(q.questionNo) === target || q.questionNo === rawQuestionNo.trim()) ?? null;
+  const matches=questions.filter(q=>normalizeQuestionNo(q.questionNo)===target);
+  if(matches.length>1)throw new ServiceError("有多个同号条目，请用卷内标识选择。",409);
+  return matches[0]??null;
 }
 
 async function verifyQuestionImage(id: string) {
@@ -736,45 +673,45 @@ async function executeCapture(
   const createdBy = QuestionCreatedBySchema.parse(input.createdBy ?? "agent");
   const hasCrossPage = pageEnd > pageStart;
   const hasSharedStem = Boolean(sharedStemText && sharedStemText.trim());
-  const questionNoLabel = normalizedNo || candidate?.questionNo || `p${pageStart}`;
+  const questionNoLabel = candidate?.questionNo || normalizedNo || `p${pageStart}`;
 
   const createdIds = await prisma.$transaction(async (tx) => {
     if(input.materialRevision && !await tx.sourceMaterial.count({where:{id:material.id,pagesJson:material.pagesJson}}))throw new ServiceError("候选已更新，请重新核对",409);
+    // Reuse the original identity on review. Only the teacher's explicit
+    // choice to reuse another question moves the appearance.
+    const source=candidate?await tx.questionSourceAppearance.findFirst({
+      where:{materialId:material.id,questionNo:candidate.questionNo,origin:"sheet"},
+      select:{id:true,questionId:true,question:{select:{currentVersionId:true,reviewState:true}}}
+    }):null;
+    if(source && (source.question.reviewState!=="unreviewed"||createdBy!=="teacher"||
+      !await tx.sourceMaterial.count({where:{id:material.id,pagesJson:material.pagesJson}})))
+      throw new ServiceError("请重新核对当前题目版本",409);
     let targetQuestionId = input.targetQuestionId;
     if (targetQuestionId) {
       const existingQ = await tx.question.findUnique({ where: { id: targetQuestionId } });
+      if(existingQ && existingQ.reviewState!=="recorded")throw new ServiceError("请核对复用的原题",409);
+      if(source)await tx.question.update({where:{id:source.questionId,reviewState:"unreviewed"},data:{reviewState:"withdrawn"}});
       if (!existingQ) throw new Error(`Target question not found: ${targetQuestionId}`);
     } else {
-      const createdQ = await tx.question.create({
-        data: {
-          subject: input.subject ?? "chemistry",
-          level: input.level ?? "L0",
-          analysisStatus,
-        },
+      const prior=source?.question.currentVersionId?await tx.questionVersion.findUniqueOrThrow({
+        where:{id:source.question.currentVersionId,questionId:source.questionId}
+      }):null;
+      const createdQ=source?{id:source.questionId}:await tx.question.create({
+        data:{subject:input.subject??"chemistry",level:input.level??"L0",analysisStatus}
       });
-      const createdV = await tx.questionVersion.create({
-        data: {
-          questionId: createdQ.id,
-          versionNumber: 1,
-          changeKind: "initial_capture",
-          sharedStemText,
-          stemText,
-          optionsJson: JSON.stringify(options),
-          answerText,
-          analysisText,
-          analysisStatus,
-          originalImageAssetId,
-          diagramAssetIdsJson: JSON.stringify(diagramAssetIds),
-          createdBy,
-          changeNote: null,
-        },
-      });
-      await tx.question.update({ where: { id: createdQ.id }, data: { currentVersionId: createdV.id } });
+      const content={sharedStemText,stemText,optionsJson:JSON.stringify(options),answerText,analysisText,
+        analysisStatus,originalImageAssetId,diagramAssetIdsJson:JSON.stringify(diagramAssetIds)};
+      const same=prior && Object.entries(content).every(([k,v])=>prior[k as keyof typeof content]===v);
+      const createdV=same?prior:await tx.questionVersion.create({data:{
+        ...content,createdBy,questionId:createdQ.id,versionNumber:(prior?.versionNumber??0)+1,
+        changeKind:prior?"content_revision":"initial_capture"
+      }});
+      await tx.question.update({where:{id:createdQ.id,currentVersionId:prior?.id??null},
+        data:{currentVersionId:createdV.id,reviewState:"recorded",analysisStatus}});
       targetQuestionId = createdQ.id;
     }
 
-    const appearance = await tx.questionSourceAppearance.create({
-      data: {
+    const location = {
         materialId: material.id,
         questionId: targetQuestionId,
         locatorFingerprint,
@@ -786,8 +723,10 @@ async function executeCapture(
         hasSharedStem,
         regionsJson: JSON.stringify(validRegions),
         maxScore: input.maxScore ?? null,
-      },
-    });
+    };
+    const appearance=source?
+      await tx.questionSourceAppearance.update({where:{id:source.id},data:location}):
+      await tx.questionSourceAppearance.create({data:location});
     if(intake)await intake.commit(tx,targetQuestionId,appearance.id);
     return { questionId: targetQuestionId, appearanceId: appearance.id };
   });
@@ -806,7 +745,7 @@ export async function captureQuestionFromMaterial(
   const material = await prisma.sourceMaterial.findUnique({ where: { id: input.materialId } });
   if (!material) throw new Error(`SourceMaterial not found: ${input.materialId}`);
   if(input.materialRevision && input.materialRevision!==sha256Hex(Buffer.from(material.pagesJson)))throw new ServiceError("候选已更新，请重新读取后再收题",409);
-  const meta = parseStoredMaterialMeta(material.pagesJson);
+  const meta = await readMaterialMeta(material.pagesJson);
   const explicitRegions = input.regions ?? (input.region ? [input.region] : []);
   const normalizedNo = input.questionNo ? normalizeQuestionNo(input.questionNo) : "";
   const candidate = findCandidate(meta.questions, input.questionNo);
@@ -912,7 +851,7 @@ export async function confirmQuestionCaptureRegions(
     studentAnswerLeakCheck: input.studentAnswerLeakCheck,
   };
 
-  const meta = parseStoredMaterialMeta(material.pagesJson);
+  const meta = await readMaterialMeta(material.pagesJson);
   const candidate = captureInput.questionNo ? findCandidate(meta.questions, captureInput.questionNo) : null;
   const result = await executeCapture(
     captureInput,
@@ -969,7 +908,8 @@ export async function reviseQuestionVersion(
       where: { id: input.questionId },
       include: { versions: { orderBy: { versionNumber: "desc" } } },
     });
-    if (!question) throw new Error(`Question not found: ${input.questionId}`);
+    if(!question||question.reviewState==="withdrawn")throw new ServiceError("题目不存在",404);
+    if(question.reviewState!=="recorded")throw new ServiceError("请在原卷核对处修订待核题",409);
     if (!input.expectedVersionId || question.currentVersionId !== input.expectedVersionId) {
       throw new ServiceError("题目版本已变化，请读取当前版本后重新修订", 409);
     }

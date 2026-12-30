@@ -10,7 +10,6 @@ import {
 } from "@/lib/contracts/step-media-bridge";
 import { StepClassroomPresetV1Schema } from "@/lib/contracts/step-direct-bridge";
 import { prisma } from "@/lib/prisma";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import { ServiceError } from "@/services/service-error";
 import {
   createOrGetSessionRecording,
@@ -48,7 +47,6 @@ async function outgoingTransfer(
 }
 
 export async function receiveStepAudioSegment(raw: unknown, db: PrismaClient = prisma): Promise<StepMediaReceiptV1> {
-  assertProductCapability("stepDirectBridge");
   const input = StepAudioSegmentV1Schema.parse(raw);
   const { transfer } = await outgoingTransfer(input.transferId, input.revision, db);
   const bytes = decodeBase64(input.audioBase64, "录音分片");
@@ -91,7 +89,6 @@ export async function receiveStepAudioSegment(raw: unknown, db: PrismaClient = p
 }
 
 export async function receiveStepLocalAvatars(raw: unknown, db: PrismaClient = prisma): Promise<StepMediaReceiptV1> {
-  assertProductCapability("stepDirectBridge");
   const input = StepLocalAvatarsV1Schema.parse(raw);
   const { preset } = await outgoingTransfer(input.transferId, input.revision, db);
   const allowed = new Set(preset.students.map((student) => student.studentId));
@@ -126,7 +123,6 @@ export async function receiveStepLocalAvatars(raw: unknown, db: PrismaClient = p
 }
 
 export async function getStepAvatarBatch(raw: unknown, db: PrismaClient = prisma) {
-  assertProductCapability("stepDirectBridge");
   const input = StepAvatarRequestV1Schema.parse(raw);
   const { preset } = await outgoingTransfer(input.transferId, input.revision, db);
   const allowed = new Map(preset.students

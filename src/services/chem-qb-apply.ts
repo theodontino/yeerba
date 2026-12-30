@@ -1,3 +1,4 @@
+import {importFields} from "./import-question";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,7 +21,7 @@ interface DatabaseSync extends Disposable {
   prepare(sql: string): {
     get(...args: Value[]): Row | undefined;
     all(...args: Value[]): Row[];
-    run(...args: Value[]): void;
+    run(...args: Value[]): {changes:number};
   };
 }
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
@@ -128,7 +129,7 @@ export async function applyChemQb(input: Input) {
   const plan = buildImportPlan(src, { ...input, targetDbPath: target });
   if (plan.targetCheck !== "verified" || plan.schemaKind !== "chem_schema") throw Error("UNVERIFIED_IMPORT");
   if (!db.prepare("SELECT 1 FROM _prisma_migrations WHERE migration_name=? AND finished_at IS NOT NULL AND rolled_back_at IS NULL")
-    .get("20261214160000_question_unknown_pages")) throw Error("MIGRATION_REQUIRED");
+    .get("20261230000100_one_bank")) throw Error("MIGRATION_REQUIRED");
   if (src.prepare("SELECT 1 FROM documents GROUP BY sha256 HAVING count(*)>1").get()
     || src.prepare("SELECT 1 FROM questions GROUP BY trim(id) HAVING count(*)>1").get()) throw Error("AMBIGUOUS_SOURCE");
   if (input.merge && (plan.sources.some(d => d.action !== "import") || plan.counts.conflict ||
@@ -197,22 +198,29 @@ export async function applyChemQb(input: Input) {
           const row = byId.get(item.oldQuestionId)!;
           const raw = JSON.stringify(row);
           const images = JSON.stringify(item.images.map(i => ({ref:i.ref,id:ids.get(i.sha256!)})));
-          const priorItem = db.prepare("SELECT * FROM BankIntake WHERE id=?").get(String(row.id));
+          const priorItem = db.prepare("SELECT * FROM QuestionSourceAppearance WHERE importId=?").get(String(row.id));
           if (priorItem) {
             if (priorItem.originalJson !== raw || priorItem.materialId !== material)
               throw Error("ARCHIVE_CHANGED");
-            if (priorItem.imagesJson !== images) {
-              if (priorItem.questionId || priorItem.draft) throw Error("ARCHIVE_IMAGE_CONFLICT");
-              db.prepare("UPDATE BankIntake SET imagesJson=?,revision=revision+1 WHERE id=?").run(images,String(row.id));
-            }
+            if (priorItem.imagesJson !== images) throw Error("ARCHIVE_IMAGE_CONFLICT");
             continue;
           }
           const hit = db.prepare("SELECT questionId FROM QuestionSourceAppearance WHERE materialId=? AND locatorFingerprint IN (?,?)")
             .get(material,item.fingerprint,item.legacyFingerprint);
           const reasons = [...item.reasons];
           if (!String(row.answer ?? "").trim()) reasons.push("MISSING_ANSWER");
-          db.prepare("INSERT INTO BankIntake(id,materialId,fingerprint,originalJson,imagesJson,issues,questionId) VALUES(?,?,?,?,?,?,?)")
-            .run(String(row.id),material,item.fingerprint,raw,images,JSON.stringify(reasons),hit?.questionId ?? null);
+          if(!hit){
+            const f=importFields({id:String(row.id),materialId:material,fingerprint:item.fingerprint,originalJson:raw,imagesJson:images,issues:JSON.stringify(reasons)});
+            const id=randomUUID(),version=randomUUID(),now=new Date().toISOString();
+            db.prepare("INSERT INTO Question(id,currentVersionId,reviewState,analysisStatus,createdAt,updatedAt) VALUES(?,?,'unreviewed',?,?,?)").run(id,version,f.status,now,now);
+            db.prepare("INSERT INTO QuestionVersion(id,questionId,versionNumber,changeKind,stemText,optionsJson,answerText,analysisText,analysisStatus,diagramAssetIdsJson,createdBy,createdAt) VALUES(?,?,1,'initial_capture',?,?,?,?,?,?,'import',?)")
+              .run(version,id,f.stem,JSON.stringify(f.options),f.answer,f.analysis,f.status,JSON.stringify(f.ids),now);
+            db.prepare("INSERT INTO QuestionSourceAppearance(id,materialId,questionId,locatorFingerprint,questionNo,sectionTitle,position,createdAt) VALUES(?,?,?,?,?,?,?,?)")
+              .run(randomUUID(),material,id,item.fingerprint,f.no,f.sectionTitle,f.position,now);
+          }
+          const saved=db.prepare("UPDATE QuestionSourceAppearance SET origin='import',importId=?,originalJson=?,imagesJson=?,issues=? WHERE materialId=? AND locatorFingerprint IN (?,?) AND importId IS NULL")
+            .run(String(row.id),raw,images,JSON.stringify(reasons),material,item.fingerprint,item.legacyFingerprint);
+          if(saved.changes!==1)throw Error("AMBIGUOUS_SOURCE");
           summary.archived++;
         }
       }

@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { exportSessionShortlistWord } from "@/services/bank-word";
+import {pdfText} from "./inspect-pdf";
+import { exportSessionShortlistPdf } from "@/services/bank-pdf";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -477,11 +477,8 @@ describe("M3 lesson preparation", () => {
       },
     });
     for (const mode of ["student", "teacher"] as const) {
-      const doc = await exportSessionShortlistWord(req.targetSessionId, mode);
-      const xml = execFileSync("python3", [
-        "-c",
-        "import io,sys,zipfile;sys.stdout.buffer.write(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('word/document.xml'))",
-      ], { input: doc, encoding: "utf8" });
+      const doc = await exportSessionShortlistPdf(req.targetSessionId, mode);
+      const xml = pdfText(doc);
       expect(xml).toContain("测试氧化还原2");
       expect(xml.includes("合成解析")).toBe(mode === "teacher");
     }

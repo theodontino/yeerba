@@ -196,12 +196,13 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect((await call({ operation: "rename_plan", planId,
     expectedPlanRevision: revisedDraft.resource.planRevision, displayName: "合成反馈计划" })).resource.duplicate).toBe(true);
 
-  const launched = await call({ operation: "start_generation", planId, expectedPlanRevision: renamedDraft.resource.planRevision, teacherAcknowledgedExternalProcessing: true });
-  expect(launched.resource.id).toBe(planId);
-  await expect.poll(async () => {
-    const result = await call({ operation: "get_plan", planId });
-    return result.resource.items[0].status;
-  }, { timeout: 30_000 }).toBe("needs_review");
+  const evidence = await call({operation:"get_feedback_items",planId});
+  expect(evidence.resource.items).toHaveLength(1);
+  const item=evidence.resource.items[0];
+  const payload={operation:"submit_feedback_drafts", planId, requestKey:"feedback-handoff-001",
+    drafts:[{itemId:item.itemId, expectedItemRevision:item.itemRevision, finalText:"家长您好，本次课已完成课堂练习，请继续按课堂步骤复盘。"}]};
+  expect((await call(payload)).resource.counts.saved).toBe(1);
+  expect((await call(payload)).resource.counts.duplicate).toBe(1);
   const progressOnly = await call({ operation: "get_plan", planId });
   expect(progressOnly.resource.items[0]).not.toHaveProperty("finalText");
   const current = await call({ operation: "get_plan", planId, includeText: true });
@@ -221,8 +222,6 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(staleEdit.status()).toBe(409);
   expect(current.state).toBe("needs_attention");
   expect(current.next).toContain("teacher_review");
-  expect((await call({ operation: "start_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
-  expect((await call({ operation: "continue_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
   const teacherApproval = await request.post(`/api/report/feedback-plans/${planId}`, { data: {
     action: "approve", itemIds: [reviewItemId], expectedHashes: { [reviewItemId]: editedItem.resource.finalTextHash },
   } });

@@ -1,20 +1,28 @@
 # 叶儿粑助教业务接口
 
-已知操作名时给 `student_track_catalog` 传 `name`。不确定入口时传 `task`，选择 `grading` 批改、`papers` 组卷、`intake` 收题、`classroom` 课堂、`feedback` 反馈或 `research` 研究。只返回当前连接可见的对应操作。完整目录用于排查，日常工作无需先调用。操作会因权限、模式和资料状态而变化，以下兼容清单以当前目录为准。
+## 找题与接续
 
-内置分析默认停用。只有教师临时启用兼容备用时才会列出旧的生成操作。助教应按计划的可用下一步读取证据并交回候选。模型准备的候选与教师委托的事实录入有不同权限，快速评分、出勤及正式逐题作答等写入必须有明确授权。
+用 `student_track_intake` 的 `find` 查可访问的题目，`inspect` 带回该条 `target` 看原题。结果的 `questionId` 跨修订稳定，`versionId` 对应选用的内容。来源类型仅说明出处。助教选入待核题时用 `paper_draft.recommend` 传回 `target`，取用时会重查原卷授权。题面已归档与教师核验分开，`formalWrites:0` 表示没有替教师确认。
+
+收题时 `desk` 的 `review` 可连同 `expected` 交回 `groups`。用 `context` 保存原文块，`members` 按卷内标识排序，`uses` 指定要带的材料，省略时带全组材料。`dependsOn` 只指向同组前问，保留条件和设问，不携带答案。独立题直接交稿。按题交付和批量操作说明见[收题技能](../skills/yeerba-batch-intake/SKILL.md)。
+
+已知操作名时给 `student_track_catalog` 传 `name`。不确定入口时传 `task`，选择 `grading` 批改、`papers` 组卷、`intake` 收题、`annotations` 标注、`classroom` 课堂、`feedback` 反馈或 `research` 研究。只返回当前连接可见的对应操作。完整目录用于排查，日常工作无需先调用。操作会因权限、模式和资料状态而变化，以下兼容清单以当前目录为准。
+
+内置分析默认停用。反馈由助教起草。助教应按计划的可用下一步读取证据并交回候选。模型准备的候选与教师委托的事实录入有不同权限，快速评分、出勤及正式逐题作答等写入必须有明确授权。
 
 
 叶儿粑通过本机 HTTP 提供业务入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
 
 仓库内的 `bin/st-agent.mjs` 提供 CLI 和 stdio MCP 包装。`node bin/st-agent.mjs catalog` 列出操作，`node bin/st-agent.mjs catalog get_plan` 返回单个操作的请求 Schema，`node bin/st-agent.mjs call < request.json` 执行操作，`node bin/st-agent.mjs mcp` 启动 MCP 服务器。通过 `npm link` 可把 CLI 安装为本机 `st-agent` 命令。MCP 提供通用目录与调用工具，也提供收题、教研等任务入口，均调用同一本机 API。可复用的课后流程说明见 `skills/student-track-after-class/SKILL.md`；定时启动由外部 agent 宿主配置。
 
+按任务查目录时，组卷入口只列全库搜索、试卷草稿和单题详情。精细标注、学情查询分别在 annotations 和 research 下。单项操作以 requestSchema 为准。MCP 会省略内容与 requestSchema.properties 完全相同的 input，命令行仍保留原字段。
+
 ## 独立组卷
 
 教师委托交回试卷时，在常规 MCP 中查询 `student_track_catalog` 的 `paper_draft` 契约，再通过 `student_track_call` 操作草稿。无需课次。每套试卷独立保存，返回的 `url` 相对于当前 叶儿粑 入口。仅教师可确认、收录和导出正式卷。
 
 - `list` 用 `search` 查标题或题干，`read` 按 `draftId` 返回最新可见修订。可指定 `revision` 回看。教师关闭共享后，旧修订也不再向 Agent 开放。
-- `create` 提交标题、题目与 `requestKey`。原题只需固定的 `questionId` 与 `versionId`。摘问、改编须带对应来源和卷内内容。新题及选项须能独立作答。用不同来源的 `part` 描述跨卷组题依据，分别填写 `answer`、`analysis` 和只给老师看的 `note`。未核实事项和缺图会在草稿中提示。
+- `create` 提交标题、题目与 `requestKey`。已收录原题只需固定的 `questionId` 与 `versionId`。摘问、改编须带对应来源和卷内内容。新题及选项须能独立作答。用不同来源的 `part` 描述跨卷组题依据，分别填写 `answer`、`analysis` 和只给老师看的 `note`。未核实事项和缺图会在草稿中提示。
 - `patch` 只交回需要调整的题，使用最新 `expectedRevision` 和 `itemId`。定点修改用 `edit`，整题更换用 `replace`。插入和移动用 `insert`、`move` 加 `afterId`，卷首用 null。删除用 `remove`。同一请求重试复用原键。版本冲突时重新读取，保留教师的手改。
 
 ```json
@@ -23,11 +31,13 @@
 
 ## 试卷批量录入
 
-MCP 使用 `student_track_intake`。本机桥接器用 multipart 上传指定文件，不让模型转写字节，也不让服务器读取任意本机路径。默认和 `mode=agent` 均交给本机千问自主录卷。明确指定 `mode=basic` 可只用基础识别。参数与示例见 [收题技能](../skills/st-question-bank/SKILL.md)。本机文件的上传、解析卷配对和去重分别报告，重复原件不会给新连接开放旧草稿。WCG 沿用原有文件暂存，不访问会话正文。
+MCP 使用 `student_track_intake`。本机桥接器用 multipart 上传指定文件，不让模型转写字节，也不让服务器读取任意本机路径。默认由当前助教自主录卷，明确指定 mode=qwen 时委托本机千问。参数与示例见 [收题技能](../skills/st-question-bank/SKILL.md)。本机文件的上传、解析卷配对和去重分别报告，重复原件不会给新连接开放旧草稿。WCG 沿用原有文件暂存，不访问会话正文。
 
-检索入口统一使用 `student_track_intake` 的 `find` 和 `inspect`。日常本机入口的 `get_question_collection` 带 query 时同时查询正式题、材料候选和旧收件箱。结果按 origin 区分 bank、candidate、inbox。totals 和 matched 按三类记录分列，matches 表示命中的设问数。收录过的同一出处不重复展示，同卷不同拆法仍可能重叠。传回完整 target 查证当前题目，版本或权限变化须重新查找。普通助教只能查题，整卷共享或操作授权仍需另外满足。未开启题库检索的实例仍只返回教师明确共享的材料候选。
+Word 缺少分页预览时，desk 在 help 中提供原文段号和嵌图的用法。查回时用 wordLines、answerLine 追溯段落。题面没有原始页码时不推测页码。获取原件仍限获准的交付连接。
 
-已有教师共享范围使用 `work_question_intake` 操作，不需要学期和班级。默认 `local` 通读 PDF 或图片原页，按题交回独立试解，再核对印刷答案和统一标签。图片型 PDF 不要求已有可提取正文。失败时保留原件和已交回题目，不自动转为基础识别。用 `status` 查看 `layout`、`agentPaper` 和 `running.locating`。拆题失败保留原件，禁止按异常题序继续批量标注。用 `find` 传 `materialId` 和 `query` 检索当前卷的原文、考法和小问，按 `nextOffset` 翻页。合列答案保持父问范围，单独命中不代表教师已核实。一个任务按原题号和局部引用号交回。领取限 5 题，10 分钟内交回或归还。过期、改稿和撤回共享会阻止旧结果生效。断开重启后已存建议和待补位置保留，未交回的领取需重取。本机运行每题单独提交，不占用对话等待时间。状态回执的完成数表示已处理的候选，批准和正式发布由教师在题库中操作。
+检索入口统一使用 `student_track_intake` 的 `find` 和 `inspect`。日常本机入口的 `get_question_collection` 带 query 时查询统一题库当前版本。结果按 origin 区分 bank、candidate、inbox。totals 和 matched 按三类记录分列，matches 表示命中的设问数。收录过的同一出处不重复展示，同卷不同拆法仍可能重叠。传回完整 target 查证当前题目，版本或权限变化须重新查找。普通助教只能查题，整卷共享或操作授权仍需另外满足。未开启题库检索的实例仍只返回教师明确共享的材料候选。
+
+在教师授权的题源内由助教按需读原件和页图。用 status 查看进度，按已保存题目接续。
 
 macOS 源码版正式入口由 `bin/st-local.mjs student-track` 启动，WorkBuddy 和 Codex 共用同一实例。支持 `student_track_scope` 在当前库确认学期、班级、课次和学生。宿主更换环境后须重新取范围和业务引用，不沿用其他实例的 ID。切换前后都不把教师确认口令写入 MCP 配置。
 
@@ -37,7 +47,7 @@ macOS 源码版正式入口由 `bin/st-local.mjs student-track` 启动，WorkBud
 
 检索结果的 `qualityFlags` 可同时包含“答案暂缺”“目前仍不可靠”“需要复核”。候选按这些提示词也能检索。`matchScope=question` 表示只匹配到整题上下文，返回的小问用于定位，不能据此推断其考法。授权范围内缺图或待补也能查，既有教师排除、隐私和正式使用限制不变。原答案和本机 AI 建议严格分开，外部只取到原文与核对提示。
 
-`student_track_intake` 的 `find` 省略 materialId 时映射到 `get_question_collection` 的 query，跨卷按具体设问返回精简命中。带 materialId 时沿用原有单卷入口。跨卷结果按材料和教师题序排列，继续翻页需带同一 query、结果中的 revision 和 nextOffset 对应的 offset。search 保留原有的卷名和备注查询语义。
+`student_track_intake` 的 `find` 省略 materialId 时映射到 `get_question_collection` 的 query，跨卷按具体设问返回精简命中。带 materialId 时沿用原有单卷入口。跨卷结果按命中依据排序，同分沿用题源顺序，继续翻页需带同一 query、结果中的 revision 和 nextOffset 对应的 offset。search 保留原有的卷名和备注查询语义。
 
 `inspect` 将单条命中的 target 原样传给 `get_question_collection`。服务每次核对持久共享范围、题号、源版本、设问引用和小问号。临时上传权限不跨进程，撤回共享即停止读取。返回核对文本、答案归属、教师修订标记和教师端相对链接，原页及文件资产仍留在本机。来源改变需重新检索。
 
@@ -144,10 +154,6 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `prepare_wecom_prefill` | `planId` | 仅核验 叶儿粑 草稿包就绪状态（`packageStatus`: `package_ready`/`blocked_unapproved`/`blocked_empty_text`），不把草稿就绪冒充为 WCG 已填入（`prefillStatus: "unknown"`、`deliveryStatus: "unknown"`）；未批准或空稿返回可复制手工文案兜底，绝不伪造批准。 |
 | `list_confirmed_preferences` | `studentIds` 或 `classIds` | 只读查询已确认的 `CommunicationPreference` 与 `TeachingMemory`（不返回未确认候选或已回收范围）。 |
 | `edit_plan_item` | `itemId`, `patch.expectedItemRevision` | 在条目仍为所读修订且未受 `teacher_edited` 保护时修改正文或结构并重新核验；不修改已批准、已导出的原文。结果须重读审核状态。 |
-| `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
-| `pause_generation` | `planId` | 请求暂停。 |
-| `continue_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。从暂停或进程中断状态继续。 |
-| `retry_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 仅在教师启用备用模型时可用。重试失败条目；可附 `itemIds` 限定范围。 |
 | `ingest_source_material` | `title`, `mimeType`, `contentBase64` | 录入真实试卷或图片原件（Base64，禁止占位符顶替），自动去重并解析题号定位，不暴露宿主路径。 |
 | `capture_question` | `materialId` | 从已录入材料按题号或区域抽取干净题面与出处定位；自动识别不可靠时返回 `needs_manual_region` 草案。 |
 | `confirm_capture_region` | `draftId`, `regions` | 一次圈选跨页或局部区域，完成手动收题并生成干净题目版本与出处。 |
@@ -216,9 +222,9 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 
 `clone_plan_draft` 使用源计划当前 `planRevision` 和独立 `requestKey`。网络重试保持原键及输入；同键改换来源、名称或生成方式会返回冲突。复制沿用冻结事实但不复制已生成正文、批准和导出状态；复制旧生成方式计划时必须指定 `generationApproach` 为 `restricted` 或 `free`。
 
-调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；叶儿粑 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
+调用方在扫描收件箱前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；叶儿粑 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 
-每次调用返回 `operation`、`state`（`completed`、`needs_attention` 或 `blocked`）、`resource`、`next` 和 `retryable`。资源使用稳定的 `runId`、`planId`、`sessionCode`。`next` 中的 `teacher_review` 表示需要教师在网页中复核，不是可调用操作。HTTP 错误还返回 `error.code`、`error.message` 和 `error.retryable`；调用方应按 ID 重读状态再决定重试。生成是异步的：`start_generation` 返回后反复 `get_plan`，遇到暂停或进程重启再调用 `continue_generation`，失败条目使用 `retry_generation`。业务操作来源以 `agent.*` 写入本机 SystemLog，日志不保存正文或 Token；日志写入失败不改变已经成功的业务结果。
+每次调用返回 `operation`、`state`（`completed`、`needs_attention` 或 `blocked`）、`resource`、`next` 和 `retryable`。资源使用稳定的 `runId`、`planId`、`sessionCode`。`next` 中的 `teacher_review` 表示需要教师在网页中复核，不是可调用操作。HTTP 错误还返回 `error.code`、`error.message` 和 `error.retryable`；调用方应按 ID 重读状态再决定重试。反馈由外部助教交回，旧生成命令已移除。业务操作来源以 `agent.*` 写入本机 SystemLog，日志不保存正文或 Token；日志写入失败不改变已经成功的业务结果。
 
 示例请求体：
 
@@ -248,7 +254,7 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 1. 先调用 `get_lesson_context`（传 `targetSessionId`，可选 `responseId`、`selectionSnapshotId`、`materialIds`）读取名单、校内进度、近期作答与缺失条件；`suggestedRequest` 会保留 `responseId` 或 `selectionSnapshotId`。再调用 `prepare_lesson`（支持互斥的 `responseId` 或 `selectionSnapshotId`，按目标课次的班级、学期、日期、学生范围与学科校验并写入 `origin` 与 `evidence`）：把目标转为需同时匹配的 `focusTags`，已学范围转为 `coveredPrerequisites` 或用 `excludedKnowledgeTags` 排除未学内容；可按需设置 `lessonMode`（`sync` 或 `preview`）、`progressByStudent`（按学生覆写 `coveredPrerequisites`）及 `avoidMasteredTypes`。自然语言 `schoolProgress` 与 `TeachingMemory.schoolProgress` 仅作上下文，不能确立结构化前置知识范围：在 `sync` 模式下若所选题带有前置知识要求且未传 `coveredPrerequisites`/`progressByStudent`，`prepare_lesson` 会标注 `prerequisite_scope_unconfirmed`、`unconfirmedPrerequisites` 与 `deliverable: false`，而无前置知识依赖（`checked_none`）的同步课无需手动填标签即可继续；在 `preview` 模式下允许保存与导出，返回 `introducedPrerequisites` 并显式标注 `"先备搭桥·新知引入"`（单题新概念）或 `"先备搭桥"`（多题）。`avoidMasteredTypes` 仅作备课初筛启发式规则，不构成完整熟练度模型：仅当每位所选学生对该题型的最新有效作答均为 `independent_correct` 且同一最新作答日期无非 `independent_correct` 反例时才在初筛中排除该题型，否则保留候选并返回 `proposal.typeMasteryEvidence`；同时每位学生的证据均附带 `independentCount` 与 `singleOrStale`（`independentCount < 2` 或最近一次作答早于目标课次 `session.date` 30 天以上），用于提示教师复核单次或陈旧独立作答。
 2. 检查 `confirmedMemories`、`evidence`、`origin`、`proposal.issues`、`proposal.typeMasteryEvidence` 和 `shortfall`。记忆只读取同学期、已确认、指定 `semesterKey` 的记录；历史限目标课次日期之前本学期本班最近 500 条相关提交（来源 `sourceResponseIds` 也会并入 `evidence`），候选限首 200 道。缺记录不能推断学情；可按需调用 `get_question_detail` 查看完整题面，并用 `omitQuestionIds` 排除不合适的题后重算。
 3. 使用 `plan_lesson` 生成和迭代版本化教案：`action: "preview"` 预演（返回 `previewHash` 与 `deliverable`），`action: "save"` 带 `revision`（首次 `0`）和唯一 `requestKey` 落盘，`action: "read"` 读取已保存修订（完整恢复 `origin`、含 `alternativeVersionId` 的 `entryOptions`、最多 5 条带触发条件的 `backupCandidates`、`backupCandidatesSource` 与 `staleSlots`）。局部修改可通过 `edits` 按原题号 `number` 设置 `lock`（`none`/`question`/`module`）、`replacement`、`minutes`、`role`、`instruction`、`remove`，通过 `add` 追加模块，并用 `walkMinutes` / `carryMinutes` 预留巡堂与旧题讲评时间；局部更新保留历史 `memoryIds`、`evidenceIds`、`origin` 与锁定槽位原 `annotationIds`，并依据当前候选池重算 `backupCandidates`（快照标记 `backupCandidatesSource: "recomputed_from_current_pool"`），而 `action: "read"` 读取历史修订时原样保留该修订保存时的快照。已锁定槽位仍会在 `plan_lesson` 与导出时按锁定版本 `(questionId, versionId)` 重新核查材料范围、`excludedKnowledgeTags`、整题先备核查（`prerequisite_check` / 图意 / 公式占位符）与已学前置范围；只有通过全部锁定版本核查、仅因后续改版或滑出 200 题候选窗而不在当前池中时才写入 `staleSlots` 提示复核，任一核查失效（含锁定槽位）或未锁定槽位失效均以 409 返回具体 `slotConflicts`（fail closed）。`sync` 模式未确认先备范围时 `save` 拒绝落盘（409）。若只维护课次备选，仍可采纳 `shortlistRequest` 并用 `get_session_shortlist`、`reorder_shortlist`、`replace_shortlist_item` 调整。
-4. 运行 `npm run bank -- lesson-word student|teacher <output.docx> <sessionId> [revision]` 导出已保存教案的学生版或教师版（导出前会对全部槽位的锁定版本重跑上述核查，任一槽位失效或同步课未确认先备范围时均拒绝导出并返回 409；备选清单另用 `shortlist-word`）。学生讲义导出受严格资产与公式边界约束：`image_semantics` 仅用于核查题图在讲义中的可读性与图意（不用于对学生手写答卷做 OCR 扫描），学生版讲义拒绝嵌入 `response_crop`、`page_raster`、`source_material` 等作答裁剪或整页原卷资产，也拒绝未经教师核验或标为 `unreadable_diagram` 的题图以及 `[IMAGE]`/`[原图]`/`[SEE_IMAGE]`/`[OCR待补]` 等未解析占位符；公式方面直接阻断 `[FORMULA]`/`[UNRECOVERABLE_FORMULA]`，Word 排版仅解析由 `$...$`、`$$...$$`、`\( ... \)`、`\[ ... \]` 显式定界的 LaTeX/mhchem 公式，遇到未闭合定界符、悬空 `\)`/`\]`、未闭合花括号或不支持的命令时直接以 400 失败（fail closed），未加定界符的裸/歧义 LaTeX 片段不会被启发式猜成公式（需显式定界，若含悬空定界符或占位符同样触发阻断）。教案保存与导出均不代表已上课；课后需先用 `review_lesson`（`action: "get"`）核对计划槽位，再在宿主实际取得教师确认后用 `action: "confirm"`（必须提供 `teacherConfirmed: true`、`items` 和 `requestKey`；`teacherConfirmed: true` 为调用方声明而非独立真人身份凭据）一次性记录实际使用、跳过或换题，学生作答另走 `record_question_responses`。
+4. 运行 `npm run bank -- lesson-pdf student|teacher <output.pdf> <sessionId> [revision]` 导出已保存教案的学生版或教师版（导出前会对全部槽位的锁定版本重跑上述核查，任一槽位失效或同步课未确认先备范围时均拒绝导出并返回 409；备选清单另用 `shortlist-word`）。学生讲义导出受严格资产与公式边界约束：`image_semantics` 仅用于核查题图在讲义中的可读性与图意（不用于对学生手写答卷做 OCR 扫描），学生版讲义拒绝嵌入 `response_crop`、`page_raster`、`source_material` 等作答裁剪或整页原卷资产，也拒绝未经教师核验或标为 `unreadable_diagram` 的题图以及 `[IMAGE]`/`[原图]`/`[SEE_IMAGE]`/`[OCR待补]` 等未解析占位符；公式方面直接阻断 `[FORMULA]`/`[UNRECOVERABLE_FORMULA]`，Word 排版仅解析由 `$...$`、`$$...$$`、`\( ... \)`、`\[ ... \]` 显式定界的 LaTeX/mhchem 公式，遇到未闭合定界符、悬空 `\)`/`\]`、未闭合花括号或不支持的命令时直接以 400 失败（fail closed），未加定界符的裸/歧义 LaTeX 片段不会被启发式猜成公式（需显式定界，若含悬空定界符或占位符同样触发阻断）。教案保存与导出均不代表已上课；课后需先用 `review_lesson`（`action: "get"`）核对计划槽位，再在宿主实际取得教师确认后用 `action: "confirm"`（必须提供 `teacherConfirmed: true`、`items` 和 `requestKey`；`teacherConfirmed: true` 为调用方声明而非独立真人身份凭据）一次性记录实际使用、跳过或换题，学生作答另走 `record_question_responses`。
 
 本机 HTTP 和 Agent 共用单教师权限。get_fixed_report 提供 viewId 时使用收藏范围，不能用临时 filters 缩小授权。受限服务调用拒绝冻结快照和不能安全重算的实时视图。
 

@@ -368,6 +368,6 @@ export async function exportB4LessonDocument(
   const buffer = await exportLesson(session.id, input.mode, verified.revision);
   return {
     buffer,
-    fileName: `lesson-${session.code}-${input.mode}-r${verified.revision}.docx`,
+    fileName: `lesson-${session.code}-${input.mode}-r${verified.revision}.pdf`,
   };
 }

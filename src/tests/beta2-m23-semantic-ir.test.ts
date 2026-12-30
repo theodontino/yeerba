@@ -1,9 +1,9 @@
+import {pdfText,pdfImages} from "./inspect-pdf";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { PrismaLibSql } from "@prisma/adapter-libsql";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
@@ -11,7 +11,7 @@ import { AgentOperationSchema } from "@/lib/agent-operations";
 import { prisma } from "@/lib/prisma";
 import { sqliteFileUrl } from "@/lib/sqlite-file-url";
 import { runAgentOperation } from "@/services/agent-workflow-service";
-import { bankWordForTargets, exportSessionShortlistWord } from "@/services/bank-word";
+import { renderBankDocument, exportSessionShortlistPdf } from "@/services/bank-pdf";
 import {
   exportQuestionBankBundle,
   restoreQuestionBankBundle,
@@ -76,38 +76,6 @@ function makeValidBmpBuffer(width = 8, height = 8): Buffer {
     }
   }
   return buf;
-}
-
-function listZipEntries(zipBuf: Buffer): Map<string, Buffer> {
-  let eocdOffset = -1;
-  for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65_557); i -= 1) {
-    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) throw new Error("Invalid ZIP buffer");
-  const cdSize = zipBuf.readUInt32LE(eocdOffset + 12);
-  const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
-  const entries = new Map<string, Buffer>();
-  let cursor = cdOffset;
-  while (cursor < cdOffset + cdSize) {
-    if (zipBuf.readUInt32LE(cursor) !== 0x02014b50) break;
-    const method = zipBuf.readUInt16LE(cursor + 10);
-    const compressedSize = zipBuf.readUInt32LE(cursor + 20);
-    const nameLen = zipBuf.readUInt16LE(cursor + 28);
-    const extraLen = zipBuf.readUInt16LE(cursor + 30);
-    const commentLen = zipBuf.readUInt16LE(cursor + 32);
-    const localOffset = zipBuf.readUInt32LE(cursor + 42);
-    const name = zipBuf.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
-    const lNameLen = zipBuf.readUInt16LE(localOffset + 26);
-    const lExtraLen = zipBuf.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
-    const compressed = zipBuf.subarray(dataStart, dataStart + compressedSize);
-    entries.set(name, method === 0 ? compressed : zlib.inflateRawSync(compressed));
-    cursor += 46 + nameLen + extraLen + commentLen;
-  }
-  return entries;
 }
 
 async function createEmptyMigratedDb(prefix: string) {
@@ -306,7 +274,7 @@ describe("M2.3 semantic IR, BMP display derivative, 3-tier prerequisite check, a
     expect(proj.compactText).not.toContain("SECRET_ANALYSIS_TEXT");
   });
 
-  it("handles BMP display_derivative, corrupt BMP fallback, Word export, and pinnedVersionId", async () => {
+  it("handles BMP display_derivative, corrupt BMP fallback, PDF export, and pinnedVersionId", async () => {
     const suffix = randomUUID().slice(0, 8);
     const sem = await prisma.semester.create({
       data: { name: `m23-sem-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
@@ -377,24 +345,23 @@ describe("M2.3 semantic IR, BMP display derivative, 3-tier prerequisite check, a
     const shortlist = await getSessionQuestionShortlist(session.id);
     expect(shortlist.items[0]!.question.stemText).toContain("v1题干");
 
-    const studentDocx = await exportSessionShortlistWord(session.id, "student");
-    const studentEntries = listZipEntries(studentDocx);
-    const studentDocXml = studentEntries.get("word/document.xml")!.toString("utf8");
-    expect(studentDocXml).toContain("v1题干");
-    expect(studentDocXml).not.toContain("v2修订题干");
-    expect(studentDocXml).not.toContain("UNIQUE_ANSWER_991");
-    expect(studentDocXml).not.toContain("UNIQUE_ANALYSIS_992");
-    expect(studentDocXml).not.toContain("【答案】");
-    expect(studentDocXml).not.toContain("[ANSWER]");
-    expect(Array.from(studentEntries.keys()).some((k) => k.startsWith("word/media/") && k.endsWith(".png"))).toBe(true);
+    const studentPdf = await exportSessionShortlistPdf(session.id, "student");
+    const studentText = pdfText(studentPdf);
+    expect(studentText).toContain("v1题干");
+    expect(studentText).not.toContain("v2修订题干");
+    expect(studentText).not.toContain("UNIQUE_ANSWER_991");
+    expect(studentText).not.toContain("UNIQUE_ANALYSIS_992");
+    expect(studentText).not.toContain("【答案】");
+    expect(studentText).not.toContain("[ANSWER]");
+    expect(pdfImages(studentPdf).length).toBeGreaterThan(0);
 
-    const teacherDocx = await bankWordForTargets({
+    const teacherPdf = await renderBankDocument({
       mode: "teacher",
       targets: [{ questionId: q.id, versionId: v.id }],
     });
-    const teacherDocXml = listZipEntries(teacherDocx).get("word/document.xml")!.toString("utf8");
-    expect(teacherDocXml).toContain("UNIQUE_ANSWER_991");
-    expect(teacherDocXml).toContain("UNIQUE_ANALYSIS_992");
+    const teacherText = pdfText(teacherPdf);
+    expect(teacherText).toContain("UNIQUE_ANSWER_991");
+    expect(teacherText).toContain("UNIQUE_ANALYSIS_992");
   });
 
   it("roundtrips semantic blocks, version-bound annotations, BMP original, and PNG display_derivative via shareable bundle", async () => {

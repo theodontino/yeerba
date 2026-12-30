@@ -205,7 +205,7 @@ function renderOmml(node: XmlNode): string {
   return node.children.map(renderOmml).join("");
 }
 
-export function readDocxBuffer(buffer: Buffer): DocxReadResult {
+export function readDocxBuffer(buffer: Buffer, formulaPreview?: (rel: string, data: Buffer) => string): DocxReadResult {
   const entries = extractZipEntries(buffer);
   const docXml = entries.get("word/document.xml");
   if (!docXml) throw new Error("DOCX missing word/document.xml");
@@ -250,6 +250,16 @@ export function readDocxBuffer(buffer: Buffer): DocxReadResult {
   const renderNode = (node: XmlNode, vertAlign: "baseline" | "subscript" | "superscript"): string => {
     const name = localName(node.tag);
     if (name === "oMath" || name === "oMathPara") return renderOmml(node);
+    if (name === "object") {
+      // Only read the embedded preview, never execute or fetch linked objects.
+      const id = attrByLocal(findFirst(node, "imagedata")?.attrs ?? {}, "id");
+      const file = id && relsMap.get(id);
+      if (file && IMAGE_MIME_BY_EXT[path.posix.extname(file).toLowerCase()]) return registerImage(id);
+      const preview = file && entries.get(file);
+      if (id && file && preview && /\.wmf$/i.test(file) && formulaPreview)
+        return formulaPreview(id, preview);
+      return "[FORMULA]";
+    }
     if (name === "drawing" || name === "pict") {
       const blip = findFirst(node, "blip");
       const imgData = findFirst(node, "imagedata");

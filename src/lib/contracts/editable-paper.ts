@@ -1,4 +1,5 @@
-import {pickRequest,candidateKey,type Tray} from "./live-basket";
+import {imageRefs} from "@/lib/question-bank/paper-images";
+import {pickRequest,candidateKey,type PickRow,type Tray} from "./live-basket";
 import {z} from "zod";
 import {PaperSelectionSchema} from "./paper-catalog";
 
@@ -12,7 +13,6 @@ export const paperItem=z.strictObject({
   kind:z.enum(["bank","excerpt","adapted","original","candidate"]).describe("原题只传一个固定来源。摘问或改编传来源和卷内题面。原创不挂原题"),
   sources:z.array(paperSource).max(20).default([]),
   candidateRef:id.optional(),candidatePart:id.optional(),
-  webRef:id.optional().describe("由教师从已导入网页创建的卷内题目引用，助教不能自行指定"),
   title:z.string().trim().max(120).default(""),
   section:z.string().trim().max(100).default(""),
   stem:text.default(""), options:z.array(z.string().max(8000)).max(30).default([]),
@@ -70,7 +70,11 @@ export type PaperDraftOp=z.infer<typeof paperDraftOp>;
 export type DraftSource=z.infer<typeof paperSource>;
 export type DraftItem=z.infer<typeof paperItem>&{itemId:string};
 export type DraftBody=Omit<z.infer<typeof paperBody>,"items">&{items:DraftItem[]};
-export const itemRefs=(item:DraftItem)=>[...item.sources,...(item.candidateRef?[{questionId:"",versionId:candidateKey(item.candidateRef),part:item.candidatePart}]:[]),...(item.webRef?[{questionId:"",versionId:item.webRef,part:"网页摘录"}]:[])];
+export const itemRefs=(item:DraftItem)=>{
+  if(!item.candidateRef)return item.sources;
+  const projection={questionId:item.sources[0]?.questionId??"",versionId:candidateKey(item.candidateRef),part:item.candidatePart};
+  return item.sources.length<=1?[projection]:[...item.sources,projection];
+};
 export type DraftIssue={itemId:string;warnings:string[];blockers:string[]};
 export type DraftView={
   draftId:string; revision:number; digest:string; shared:boolean; author:"agent"|"teacher";
@@ -89,8 +93,21 @@ export function paperAnswerLabel(item:DraftItem,sources:DraftView["sources"]){
   if(!source)return "本卷答案来源未标明";
   if(!source.answer.trim())return "本卷另附答案，题源未附答案";
   if(item.answer.trim()===source.answer.trim())return "与题源答案一致";
-  return refs[0].part&&!item.webRef?"本卷小问答案，参照题源核对":"本卷答案与题源不同";
+  return refs[0].part?"本卷小问答案，参照题源核对":"本卷答案与题源不同";
 }
 export type DraftSummary=Pick<DraftView,"draftId"|"revision"|"shared"|"author"|"url"|"updatedAt"|"paperId">&{title:string;count:number;points:number};
 export const paperCode=(id:string)=>"YB-"+id.replace(/[^A-Za-z0-9]/g,"").slice(-10).toUpperCase();
 export const paperKinds={candidate:"待核题",bank:"原题",excerpt:"摘问",adapted:"改编",original:"原创"};
+
+// Preserve the exact same source and image bindings on every path into a draft.
+export function pickItem(p:PickRow){
+  if(p.candidateRef){
+    const picture=imageRefs([p.stem,...p.options].join("\n")).length?"":p.images.map(id=>"![]("+id+")").join("\n");
+    return paperItem.parse({kind:p.part?"excerpt":"candidate",candidateRef:p.candidateRef,
+      sources:p.questionId.startsWith("candidate-")?[]:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
+      candidatePart:p.part||undefined,stem:picture&&!p.part?picture:p.stem,options:picture&&!p.part?[]:p.options,
+      title:p.type,answer:p.answer,analysis:p.analysis,note:p.reason});
+  }
+  return paperItem.parse({kind:p.part?"excerpt":"bank",sources:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
+    ...(p.part?{stem:p.stem,options:p.options,answer:p.answer}:{}),title:p.type,note:p.reason});
+}

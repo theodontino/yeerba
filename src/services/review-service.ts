@@ -22,7 +22,6 @@ import { invalidateFeedbackPlans } from "@/services/feedback-plan-invalidation-s
 import { ASSISTANT_ROSTER_RAW_TEXT_PREFIX } from "@/lib/classroom-import-source";
 import { restrictStepResultToTeacherObservations } from "@/services/step-classroom-import-service";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import { STEP_BRIDGE_RECEIPT_V1 } from "@/lib/contracts/step-direct-bridge";
 import { draftFingerprint } from "@/lib/draft-fingerprint";
 import { reviewTranscriptDraft } from "@/services/classroom-transcript-service";
@@ -214,7 +213,6 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         resultCode: true,
       },
     });
-    if (draft.id.startsWith("wcc-")) assertProductCapability("wecomIntegration");
     if (stepBridgeTransfer && draft.status === "confirmed" && input.action === "confirm") {
       return {
         status: "confirmed" as const,

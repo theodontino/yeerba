@@ -217,19 +217,19 @@ export function FeedbackPlanGenerationConfigDialog({
               {STUDENT_FEEDBACK_PLAN_TYPES.map((type) => <option key={type} value={type}>{typeLabels[type]}</option>)}
             </Select>
           </FormField>
-          <FormField id="feedback-independent-requirement" label="本生特殊处理要求" description="这段要求只会进入这位学生的生成，不会改变公共计划。" required>
+          <FormField id="feedback-independent-requirement" label="本生特殊处理要求" description="这段要求只供助教撰写这位学生的反馈使用，不会改变公共计划。" required>
             <Textarea id="feedback-independent-requirement" rows={4} value={draft.outputRequirement} onChange={(event) => setDraft((current) => ({ ...current, outputRequirement: event.target.value }))} />
           </FormField>
         </div>
         <fieldset className="feedback-plan-generation-preferences feedback-plan-independent-dialog__structure">
-          <legend>这位学生的独立生成结构</legend>
+          <legend>这位学生的独立写作要求</legend>
           <div className="feedback-plan-form-grid">
             <FormField id="feedback-independent-closure" label="结尾类型" description="结尾仍需和正文内容语义一致。" required>
               <Select id="feedback-independent-closure" value={draft.closureType} onChange={(event) => changeClosure(event.target.value as FeedbackClosureType)}>
                 {allowedClosures.map((closure) => <option key={closure} value={closure}>{closureLabels[closure] || closure}</option>)}
               </Select>
             </FormField>
-            <div className="feedback-plan-independent-dialog__module-summary"><strong>当前模块范围</strong><span>{moduleSelectionLabel}</span><small>不选择模块时，模型可以在当前类型的完整目录内自然取舍；不会因数量阻断。</small></div>
+            <div className="feedback-plan-independent-dialog__module-summary"><strong>当前模块范围</strong><span>{moduleSelectionLabel}</span><small>不选择模块时，助教可以在当前类型的完整目录内自然取舍；不会因数量阻断。</small></div>
             <FormField id="feedback-independent-length" label="详略" description="默认跟随该学生家庭偏好。" required>
               <Select id="feedback-independent-length" value={draft.length} onChange={(event) => setDraft((current) => ({ ...current, length: event.target.value as Draft["length"] }))}>
                 <option value="inherit">随家庭偏好</option><option value="short">简洁</option><option value="standard">标准</option><option value="detailed">详细</option>

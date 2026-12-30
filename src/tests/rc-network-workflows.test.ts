@@ -280,9 +280,7 @@ it("imports an offline card once, keeps scripts and user chrome out, and blocks 
       }),
     ).rejects.toMatchObject({ status: 400 });
   } finally {
-    await prisma.bankIntake.deleteMany({
-      where: { materialId: result.material.id },
-    });
+    await prisma.question.deleteMany({where:{appearances:{some:{materialId:result.material.id}}}});
     await prisma.sourceMaterial.delete({ where: { id: result.material.id } });
   }
 });

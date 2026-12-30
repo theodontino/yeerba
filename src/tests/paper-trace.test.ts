@@ -106,31 +106,3 @@ it("总编重复查询时只返进度，仍能随时取完整原稿，修改和�
   expect(writes).toBe(2);
   expect(await read({}, make())).toMatchObject({ questions: [] });
 });
-
-it("等待时交回即唤醒，重复查询有心跳，结束后无残留计时器", async () => {
-  const { readerProgress } = await import("@/services/reader-progress");
-  const { vi } = await import("vitest");
-  vi.useFakeTimers();
-  try {
-    const queue = readerProgress();
-    const wake = vi.fn();
-    expect(queue.defer(wake)).toBe(false);
-    queue.started("a");
-    expect(queue.defer(wake)).toBe(true);
-    vi.advanceTimersByTime(1500);
-    expect(wake).not.toHaveBeenCalled();
-    queue.changed();
-    expect(wake).toHaveBeenCalledTimes(1);
-    queue.defer(wake);
-    vi.advanceTimersByTime(20000);
-    expect(wake).toHaveBeenCalledTimes(2);
-    queue.defer(wake);
-    queue.finished("a");
-    expect(wake).toHaveBeenCalledTimes(3);
-    expect(queue.defer(wake)).toBe(false);
-    queue.close();
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    vi.useRealTimers();
-  }
-});

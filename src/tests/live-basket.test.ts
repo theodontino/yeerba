@@ -1,3 +1,5 @@
+import {saveMaterialQuestions, readMaterialMeta} from "@/services/source-questions";
+import {importQuestion} from "@/services/import-question";
 import {expect,it,afterEach,vi} from "vitest";
 import {prisma} from "@/lib/prisma";
 import {agentPaperWorkflow,teacherBasket,readDraft,approveDraft,exportComposedPaper} from "@/services/editable-paper-service";
@@ -18,7 +20,7 @@ afterEach(async()=>{
   await prisma.paperSetRevision.deleteMany({where:{basketRevisionId:filter}});
   await prisma.questionBasketRevision.deleteMany({where:{id:filter}});
   await prisma.question.deleteMany({where:{OR:[{id:q},{versions:{some:{stemText:{contains:prefix}}}}]}});
-  await prisma.bankIntake.deleteMany({where:{materialId:id}});
+  await prisma.question.deleteMany({where:{appearances:{some:{materialId:id}}}});
   await prisma.sourceMaterial.deleteMany({where:{id}});
   await prisma.questionAsset.deleteMany({where:{id}});
 });
@@ -30,8 +32,9 @@ async function setup(sharedStemText="合成公共条件"){
  const stemText=prefix+"（1）计算样品质量。\n（2）写出指定反应的离子方程式。";
  const question={questionNo:"1",rawLabel:"1",qSeq:1,sectionIdx:0,sharedStemText,stemText,options:[],answerText:null,analysisText:null,
   hasSharedStem:true,hasCrossPage:false,hasLeakMarkers:false,pageStart:1,pageEnd:1,regions:[],diagramRefs:[],visualCount:0};
- await prisma.sourceMaterial.create({data:{id,sourceKind:"pdf",fileAssetId:id,title:prefix,mimeType:"application/pdf",sha256:id,pageCount:1,
+ const material=await prisma.sourceMaterial.create({data:{id,sourceKind:"pdf",fileAssetId:id,title:prefix,mimeType:"application/pdf",sha256:id,pageCount:1,
   pagesJson:JSON.stringify({questions:[question],pages:[],intake:{briefs:{"1":{text:"合成流程独立设问",keywords:["沉淀分离"]}}}})}});
+ await saveMaterialQuestions(material,await readMaterialMeta(material.pagesJson),"teacher");
  const result=await searchSharedTasks("计算样品质量",0,20,undefined,id);
  return result.items[0].target;
 }
@@ -91,10 +94,10 @@ it("摘问保留未知图片的缺口，不把外来路径或其他材料 ID 当
 
 it("同一批接收 20 项推荐，包含旧收件箱、正式题与材料摘问，随后能接续",async()=>{
  const target=await setup();
- await prisma.bankIntake.createMany({data:Array.from({length:18},(_,i)=>({
+ for(let i=0;i<18;i++)await prisma.$transaction(tx=>importQuestion(tx,{
    id:prefix+"legacy"+i,materialId:id,fingerprint:prefix+"legacy"+i,imagesJson:"[]",issues:"[]",
    originalJson:JSON.stringify({q_num:String(i+3),stem:"合成混选题"+i+"，写出离子方程式。",options_json:"[]"})
- }))});
+ }));
  const legacy=(await searchSharedTasks("合成混选题",0,20,undefined,id)).items;
  expect(legacy).toHaveLength(18);
  const req={requestKey:prefix+"legacy-mix",title:prefix,expectedRevision:0,picks:[

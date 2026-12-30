@@ -43,17 +43,6 @@ erDiagram
     BOOLEAN present
     DATETIME createdAt
   }
-  BankIntake {
-    TEXT id PK
-    TEXT materialId
-    TEXT fingerprint
-    TEXT originalJson
-    TEXT imagesJson
-    TEXT issues
-    TEXT questionId UK
-    TEXT draft
-    INTEGER revision
-  }
   BankSourceRecord {
     TEXT materialId PK
     TEXT originalJson
@@ -581,6 +570,7 @@ erDiagram
     DATETIME approvedAt
   }
   Question {
+    TEXT reviewState
     TEXT id PK
     TEXT subject
     TEXT level
@@ -668,6 +658,13 @@ erDiagram
     DATETIME createdAt
   }
   QuestionSourceAppearance {
+    TEXT origin
+    TEXT importId UK
+    TEXT originalJson
+    TEXT imagesJson
+    TEXT issues
+    INTEGER revision
+    INTEGER position
     TEXT id PK
     TEXT materialId FK
     TEXT questionId FK
@@ -1662,22 +1659,6 @@ erDiagram
 
 复合唯一约束：`sessionId + studentId`。
 
-### BankIntake
-
-| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
-|---|---|---|---|
-| `id` | `TEXT` | 是 | PK |
-| `materialId` | `TEXT` | 是 |  |
-| `fingerprint` | `TEXT` | 是 |  |
-| `originalJson` | `TEXT` | 是 |  |
-| `imagesJson` | `TEXT` | 是 |  |
-| `issues` | `TEXT` | 是 |  |
-| `questionId` | `TEXT` | 否 | unique |
-| `draft` | `TEXT` | 否 |  |
-| `revision` | `INTEGER` | 是 | default: 0 |
-
-复合唯一约束：`materialId + fingerprint`。
-
 ### BankSourceRecord
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -2392,6 +2373,7 @@ erDiagram
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
 |---|---|---|---|
+| `reviewState` | `TEXT` | 是 | default: 'recorded' |
 | `id` | `TEXT` | 是 | PK |
 | `subject` | `TEXT` | 是 | default: 'chemistry' |
 | `level` | `TEXT` | 是 | default: 'L0' |
@@ -2515,6 +2497,13 @@ erDiagram
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
 |---|---|---|---|
+| `origin` | `TEXT` | 是 | default: 'bank' |
+| `importId` | `TEXT` | 否 | unique |
+| `originalJson` | `TEXT` | 是 | default: '{}' |
+| `imagesJson` | `TEXT` | 是 | default: '[]' |
+| `issues` | `TEXT` | 是 | default: '[]' |
+| `revision` | `INTEGER` | 是 | default: 0 |
+| `position` | `INTEGER` | 否 |  |
 | `id` | `TEXT` | 是 | PK |
 | `materialId` | `TEXT` | 是 | FK |
 | `questionId` | `TEXT` | 是 | FK |

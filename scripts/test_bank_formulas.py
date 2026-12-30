@@ -43,6 +43,9 @@ class FormulaTests(unittest.TestCase):
             (51, 515, 222, "7"),
             (309, 416, 384, "N"),
         ]
+        with patch.dict(fn.__globals__, {"glyphs": lambda _: isotope, "records": lambda _: ()}):
+            # A damaged preview must not shift the hints for later objects.
+            self.assertEqual(list(api["read_previews"](["!", "AA=="])), [None, "₇¹⁵N"])
         self.assertEqual(read(isotope, "_{7}^{15}N"), "₇¹⁵N")
         self.assertIsNone(read(isotope, "_{8}^{15}N"))
         reaction = [

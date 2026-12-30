@@ -95,9 +95,6 @@ export function createIsolatedTestEnvironment(): IsolatedTestEnvironment {
     LLM_API_KEY: "e2e-disabled",
     LLM_MODEL: "e2e-disabled",
   };
-  if (env.STUDENT_TRACK_EDITION !== undefined) {
-    env.NEXT_PUBLIC_STUDENT_TRACK_EDITION = env.STUDENT_TRACK_EDITION;
-  }
 
   return {
     rootDir,

@@ -155,9 +155,6 @@ const TEST_INFRASTRUCTURE_FILES = new Set([
 const PLATFORM_PRODUCT_FILES = new Map<string, CiScope[]>([
   ["src/lib/runtime-paths.ts", ["app", "macos"]],
   ["src/lib/sqlite-file-url.ts", ["app", "macos"]],
-  ["src/lib/product-edition.ts", ["app", "build", "macos"]],
-  ["src/lib/product-api-access.ts", ["app", "build", "macos"]],
-  ["src/lib/product-capability-guard.ts", ["app", "build", "macos"]],
   ["src/proxy.ts", ["app", "build", "macos"]],
 ]);
 

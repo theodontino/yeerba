@@ -7,7 +7,7 @@ export function builtinEnabled(){
 }
 export function setBuiltinEnabled(enabled:boolean){runtime.yeerbaBuiltinAnalysis=enabled}
 export const builtinOperations:ReadonlySet<string>=new Set([
-  "start_generation", "continue_generation", "retry_generation", "generate_teaching_summary",
+  "generate_teaching_summary",
 ]);
 
 export function requireBuiltin(){

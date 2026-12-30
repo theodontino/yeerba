@@ -16,10 +16,14 @@ function formula(text:string){
     return down?<sub key={i}>{t}</sub>:<sup key={i}>{t}</sup>;
   })}</span>;
 }
-export function TextBlock({text,allowed=[]}:{text:string;allowed?:string[]}){
-  return <>{text.split(/!\[[^\]]*\]\(([^)\s]+)\)/g).map((s,n)=>n%2
-    ?allowed.includes(s)?<QuestionAssetImage key={n} id={s} alt="题目配图"/>:<small key={n}>〔配图待核〕</small>
-    :s?<span key={n}>{formula(s)}</span>:null)}</>;
+export function TextBlock({text,allowed=[],refs}:{text:string;allowed?:string[];refs?:string[]}){
+  return <>{text.split(/!\[[^\]]*\]\(([^)\s]+)\)/g).map((s,n)=>{
+    if(n%2===0)return s?<span key={n}>{formula(s)}</span>:null;
+    const id=refs ? allowed[refs.indexOf(s)] : allowed.includes(s) ? s : undefined;
+    return id && id!=="missing" && id!=="original" && (!refs || (refs.length===allowed.length && !allowed.includes("missing")))
+      ? <QuestionAssetImage key={n} id={id} alt="题目配图"/>
+      : <small key={n}>〔配图待核〕</small>;
+  })}</>;
 }
 
 const numberPattern=/(?:^|\n)\s*[(（](\d{1,2})[)）]/g;
@@ -43,7 +47,7 @@ export function PaperBlock({item,position,student,sources,printSource=true}:{ite
       <div className="question-title-container">
         <strong className="question-num">{position}.</strong>
         <strong>{item.title}</strong>
-        {!student&&<span className="question-type">{item.webRef&&item.kind==="original"?"网页题":paperKinds[item.kind]}</span>}
+        {!student&&<span className="question-type">{paperKinds[item.kind]}</span>}
         <span className={css.score}>{item.points} 分 {item.partPoints.length>0&&"（"+item.partPoints.join(" + ")+"）"}</span>
       </div>
       {!student&&item.topNote&&<div className={css.memo}>教法备注　{text(item.topNote,true)}</div>}

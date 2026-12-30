@@ -1,16 +1,14 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {ArrowDown,ArrowUp,BookOpen,ChevronRight,Layers,Plus,Search,ShoppingBasket,Trash2,X} from "lucide-react";
-import type {PickRequest,PickRow,Tray,TrayAction} from "@/lib/contracts/live-basket";
+import {samePick,type PickRequest,type PickRow,type Tray,type TrayAction} from "@/lib/contracts/live-basket";
 import type {SharedTaskTarget} from "@/lib/contracts/material-review";
 import {requestJson} from "@/lib/api-client";
 import {imageRefs} from "@/lib/question-bank/paper-images";
 import {QuestionAssetImage} from "./QuestionContent";
 import {TextBlock} from "./PaperItemEditor";
-import type {PickedPaperQuestion} from "./IndependentPaperPanel";
 import css from "./LiveBasket.module.css";
 const api="/api/questions/paper-assets";
-const primary=(r:{questionId:string})=>JSON.stringify([r.questionId,""]);
 type Mutation=Omit<TrayAction,"requestKey"|"expectedRevision">;
 type Result={basket:Tray;draftId?:string};
 type Hit={target:SharedTaskTarget;origin:string;title:string;quote:string;teacherPath?:string;matchReasons?:string[];review:string[];kind?:string;questionId?:string;versionId?:string;description?:string};
@@ -54,19 +52,7 @@ export function useTray(){
    }
    finally{pending.current=false;setBusy(false)}
  },[refresh]);
- const picked:PickedPaperQuestion[]=tray.items.filter(p=>!p.candidateRef&&!p.part);
- const setPicked=useCallback((action:PickedPaperQuestion[]|((items:PickedPaperQuestion[])=>PickedPaperQuestion[]))=>{
-   const tray=state.current;
-   const picked=tray.items.filter(p=>!p.candidateRef&&!p.part);
-   const rows=typeof action==="function"?action(picked):action;
-   const keep=new Set(rows.map(x=>x.questionId)); const old=new Map(picked.map(p=>[p.questionId,p]));
-   const picks=rows.filter(x=>!old.has(x.questionId)).map(({questionId,versionId})=>({questionId,versionId}));
-   const mixed=tray.items.some(p=>p.candidateRef||p.part);
-   const order=mixed?[...tray.items.filter(v=>v.candidateRef||v.part||keep.has(v.questionId)).map(v=>v.key),...picks.map(primary)]:rows.map(primary);
-   if(!picks.length&&order.length===tray.items.length&&order.every((key,i)=>tray.items[i].key===key))return;
-   void change({action:"arrange",order,picks});
- },[change]);
- return {tray,busy,error,refresh,change,picked,setPicked};
+ return {tray,busy,error,refresh,change};
 }
 type Hook=ReturnType<typeof useTray>;
 const keyFor=(p:PickRequest)=>JSON.stringify([p.target?.materialId,p.target?.recordId??p.target?.no,p.excerpt?p.target?.part:""]);
@@ -103,7 +89,7 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
  useEffect(()=>{if(show&&!modal.current?.open)modal.current?.showModal()},[show]);
  function remove(keys:string[]){void change({action:"arrange",order:order.filter(k=>!keys.includes(k))});select([])}
  const pick=(h:Hit,excerpt=false)=>({target:h.target,excerpt});
- const already=(h:Hit)=>rows.some(r=>h.origin==="bank"?r.questionId===h.questionId&&!r.part:r.key===keyFor(pick(h)));
+ const already=(h:Hit,part="")=>rows.some(r=>samePick(r,h,part));
  const badge=(x:PickRow)=>x.candidateRef?"待核候选":"题库原题";
  return <>
   <button type="button" className={css.open} onClick={open}><ShoppingBasket size={16}/>试题篮 <b>{rows.length}</b></button>
@@ -132,13 +118,13 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
       {found?<><div className={css.row}><b>命中 {found.matches} 个设问</b>
        <button disabled={!offset||finding} onClick={()=>void find(Math.max(0,offset-20))}>上一页</button>
        <button disabled={found.nextOffset==null||finding} onClick={()=>void find(found.nextOffset??0)}>下一页</button>
-       <button disabled={busy||!found.items.length} onClick={()=>void add([...new Map(found.items.map(t=>[t.questionId||keyFor(pick(t)),pick(t)])).values()])}>本页整题入篮</button></div>
+       <button disabled={busy||found.items.every(q=>already(q))} onClick={()=>void add([...new Map(found.items.filter(t=>!already(t)).map(t=>[t.questionId||keyFor(pick(t)),pick(t)])).values()])}>本页整题入篮</button></div>
        {found.items.map((q,i)=><article className={css.card} key={i}>
-        <small>{q.origin==="bank"?"正式题":q.origin==="inbox"?"旧收件箱":"待核候选"} · {q.title} · 第 {q.target.no} 题 {q.target.part}</small>
+        <small>{q.origin==="bank"?"已收录":"待核题"} · {q.title} · 第 {q.target.no} 题 {q.target.part}</small>
         <TextBlock text={q.quote}/>{!!q.matchReasons?.length&&<small>{q.matchReasons.join("　")}</small>}{q.description&&<p>{q.description}</p>}
         <div className={css.row}><button disabled={busy||already(q)} onClick={()=>void add([pick(q)])}><Plus size={14}/>{already(q)?"已在篮中":"整题入篮"}</button>
          {q.teacherPath&&<a href={q.teacherPath} target="_blank" rel="noopener noreferrer">核对原题</a>}
-         {q.target.part&&<button disabled={busy} onClick={()=>void add([pick(q,true)])}>摘取 {q.target.part}</button>}</div>
+         {q.target.part&&<button disabled={busy||already(q,q.target.part)} onClick={()=>void add([pick(q,true)])}>{already(q,q.target.part)?"已摘取":"摘取"} {q.target.part}</button>}</div>
         <small className={css.warn}>{q.review.join(" · ")}</small>
        </article>)}</>:<>
        <div className={css.row}>

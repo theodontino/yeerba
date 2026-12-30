@@ -1,7 +1,6 @@
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { draftFingerprint } from "@/lib/draft-fingerprint";
-import { hasProductCapability } from "@/lib/product-edition";
 import { prisma } from "@/lib/prisma";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { processDraftReview } from "@/services/review-service";
@@ -26,9 +25,6 @@ async function requireDraft(draftId: string) {
   const draft = await prisma.draftRecord.findUnique({ where: { id: draftId } });
   if (!draft) throw new ApiError("草案不存在", 404, "not_found", false);
   if (draft.kind === "classroom_transcript") throw new ApiError("逐字稿草案使用独立复核流程", 404, "feature_unavailable", false);
-  if (!hasProductCapability("wecomIntegration") && (draft.id.startsWith("wcc-") || draft.handoffPackageId)) {
-    throw new ApiError("当前版本未提供企微草案", 404, "feature_unavailable", false);
-  }
   if (draft.sessionCode) {
     const session = await prisma.classSession.findUnique({ where: { code: draft.sessionCode }, select: { id: true } });
     if (!session) throw new ApiError("草案关联课次不存在", 409, "conflict", false);
@@ -43,7 +39,6 @@ async function listDrafts(input: Extract<DraftAgentOperation, { operation: "list
   const baseWhere = {
     status: input.status ?? "pending",
     kind: { not: "classroom_transcript" as const },
-    ...(!hasProductCapability("wecomIntegration") ? { NOT: { id: { startsWith: "wcc-" } }, handoffPackageId: null } : {}),
   };
   if (input.cursor && !(await prisma.draftRecord.findFirst({ where: { ...baseWhere, id: input.cursor }, select: { id: true } }))) {
     throw new ApiError("分页游标不属于当前查询范围", 409, "conflict", false);

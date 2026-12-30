@@ -200,7 +200,7 @@ async function confirm(tx:Prisma.TransactionClient,c:Context,ids:string[]){
       const q=c.items[m.no-1];
       const idempotencyKey="sheet:"+receipt.id+":"+m.no;
       const source=q.sources[0];
-      const version=q.kind==="bank"&&source?{id:source.versionId,questionId:source.questionId}:
+      const version=(q.kind==="bank"||q.kind==="candidate")&&source?{id:source.versionId,questionId:source.questionId}:
         await tx.questionVersion.findFirst({where:{id:collectedQuestionId(c.draftId,q)+"-1"},select:{id:true,questionId:true}});
       if(!version||q.points<=0)continue;
       const outcome=m.score===q.points?"correct":m.score===0?"wrong":"partial";

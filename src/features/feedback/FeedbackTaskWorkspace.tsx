@@ -1833,7 +1833,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     dispatch({ type: "task", planId, batchId, stage: "confirm" });
     taskUrl({ planId, batchId, intakeRunId: "", view: "plan" });
     const pendingNotice = followUpDraft ? ` 另有 ${followUpDraft.entries.filter((item) => item.selected).length} 个班保留在录入中。` : "";
-    setNotice(`计划草稿已建立。名称、学生范围和生成设置会自动保存；确认无误后再开始生成。${pendingNotice}`);
+    setNotice(`计划草稿已建立。名称、学生范围和写作要求会自动保存，确认后交给助教。${pendingNotice}`);
     return true;
   }
 
@@ -1983,7 +1983,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     dispatch({ type: "restore", draft });
     taskUrl({ planId: "", batchId: "", intakeRunId: "", view: "intake" });
     setError("");
-    setNotice("已开启独立录入，并沿用原计划的班级、学生范围和生成设置。确认新事实后会要求命名另一份计划；原计划和原正文保持不变。");
+    setNotice("已开启独立录入，并沿用原计划的班级、学生范围和写作要求。确认新事实后会要求命名另一份计划；原计划和原正文保持不变。");
   }
 
   async function openFeedbackTask(target: FeedbackTaskOpenTarget) {
@@ -2047,7 +2047,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     setUnassignedSources(pendingGroupDraft.unassignedSources);
     setPendingGroupDraft(null);
     setError("");
-    setNotice("已回到未完成班级；当前生成计划会继续保留，不会重新处理已进入计划的班级。");
+    setNotice("已回到未完成班级；当前反馈计划会继续保留，不会重新处理已进入计划的班级。");
     if (active) context.switchSession(active);
   }
 
@@ -2057,29 +2057,6 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     if (!id || !window.confirm(`结束并归档当前计划，再建立一份新计划吗？课堂事实和历史正文会保留。${pendingGroupDraft ? "未完成班级的本地草稿也会清除。" : ""}`)) return;
     setBusy(true); setError("");
     try {
-      if (state.batchId) {
-        const current = await requestJson<{ batch: { status: string } }>(`/api/report/feedback-plan-batches/${encodeURIComponent(id)}`);
-        if (["queued", "running", "pause_requested"].includes(current.batch.status)) {
-          await requestJson(`/api/report/feedback-plan-batches/${encodeURIComponent(id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "pause" }) });
-          for (let attempt = 0; attempt < 40; attempt += 1) {
-            await new Promise((resolve) => window.setTimeout(resolve, 250));
-            const polled = await requestJson<{ batch: { status: string } }>(`/api/report/feedback-plan-batches/${encodeURIComponent(id)}`);
-            if (!["queued", "running", "pause_requested"].includes(polled.batch.status)) break;
-            if (attempt === 39) throw new Error("班级组仍在安全暂停，请稍后重试");
-          }
-        }
-      } else {
-        const current = await requestJson<{ plan: { status: string } }>(`/api/report/feedback-plans/${encodeURIComponent(id)}`);
-        if (["queued", "generating", "pause_requested"].includes(current.plan.status)) {
-          await requestJson(`/api/report/feedback-plans/${encodeURIComponent(id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "pause_generation" }) });
-          for (let attempt = 0; attempt < 40; attempt += 1) {
-            await new Promise((resolve) => window.setTimeout(resolve, 250));
-            const polled = await requestJson<{ plan: { status: string } }>(`/api/report/feedback-plans/${encodeURIComponent(id)}`);
-            if (!["queued", "generating", "pause_requested"].includes(polled.plan.status)) break;
-            if (attempt === 39) throw new Error("计划仍在安全暂停，请稍后重试");
-          }
-        }
-      }
       await requestJson(`/api/report/${kind}/${encodeURIComponent(id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "archive" }) });
       await clearScopes();
       if (pendingGroupDraft) {
@@ -2318,7 +2295,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     <WorkContext mode="feedback" planId={state.planId} batchId={state.batchId} scopeOverride={{
       semesterId:context.context.semesterId,classId:context.context.classId,sessionCode:context.context.sessionCode
     }}/>
-    <PageHeader title="课后工作台" description="按课次核对材料，或继续复核助教已生成的反馈。" actions={<div className={styles.headerActions}><Link className="ui-button ui-button--ghost ui-button--md" href="/history">查看历史</Link><Link className="ui-button ui-button--ghost ui-button--md" href="/feedback/tools">高级工具</Link></div>} />
+    <PageHeader title="课后工作台" description="按课次核对材料，或继续复核助教交回的反馈。" actions={<div className={styles.headerActions}><Link className="ui-button ui-button--ghost ui-button--md" href="/history">查看历史</Link><Link className="ui-button ui-button--ghost ui-button--md" href="/feedback/tools">高级工具</Link></div>} />
     <FeedbackPlanManager semesterId={context.context.semesterId} currentPlanId={state.planId} currentBatchId={state.batchId} refreshKey={planManagerRefreshKey} onOpen={(target) => void openFeedbackTask(target)} onArchived={releaseArchivedTask} />
     {(error || context.error) && <StatusBanner tone="danger">{error || context.error}</StatusBanner>}{notice && <StatusBanner tone="info">{notice}</StatusBanner>}
     <section className={styles.taskCard}>
@@ -2327,10 +2304,10 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
         const alreadyPlanned = plannedSessionCodes.has(item.sessionCode);
         const run = item.runId ? runs[item.runId] : undefined;
         const blocking = run?.status === "applied" ? 0 : run?.issues.filter((issue) => isBlockingFeedbackIntakeIssue(issue) && !selectedFeedbackIntakeDecision(issue, decisions[run.id] ?? [])).length ?? 0;
-        const label = alreadyPlanned ? "已进入生成" : loadingGroupRosters && !studentsBySession[item.sessionCode] ? "读取花名册" : run?.status === "applied" ? "事实已写入" : run ? blocking ? `${blocking} 项待核对` : "可以确认" : "等待共同投料";
-        return <article key={item.sessionCode} className={item.sessionCode === entry?.sessionCode ? styles.groupClassActive : ""}><div><strong>{item.className}</strong><small>{item.sessionCode} · {studentsBySession[item.sessionCode]?.length ?? item.studentIds.length} 人 · {alreadyPlanned ? "已进入生成" : item.selected ? "已纳入本轮" : "本轮暂不处理"}</small>{!alreadyPlanned && materialOptOutBySession[item.sessionCode] && <small>本课已设为不使用公共材料，多班计划也不套用。<Link href={`/semesters/${encodeURIComponent(context.context.semesterId)}`}>可在“本课材料”恢复</Link></small>}</div><div><Badge tone={alreadyPlanned || run?.status === "applied" ? "success" : "warning"}>{label}</Badge><Button uiSize="sm" variant="ghost" disabled={busy || loadingGroupRosters || alreadyPlanned} aria-pressed={!item.selected} onClick={() => updateTaskEntry(item.sessionCode, { selected: !item.selected })}>{alreadyPlanned ? "已有计划" : item.selected ? "暂不纳入本轮" : "重新纳入本轮"}</Button><Button uiSize="sm" variant="ghost" disabled={busy || loadingGroupRosters} onClick={() => dispatch({ type: "draft", patch: { activeSessionCode: item.sessionCode } })}>设为当前班</Button></div></article>;
+        const label = alreadyPlanned ? "已建立计划" : loadingGroupRosters && !studentsBySession[item.sessionCode] ? "读取花名册" : run?.status === "applied" ? "事实已写入" : run ? blocking ? `${blocking} 项待核对` : "可以确认" : "等待共同投料";
+        return <article key={item.sessionCode} className={item.sessionCode === entry?.sessionCode ? styles.groupClassActive : ""}><div><strong>{item.className}</strong><small>{item.sessionCode} · {studentsBySession[item.sessionCode]?.length ?? item.studentIds.length} 人 · {alreadyPlanned ? "已建立计划" : item.selected ? "已纳入本轮" : "本轮暂不处理"}</small>{!alreadyPlanned && materialOptOutBySession[item.sessionCode] && <small>本课已设为不使用公共材料，多班计划也不套用。<Link href={`/semesters/${encodeURIComponent(context.context.semesterId)}`}>可在“本课材料”恢复</Link></small>}</div><div><Badge tone={alreadyPlanned || run?.status === "applied" ? "success" : "warning"}>{label}</Badge><Button uiSize="sm" variant="ghost" disabled={busy || loadingGroupRosters || alreadyPlanned} aria-pressed={!item.selected} onClick={() => updateTaskEntry(item.sessionCode, { selected: !item.selected })}>{alreadyPlanned ? "已有计划" : item.selected ? "暂不纳入本轮" : "重新纳入本轮"}</Button><Button uiSize="sm" variant="ghost" disabled={busy || loadingGroupRosters} onClick={() => dispatch({ type: "draft", patch: { activeSessionCode: item.sessionCode } })}>设为当前班</Button></div></article>;
       })}</div>}</section>}
-      <nav className={styles.taskRail} aria-label="反馈计划阶段"><button type="button" className={state.stage === "prepare" ? styles.activeRail : ""} disabled={busy} onClick={() => void showTaskStage("prepare")}><span>1</span><strong>录入</strong><small>{hasPlanDocument ? "查看采用的材料与事实" : state.draft.mode === "group" ? "共同投料、逐班核验" : "材料可选、事实确认"}</small></button><button type="button" className={state.stage === "confirm" ? styles.activeRail : ""} disabled={busy || (!hasPlanDocument && (!allSelectedRunsApplied || contextActionBlocked))} onClick={() => void showTaskStage("confirm")}><span>2</span><strong>规划</strong><small>{hasPlanDocument ? "查看或修正计划" : state.draft.mode === "group" ? "多班范围与例外" : "学生范围与反馈要求"}</small></button><button type="button" className={state.stage === "studio" ? styles.activeRail : ""} disabled={busy || !hasPlanDocument} onClick={() => void showTaskStage("studio")}><span>3</span><strong>生成</strong><small>{state.draft.mode === "group" || state.batchId ? "逐学生进度与失败重试" : "生成、复核与批准"}</small></button></nav>
+      <nav className={styles.taskRail} aria-label="反馈计划阶段"><button type="button" className={state.stage === "prepare" ? styles.activeRail : ""} disabled={busy} onClick={() => void showTaskStage("prepare")}><span>1</span><strong>录入</strong><small>{hasPlanDocument ? "查看采用的材料与事实" : state.draft.mode === "group" ? "共同投料、逐班核验" : "材料可选、事实确认"}</small></button><button type="button" className={state.stage === "confirm" ? styles.activeRail : ""} disabled={busy || (!hasPlanDocument && (!allSelectedRunsApplied || contextActionBlocked))} onClick={() => void showTaskStage("confirm")}><span>2</span><strong>规划</strong><small>{hasPlanDocument ? "查看或修正计划" : state.draft.mode === "group" ? "多班范围与例外" : "学生范围与反馈要求"}</small></button><button type="button" className={state.stage === "studio" ? styles.activeRail : ""} disabled={busy || !hasPlanDocument} onClick={() => void showTaskStage("studio")}><span>3</span><strong>复核</strong><small>助教交稿、核对与批准</small></button></nav>
       {!hasPlanDocument && entry && state.stage === "prepare" && !contextActionBlocked && <TranscriptAnalysisPanel key={entry.sessionCode} sessionId={entry.sessionCode} onConfirmed={refreshTranscriptFacts} />}
       {hasPlanDocument && state.stage !== "studio" && <FeedbackTaskDocumentStage view={state.stage === "prepare" ? "intake" : "plan"} planId={state.planId} batchId={state.batchId} onPlan={() => void showTaskStage("confirm")} onStudio={() => void showTaskStage("studio")} onSaveHandlerChange={setDocumentSaveHandler} onDocumentResolved={resolveLoadedDocument} onTaskChanged={openChangedTask} onPlanChanged={refreshPlanManager} onContinueIntake={continueIndependentIntake} />}
       {!hasPlanDocument && entry && state.stage === "prepare" && <TaskPreparationStage draft={state.draft} entry={entry} run={currentRun} studentTotal={state.draft.mode === "group" ? selectedEntries.reduce((total, item) => total + (studentsBySession[item.sessionCode]?.length ?? item.studentIds.length), 0) : studentsBySession[entry.sessionCode]?.length ?? entry.studentIds.length} busy={busy || loadingGroupRosters || loadingSingleRoster || contextActionBlocked} confirmDisabled={feedbackIntakeConfirmationDisabled({ contextActionBlocked, selectedEntryCount: selectedEntries.length, actionableUnassignedCount, mode: state.draft.mode, unresolvedBlockingCount }) || commonMaterialSelectionBlocked} commonMaterialLabel={materialLabel} commonMaterialPreview={selectedMaterialPreview} commonMaterialOptions={commonMaterialOptions} commonMaterialChoice={commonMaterialChoice} commonMaterialAction={commonMaterialAction} commonMaterialHelp={commonMaterialHelp} commonMaterialLibraryStatus={scriptLibraryStatus} commonMaterialLibraryError={scriptLibraryError} commonMaterialLibraryEntryCount={scriptLibrary.library?.entries.length ?? 0} onRetryCommonMaterialLibrary={() => setScriptLibraryRetryKey((value) => value + 1)} sessionMaterial={commonMaterialAction === "session" ? context.data?.sessionCommonMaterial?.material ?? null : null} decisions={currentRun ? decisions[currentRun.id] ?? [] : []} materialSummary={groupMaterialSummary} manualFactsHref={manualFactsHref} semesterMaterialsHref={semesterMaterialsHref} semesterId={context.context.semesterId} semesterLibrary={scriptLibrary} onSemesterLibraryChange={handleScriptLibraryChange} onIgnoreUnassigned={state.draft.mode === "group" && actionableUnassignedCount ? ignoreUnassignedSources : undefined} onIgnoreUnassignedSource={state.draft.mode === "group" ? ignoreUnassignedSource : undefined} onDecision={updateDecision} onCommonMaterialChoice={selectCommonMaterial} onSaveSessionMaterial={commonMaterialAction === "session" ? saveSessionCommonMaterial : undefined} onFiles={(files) => void uploadFiles(files)} onScan={() => void scanInbox()} onUseExistingFacts={() => void scanInbox(true)} onContinue={() => void confirmMaterialsAndContinue()} />}

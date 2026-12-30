@@ -34,7 +34,7 @@ export function annotationGuide() {
 export async function readAnnotationBatch(raw: unknown) {
   const { questionIds } = batchOp.parse(raw);
   const rows = await prisma.question.findMany({
-    where: { id: { in: questionIds } },
+    where: { id: { in: questionIds }, reviewState:"recorded" },
     select: { id: true, currentVersionId: true, analysisStatus: true },
   });
   const versions = await prisma.questionVersion.findMany({
@@ -148,7 +148,7 @@ async function store(
         : [r],
     );
     const current = await tx.question.findMany({
-      where: { id: { in: pins.map((r) => r.questionId) } },
+      where: { id: { in: pins.map((r) => r.questionId) }, reviewState:"recorded" },
       select: { id: true, currentVersionId: true },
     });
     if (

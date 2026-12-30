@@ -6,7 +6,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "../src/lib/prisma";
-import { parseStoredMaterialMeta } from "../src/services/question-capture-service";
+import { hasIntakeSource, parseStoredMaterialMeta } from "../src/services/question-capture-service";
 import { receiveIntakeFile } from "../src/services/intake-delivery";
 import { blockedIntakeMessage } from "../src/services/intake-policy";
 import { readIntakeProgress, startIntakeWork } from "../src/services/intake-work";
@@ -76,13 +76,13 @@ async function run() {
         if(!ticket||docs.length>1){report(number,"protected");continue}
         const pin=z.strictObject({sha:z.string(),revision:z.string(),materialId:z.string()}).parse(JSON.parse(ticket));
         const existing=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:paper.id},select:{
-          pagesJson:true,usageScope:true,_count:{select:{appearances:true,paperIntakeBatches:true}},
+          pagesJson:true,mimeType:true,usageScope:true,_count:{select:{appearances:true,paperIntakeBatches:true}},
         }});
         const m=parseStoredMaterialMeta(existing.pagesJson);
         if(pin.sha!==files[0].sha||pin.materialId!==paper.id||existing.usageScope!=="private_teaching"||
           pin.revision!==createHash("sha256").update(existing.pagesJson).digest("hex")||
           existing._count.appearances||existing._count.paperIntakeBatches||m.review||m.intake||m.pageDraft||
-          !m.pageRasterAssetIds.length||m.questions.some(q=>q.hasLeakMarkers)){
+          !hasIntakeSource(m,existing.mimeType)||m.questions.some(q=>q.hasLeakMarkers)){
           report(number,"protected");continue;
         }
       }
@@ -108,7 +108,7 @@ async function run() {
         missing: current.review.answer.length, figures: current.review.figure.length,
       });
       stage = "model";
-      const execute = await startIntakeWork(id, state.revision, 500, undefined, { ...hints, coordinator: true, batch: jobs.length > 2 });
+      const execute = await startIntakeWork(id, state.revision, { ...hints, coordinator: true, batch: jobs.length > 2 });
       report(number, "reading", { id, files: files.length });
       await execute().then(async () => {
         const now = await readIntakeProgress(id);

@@ -11,11 +11,6 @@ import {
 } from "@/services/local-tool-status-service";
 
 const temporaryDirectories: string[] = [];
-const fullOnlyIt = (
-  process.env.STUDENT_TRACK_EDITION
-  ?? process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION
-) === "core" ? it.skip : it;
-
 function temporaryProject() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "student-track-local-tools-test-"));
   temporaryDirectories.push(root);
@@ -51,15 +46,8 @@ afterEach(() => {
 });
 
 describe("local-tool-status-service", () => {
-  it("does not probe local tools through a direct service call in Core", () => {
-    vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "core");
-    expect(() => getLocalToolsStatus()).toThrowError(expect.objectContaining({
-      status: 404,
-      code: "feature_unavailable",
-    }));
-  });
 
-  fullOnlyIt("reports available fixtures without returning API token contents", () => {
+  it("reports available fixtures without returning API token contents", () => {
     const { cwd, homeDir } = temporaryProject();
     installSpeechFixture(cwd);
     const exchangeRoot = installWccHandoffFixture(cwd);
@@ -84,14 +72,14 @@ describe("local-tool-status-service", () => {
     expect(JSON.stringify(result)).not.toContain("never-return-this");
   });
 
-  fullOnlyIt("requires the native helper and refuses cloud transcription",()=>{
+  it("requires the native helper and refuses cloud transcription",()=>{
  const {cwd}=temporaryProject();
  expect(preflightDiarize("local",{cwd}).ready).toBe(false);
  installSpeechFixture(cwd);
  expect(preflightDiarize("local",{cwd}).ready).toBe(true);
  expect(preflightDiarize("tingwu",{cwd}).ready).toBe(false);
  });
-  fullOnlyIt("reports an unusable handoff path without inspecting WCC runtime", () => {
+  it("reports an unusable handoff path without inspecting WCC runtime", () => {
     const { cwd, homeDir } = temporaryProject();
     const blockedParent = path.join(cwd, "blocked");
     writeFile(blockedParent);

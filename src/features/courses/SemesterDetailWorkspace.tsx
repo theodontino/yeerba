@@ -14,7 +14,6 @@ import { SessionMaterialDialog } from "./SessionMaterialDialog";
 import { sessionDisplayLabel, usesAttendance, type SessionSemantics } from "@/lib/session-semantics";
 import { downloadFile, requestJson } from "@/lib/api-client";
 import type { FeedbackScriptLibraryResponse } from "@/lib/feedback-script-library";
-import { getProductCapabilities } from "@/lib/product-edition";
 
 interface Session extends SessionSemantics {
   id: string;
@@ -108,7 +107,6 @@ export default function SemesterDetailWorkspace() {
   const [scriptLibrary, setScriptLibrary] = useState<FeedbackScriptLibraryResponse>({ library: null, recommendedLessonNumber: null });
   const [loadingLibrary, setLoadingLibrary] = useState(true);
   const [libraryError, setLibraryError] = useState("");
-  const directStepBridgeAvailable = getProductCapabilities().stepDirectBridge;
   const [stepSession, setStepSession] = useState<Session | null>(null);
   const [stepPreview, setStepPreview] = useState<StepPresetPreview | null>(null);
   const [stepTransfer, setStepTransfer] = useState<StepTransferState | null>(null);
@@ -317,7 +315,7 @@ export default function SemesterDetailWorkspace() {
           <td>{usesAttendance(session) ? session._count.attendances : "N/A"}</td>
           <td><div className="semester-detail-actions">
             {session.type === "CHECKPOINT" ? <Button variant="secondary" uiSize="sm" onClick={() => setAssessmentSessionId(session.id)}>录入原始成绩</Button> : <>
-              {directStepBridgeAvailable && <Button variant="ghost" uiSize="sm" onClick={() => void openStepPreview(session)} disabled={!session.class}>发送到 STEP</Button>}
+              <Button variant="ghost" uiSize="sm" onClick={() => void openStepPreview(session)} disabled={!session.class}>发送到 STEP</Button>
               <Button variant="ghost" uiSize="sm" onClick={() => void openProgress(session)} disabled={!session.class}>调整共同进度</Button>
               <Button variant="ghost" uiSize="sm" onClick={() => setMaterialSession(session)}>本课材料</Button>
             </>}

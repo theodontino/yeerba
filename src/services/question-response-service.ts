@@ -1071,6 +1071,7 @@ export async function queryQuestions(
 
   const questions = await prisma.question.findMany({
     where: {
+      reviewState:"recorded",
       ...(filters.questionId ? { id: filters.questionId } : {}),
       ...(filters.subject ? { subject: filters.subject } : {}),
       ...(filters.level ? { level: filters.level } : {}),
@@ -1545,7 +1546,7 @@ export async function getQuestionDetail(
   options: GetQuestionDetailOptions = {},
 ): Promise<QuestionDetailView | CompactQuestionDetailView> {
   const question = await prisma.question.findUnique({
-    where: { id: questionId },
+    where: { id: questionId, reviewState:"recorded" },
     include: {
       versions: { orderBy: { versionNumber: "asc" } },
       appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },

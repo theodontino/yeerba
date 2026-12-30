@@ -1,3 +1,4 @@
+import {readMaterialMeta, recorded, saveMaterialQuestions} from "./source-questions";
 import {taskSearch} from "@/lib/question-bank/task-search";
 import {intakeCoverage} from "@/lib/question-bank/intake-coverage";
 import { paperDesk, type ReadingHints } from "./paper-desk";
@@ -7,18 +8,18 @@ import { randomUUID } from "node:crypto";
 import { candidateTasks } from "@/lib/question-bank/candidate-tasks";
 import { intakeContentIssue } from "@/lib/question-bank/intake-analysis";
 import { inLocalBatch } from "./intake-batch-receipt";
-import type { IntakeProgress, IntakeWorkRequest, IntakeSolution } from "@/lib/contracts/question-intake";
+import type { IntakeProgress, IntakeWorkRequest } from "@/lib/contracts/question-intake";
 import { dimensions } from "@/lib/contracts/question-network";
 import { intakeAliases, vocabularyFor } from "@/lib/question-bank/annotation-terms";
 import { formatQuestionPromptSections, type AnnotationValidationResult } from "@/lib/question-bank/annotation-validator";
-import { intakeTasks, parseTaskAnnotations, type IntakePlan } from "@/lib/question-bank/intake-tasks";
+import { intakeTasks, parseTaskAnnotations } from "@/lib/question-bank/intake-tasks";
 import { answerHint } from "@/lib/question-bank/answer-review";
 import { prisma } from "@/lib/prisma";
 import { teacherTerms } from "./annotation-terms";
 import { reviewKey } from "./material-review";
 import { filterIntakeLabels, intakeBlock, intakeSheet, permittedIntakeText } from "./question-intake";
-import { parseStoredMaterialMeta } from "./question-capture-service";
-import { IntakeTimeout, invalidSolutionReason, intakeModelPath, runLocalIntakeModel, localFormulaCrops } from "./qwen-intake-runner";
+import { hasIntakeSource, parseStoredMaterialMeta } from "./question-capture-service";
+import { invalidSolutionReason, intakeModelPath } from "./qwen-intake-runner";
 import { ServiceError } from "./service-error";
 import { canReadBank } from "./bank-search-entries";
 import { searchSharedTasks, suggestSharedTask } from "./shared-candidate-search";
@@ -120,7 +121,7 @@ function layoutReason(m: ReturnType<typeof parseStoredMaterialMeta>) {
     return;
   if (m.layoutPending) {
     const n = (m.pageDraft?.original.length ?? 0) + (m.pageDraft?.answers.length ?? 0);
-    return n ? "千问已读 " + n + " 页，待继续" : "等待本机 Qwen 读取原件";
+    return n ? "千问已读 " + n + " 页，待继续" : "原件已保存，等待助教整理";
   }
   if (!m.questions.length) return "未定位大题";
   if (m.questions.every(q => /^(?:第\d+处·)?[（(]\d+[）)]/.test(q.questionNo)) &&
@@ -147,11 +148,11 @@ async function queue(id: string, external: boolean, client?: string) {
   });
   const denied = () => new ServiceError("请先由教师共享这份材料。", 403);
   if (!original) throw external ? denied() : new ServiceError("材料不存在", 404);
-  const meta = parseStoredMaterialMeta(original.pagesJson);
+  const meta = await readMaterialMeta(original.pagesJson);
   const revision = reviewKey(original.pagesJson);
   if (external && !meta.review?.shared && !canResume(id, client, revision)) throw denied();
   const [taken, terms] = await Promise.all([
-    prisma.questionSourceAppearance.findMany({ where: { materialId: id }, select: { questionNo: true } }),
+    prisma.questionSourceAppearance.findMany({ where: { materialId: id,...recorded }, select: { questionNo: true } }),
     teacherTerms().then((items) => items.filter((t) => permittedIntakeText(JSON.stringify(t)))),
   ]);
   const sheet = await intakeSheet(
@@ -181,7 +182,7 @@ async function queue(id: string, external: boolean, client?: string) {
   if (paper && !paper.archiveNote && !taken.length && !meta.review?.saved?.length && !meta.intake?.notes &&
     (!paper.expected.length || (paper.catalogSize != null && Object.keys(paper.catalog ?? {}).length !== paper.catalogSize) || paper.expected.some(n=>!paper.delivered.includes(n)) ||
      paper.delivered.length!==meta.questions.length || paper.read.length!==meta.pages.length))
-    progress.layout="千问自主录卷 · 已收 "+meta.questions.length+" 题，已交回 "+paper.delivered.length+" 题";
+    progress.layout="助教自主录卷 · 已收 "+meta.questions.length+" 题，已交回 "+paper.delivered.length+" 题";
   const available = order.flatMap((no) => {
     const q = byNo.get(no),
       row = rows.get(no);
@@ -261,16 +262,9 @@ async function persist(batch: Queue, active: Reservation, nos: string[]) {
   if (runtime(batch.id)?.active !== active || active.revision !== batch.revision) throw changed();
   if (active.source === "local" && batch.meta.review) batch.meta.review.shared = false;
   if (batch.meta.review?.proposal) batch.meta.review.proposal.outdated = true;
-  const pagesJson = JSON.stringify(batch.meta);
-  const updated = await prisma.sourceMaterial.updateMany({
-    where: {
-      id: batch.id,
-      pagesJson: batch.original.pagesJson,
-      appearances: batch.meta.intake?.agentPaper ? {none:{}} : { none: { questionNo: { in: nos } } },
-    },
-    data: { pagesJson },
+  const pagesJson=await saveMaterialQuestions(batch.original,batch.meta,"agent",{
+    appearances:{none:{...recorded,...(batch.meta.intake?.agentPaper?{}:{questionNo:{in:nos}})}}
   });
-  if (!updated.count) throw changed();
   const next = reviewKey(pagesJson);
   const grant = grants.get(batch.id);
   if (grant?.revision === batch.revision) grant.revision = next;
@@ -335,188 +329,98 @@ export async function readIntakeProgress(id: string) {
   const { progress, revision } = await queue(id, false);
   return { ...progress, ...intakeActivity(id), revision, batchActive: await inLocalBatch(id) };
 }
-type Infer = (text: string, plan: IntakePlan, images: Buffer[]) => Promise<
-  AnnotationValidationResult & { solution?: Omit<IntakeSolution, "questionHash"> }
->;
-
 export async function startIntakeWork(
   id: string,
   revision: string,
-  limit: number,
-  infer: Infer = runLocalIntakeModel,
-  hints: ReadingHints = {},
+  hints: ReadingHints,
   lane?: PaperLane,
 ) {
-  if ((infer === runLocalIntakeModel && hints.coordinator !== true) || hints.coordinator === false || hints.checkedNumbers || hints.host) blockProgramIntake();
+  if (hints?.coordinator !== true || hints.host) blockProgramIntake();
   let start = await queue(id, false);
   if (start.revision !== revision) throw changed();
   if (await inLocalBatch(id)) throw new ServiceError("本机批次已接收这份材料，不必重复提交。", 409);
-  if (infer === runLocalIntakeModel && !intakeModelPath())
+  if (!intakeModelPath())
     throw new ServiceError("本机未启用 Qwen，请检查 Claude Code 和 oMLX。也可转给已授权的助教。", 409);
-  // Fresh local PDF imports use the original pages, even when the text
-  // parser found plausible question numbers. Never re-split existing work.
-  const freshPdf = infer === runLocalIntakeModel && (start.original.mimeType === "application/pdf" || start.meta.layoutPending)
+  // Resume agent drafts without turning historical numbered entries into assignments.
+  const freshPdf = (start.original.mimeType === "application/pdf" || start.meta.layoutPending)
     && !start.meta.intake && !start.meta.review && start.meta.pageRasterAssetIds.length
     && !start.meta.questions.some(q => q.hasLeakMarkers)
     && !start.progress.held.some(item => item.reason === "已收题");
   const layout = start.progress.layout || freshPdf || (start.meta.intake?.agentPaper && (start.ready.length || start.solveOnly.length));
   if (!layout && !start.ready.length && !start.solveOnly.length)
     throw new ServiceError("当前题序没有可处理的题目。请核对待补项。", 409);
-  const autonomous = infer===runLocalIntakeModel && !!layout && !start.meta.pageDraft &&
+  const autonomous = !!layout && !start.meta.pageDraft &&
     (!start.meta.intake || !!start.meta.intake.agentPaper) && !start.meta.review?.shared &&
     !start.meta.review?.sequence && !start.meta.review?.proposal && !start.meta.review?.adopted &&
-    !start.meta.review?.saved?.length && !start.meta.intake?.notes && start.meta.pageRasterAssetIds.length>0;
+    !start.meta.review?.saved?.length && !start.meta.intake?.notes && hasIntakeSource(start.meta, start.original.mimeType);
   if (start.meta.intake?.agentPaper && !autonomous)
     throw new ServiceError("草稿已由教师接手，请在当前题目中核对，已保存内容不会重拆。",409);
   // Do not convert an old catalog into a binding assignment or fall back to rule-driven layout.
-  if (start.meta.intake?.agentPaper?.catalog || (!autonomous && (layout || infer === runLocalIntakeModel)))
+  if (start.meta.intake?.agentPaper?.catalog || !autonomous)
     blockProgramIntake();
   const active = reserve(id, "local", revision, []);
   active.locating = !!layout;
   return async function execute() {
-    if (layout) {
-      const slots = (host.stIntakeSlots ??= new Set<symbol>());
-      const slot = Symbol();
-      try {
-        while (slots.size >= 4 && !active.stopping) {
-          if (runtime(id)?.active !== active) return;
-          active.expires = Date.now() + ttl;
-          await new Promise((resolve) => setTimeout(resolve, 400));
-        }
-        if (active.stopping) return finish(id, active, "已暂停，保留原件。");
-        slots.add(slot);
-        const other = start.meta.review?.companion;
-        const peer = other
-          ? await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: other.id }, select: { pagesJson: true, sha256:true } })
-          : null;
-        const companion = peer ? parseStoredMaterialMeta(peer.pagesJson) : undefined;
-        const check = (phase: string) => {
-          if (runtime(id)?.active !== active || active.stopping) throw changed();
-          active.expires = Date.now() + ttl;
-          active.phase = phase;
-        };
-        const peerRevision = peer ? reviewKey(peer.pagesJson) : undefined;
-        if (autonomous) {
-          if (peer && peer.sha256!==other?.sha256) throw changed();
-          if(start.meta.intake?.agentPaper && start.meta.intake.agentPaper.peerRevision!==peerRevision) throw changed();
-          const controller=active.controller=new AbortController();
-          const phase=(s:string)=>{
-            check(s);
-            active.expires=Date.now()+30*60_000;
-          };
-          phase("千问自主阅读和组织原卷");
-          const desk=paperDesk(start.meta,companion,peerRevision,start.aliases,async (next,nos)=>{
-            phase(active.phase??"保存单题");
-            if (other) {
-              const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:other.id},select:{pagesJson:true}});
-              if (reviewKey(row.pagesJson)!==peerRevision) throw changed();
-            }
-            const saved={...start,meta:next};
-            await persist(saved,active,nos);
-            start=saved;
-          },phase,{...hints, coordinator:true});
-          const timer=setInterval(()=>runtime(id),60_000);
-          try {
-            await runPaperAgent(desk,controller.signal,id,lane);
-          } finally {
-            clearInterval(timer);
-          }
-          const status=desk.status();
-          if (status.archiveNote) return finish(id,active,"仅归档 · "+status.archiveNote);
-          const summary="已收 "+status.received+" 题 · 已完成整理 "+status.delivered+" 题 · 派出 "+status.delegated+" 次单题任务";
-          return finish(id,active,status.complete?summary:summary+"，仍有页面或题目未交齐，可继续录入。");
-        }
-        blockProgramIntake();
-      } catch (error) {
-        const cause = error instanceof IntakeTimeout ? "模型超时"
-          : error instanceof SyntaxError ? "返回内容不完整"
-          : error instanceof Error && error.name === "ZodError" ? "返回格式待核对"
-          : error instanceof Error && /^[\u3400-\u9fff，。、 ]{1,48}$/u.test(error.message) ? error.message : "需核对原件";
-        return finish(id, active, active.stopping ? "已暂停，原件已保留。"
-          : "Qwen 停在" + (active.phase ?? "拆题或配答案") + "（" + cause + "）。已保留进度，等待继续整理。");
-      } finally {
-        slots.delete(slot);
-        active.locating = false;
-        active.phase = undefined;
-      }
-    }
-    const pending = [...start.ready, ...start.solveOnly].slice(0, limit);
-    const timedOut: string[] = [];
-    const failedAnswers: string[] = [];
-    let processed = 0,
-      waiting = 0;
     const slots = (host.stIntakeSlots ??= new Set<symbol>());
-    let failure = "",
-      write = Promise.resolve();
-    async function worker() {
-      while (!failure && !active.stopping && pending.length && runtime(id)?.active === active) {
-        if (slots.size >= 4) {
-          active.expires = Date.now() + ttl;
-          await new Promise((r) => setTimeout(r, 400));
-          continue;
-        }
-        const item = pending.shift()!;
-        const slot = Symbol();
-        slots.add(slot);
-        active.numbers.push(item.no);
+    const slot = Symbol();
+    try {
+      while (slots.size >= 4 && !active.stopping) {
+        if (runtime(id)?.active !== active) return;
         active.expires = Date.now() + ttl;
-        try {
-          // One context per parent. A resumed annotation can share the request
-          // with a missing solution, but can never replace a saved solution.
-          const plan: IntakePlan = item.plan();
-          if (item.needsSolution) plan.solve = intakeTasks(item.q);
-          const output = await infer(
-            item.text, plan,
-            infer === runLocalIntakeModel ? await localFormulaCrops(start.meta, item.q) : [],
-          );
-          write = write.then(async () => {
-            const receipt = item.tasks.length ? record(start, item, output, "local") : undefined;
-            if (item.needsSolution) {
-              const solution = output.solution;
-              if ((solution?.draft || solution?.held?.length) && permittedIntakeText(JSON.stringify(solution))) {
-                const state = (start.meta.intake ??= {});
-                (state.solutions ??= {})[item.no] = {
-                  questionHash: reviewKey(JSON.stringify(item.q)),
-                  draft: solution.draft,
-                  held: solution.held,
-                };
-              } else failedAnswers.push(item.no);
-            }
-            await persist(start, active, [item.no]);
-            processed++;
-            if (receipt?.remaining.length) waiting++;
-          });
-          await write;
-        } catch (error) {
-          // A slow question stays available for later. Never retry it in this round.
-          if (error instanceof IntakeTimeout) {
-            timedOut.push(item.no);
-            continue;
-          }
-          failure =
-            error instanceof ServiceError && error.status === 409
-              ? changed().message
-              : "本机模型未完成。请检查 oMLX 和 Claude Code，已保存的题目会保留。";
-        } finally {
-          slots.delete(slot);
-          active.numbers = active.numbers.filter((n) => n !== item.no);
-        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
       }
+      if (active.stopping) return finish(id, active, "已暂停，保留原件。");
+      slots.add(slot);
+      const other = start.meta.review?.companion;
+      const peer = other
+        ? await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: other.id }, select: { pagesJson: true, sha256:true } })
+        : null;
+      const companion = peer ? parseStoredMaterialMeta(peer.pagesJson) : undefined;
+      const check = (phase: string) => {
+        if (runtime(id)?.active !== active || active.stopping) throw changed();
+        active.expires = Date.now() + ttl;
+        active.phase = phase;
+      };
+      const peerRevision = peer ? reviewKey(peer.pagesJson) : undefined;
+      if (peer && peer.sha256!==other?.sha256) throw changed();
+      if(start.meta.intake?.agentPaper && start.meta.intake.agentPaper.peerRevision!==peerRevision) throw changed();
+      const controller=active.controller=new AbortController();
+      const phase=(s:string)=>{
+        check(s);
+        active.expires=Date.now()+30*60_000;
+      };
+      phase("千问自主阅读和组织原卷");
+      const desk=paperDesk(start.meta,companion,peerRevision,start.aliases,async (next,nos)=>{
+        phase(active.phase??"保存单题");
+        if (other) {
+          const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:other.id},select:{pagesJson:true}});
+          if (reviewKey(row.pagesJson)!==peerRevision) throw changed();
+        }
+        const saved={...start,meta:next};
+        await persist(saved,active,nos);
+        start=saved;
+      },phase,{...hints, coordinator:true});
+      const timer=setInterval(()=>runtime(id),60_000);
+      try {
+        await runPaperAgent(desk,controller.signal,id,lane);
+      } finally {
+        clearInterval(timer);
+      }
+      const status=desk.status();
+      if (status.archiveNote) return finish(id,active,"仅归档 · "+status.archiveNote);
+      const summary="已收 "+status.received+" 题 · 已完成整理 "+status.delivered+" 题 · 派出 "+status.delegated+" 次单题任务";
+      return finish(id,active,status.complete?summary:summary+"，仍有页面或题目未交齐，可继续录入。");
+    } catch (error) {
+      const cause = error instanceof SyntaxError ? "返回内容不完整"
+        : error instanceof Error && error.name === "ZodError" ? "返回格式待核对"
+        : error instanceof Error && /^[\u3400-\u9fff，。、 ]{1,48}$/u.test(error.message) ? error.message : "需核对原件";
+      return finish(id, active, active.stopping ? "已暂停，原件已保留。"
+        : "Qwen 停在" + (active.phase ?? "拆题或配答案") + "（" + cause + "）。已保留进度，等待继续整理。");
+    } finally {
+      slots.delete(slot);
+      active.locating = false;
+      active.phase = undefined;
     }
-    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
-    finish(
-      id,
-      active,
-      failure ||
-        (active.stopping ? "已暂停" : "本轮结束") +
-          " · 整理 " +
-          processed +
-          " 题" +
-          (waiting ? "，其中 " + waiting + " 题仍有疑点" : "") +
-          (timedOut.length ? "。第 " + timedOut.join("、") + " 题超时，保留待处理" : "") +
-          (failedAnswers.length ? "。第 " + failedAnswers.join("、") + " 题未收到有效解答" : "") +
-          "。尚未正式入库。",
-    );
   };
 }
 
@@ -531,11 +435,11 @@ async function hostDesk(batch: Queue, input: IntakeWorkRequest, client?: string)
   if (runtime(id)?.active || await inLocalBatch(id)) throw changed();
   if (meta.pageDraft || meta.intake?.agentPaper?.catalog || meta.intake?.notes ||
     meta.review?.shared || meta.review?.sequence || meta.review?.saved?.length ||
-    meta.review?.proposal || meta.review?.adopted || !meta.pageRasterAssetIds.length)
+    meta.review?.proposal || meta.review?.adopted || !hasIntakeSource(meta,batch.original.mimeType))
     throw changed();
   const tool = input.tool ?? "help";
   const params = input.params ?? {};
-  const editing = tool === "draft" || tool === "deliver" || (tool === "review" && ("expected" in params || "archiveNote" in params));
+  const editing = tool === "draft" || tool === "deliver" || (tool === "review" && ("expected" in params || "archiveNote" in params || "groups" in params));
   if (editing && input.revision !== revision) throw changed();
   const peerId = meta.review?.companion?.id;
   const peer = peerId ? await prisma.sourceMaterial.findUnique({where:{id:peerId},select:{pagesJson:true}}) : null;
@@ -601,7 +505,7 @@ export async function workQuestionIntake(input: IntakeWorkRequest, context: Inta
     }
     if (!context.schedule) throw new ServiceError("当前宿主不支持本机任务", 409);
     if (!active && (ready.length || batch.solveOnly.length || progress.layout))
-      context.schedule(await startIntakeWork(id, revision, input.limit ?? 500,undefined,{coordinator:true,batch:context.batch}));
+      context.schedule(await startIntakeWork(id, revision, {coordinator:true,batch:context.batch}));
     return status();
   }
   if (action === "take") {

@@ -3,7 +3,6 @@ import {
   assessmentEvidencePrompt,
   lessonMaterialPrompt,
   parseLessonFeedbackMaterial,
-  planAssessmentFolderImport,
   type StudentAssessmentEvidence,
 } from "@/lib/feedback-materials";
 
@@ -106,38 +105,5 @@ describe("feedback materials", () => {
     ].join("；")).not.toMatch(/XX妈妈|某某家长|张三妈妈/);
     expect(material.groupFeedbackRaw).toContain("XX妈妈");
     expect(lessonMaterialPrompt(material)).not.toMatch(/XX妈妈|某某家长/);
-  });
-
-  it("pre-matches one report folder against only the selected session roster", () => {
-    const plan = planAssessmentFolderImport([
-      { name: "04电解质基础报告（张三）.pdf", webkitRelativePath: "第4讲报告/04电解质基础报告（张三）.pdf" },
-      { name: "04电解质基础报告（李四）.pdf", webkitRelativePath: "第4讲报告/04电解质基础报告（李四）.pdf" },
-      { name: "04电解质基础报告（其他班王五）.pdf", webkitRelativePath: "第4讲报告/04电解质基础报告（其他班王五）.pdf" },
-      { name: "说明.txt", webkitRelativePath: "第4讲报告/说明.txt" },
-    ], [
-      { id: "student-1", name: "张三", studentId: "S001" },
-      { id: "student-2", name: "李四", studentId: "S002" },
-      { id: "student-3", name: "赵六", studentId: "S003" },
-    ]);
-
-    expect(plan.folderName).toBe("第4讲报告");
-    expect(plan.totalPdfCount).toBe(3);
-    expect(plan.matched).toEqual([
-      expect.objectContaining({ fileName: expect.stringContaining("张三"), studentId: "student-1" }),
-      expect.objectContaining({ fileName: expect.stringContaining("李四"), studentId: "student-2" }),
-    ]);
-    expect(plan.missingStudents).toEqual([{ id: "student-3", name: "赵六" }]);
-    expect(plan.ignoredFileCount).toBe(1);
-  });
-
-  it("keeps only the first report when a folder contains duplicates for one student", () => {
-    const plan = planAssessmentFolderImport([
-      { name: "报告（张三）.pdf" },
-      { name: "报告补发（张三）.pdf" },
-    ], [{ id: "student-1", name: "张三" }]);
-
-    expect(plan.matched).toHaveLength(1);
-    expect(plan.duplicateStudents).toEqual(["张三"]);
-    expect(plan.ignoredFileCount).toBe(1);
   });
 });

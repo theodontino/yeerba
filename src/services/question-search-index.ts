@@ -31,7 +31,7 @@ export function searchQuestionText(input: string) {
   const job = queue.then(async () => {
     const db = getIndex();
     const rows = await prisma.question.findMany({
-      where: { currentVersionId: { not: null } },
+      where: { currentVersionId: { not: null },reviewState:{not:"withdrawn"} },
       select: { currentVersionId: true },
     });
     const ids = new Set(rows.map((r) => r.currentVersionId!));

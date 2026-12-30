@@ -47,6 +47,8 @@ async function ingestTestPaper(input: Parameters<typeof ingestSourceMaterial>[0]
       ["15(1)","写出沸腾炉中煅烧 FeS₂ 的化学方程式。","4FeS₂ + 11O₂ ==高温== 2Fe₂O₃ + 8SO₂","硫元素被氧化为 +4 价。"],
       ["15(2)","吸收塔中为何用 98.3% 浓硫酸吸收 SO₃ 而不用水？","防止形成酸雾，提高吸收效率","SO₃ 与水放热易形成酸雾。"],
     ];
+    delete meta.layoutPending;
+    meta.needsManualRegion=false;
     meta.questions=items.map(([number,stemText,answerText,analysisText],index)=>({
       questionNo:number,rawLabel:number,qSeq:index+1,sectionIdx:0,sectionTitle:null,
       stemText,sharedStemText:index?shared:null,hasSharedStem:index!==0,

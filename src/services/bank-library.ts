@@ -15,8 +15,8 @@ export async function libraryList(view: string, text: string, offset: number, pa
   const take = 30;
   const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
   const counts = await Promise.all([
-    prisma.question.count(),
-    prisma.bankIntake.count({ where: { questionId: null } }),
+    prisma.question.count({where:{reviewState:{not:"withdrawn"}}}),
+    prisma.question.count({where:{reviewState:"unreviewed"}}),
     prisma.sourceMaterial.count(),
   ]);
   if (view === "materials") {
@@ -29,7 +29,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
     const rows = await prisma.sourceMaterial.findMany({
       where, take, skip,
       orderBy: [{ title: "asc" }, { id: "asc" }],
-      select: { id:true, title:true, fileAssetId:true, pageCount:true, sourceKind:true, usageScope:true, mimeType:true, _count:{select:{appearances:true,paperIntakeBatches:true}} },
+      select: { id:true, title:true, fileAssetId:true, pageCount:true, sourceKind:true, usageScope:true, mimeType:true, _count:{select:{appearances:{where:{question:{reviewState:"recorded"}}},paperIntakeBatches:true}} },
     });
     const progress = rows.length?await prisma.$queryRaw<Array<{id:string; candidates:bigint; saved:bigint; paired:string|null; shared:bigint|null; excluded:bigint|null; processed:bigint;pending:string|null}>>`
       SELECT id, json_array_length(meta,'$.questions') candidates, json_array_length(meta,'$.review.saved') saved,
@@ -49,54 +49,6 @@ export async function libraryList(view: string, text: string, offset: number, pa
       }),
     };
   }
-  if (view === "pending") {
-    const where = {
-      questionId: null,
-      OR: [
-        { id:q },
-        { originalJson: { contains: q } },
-        { draft: { contains: q } },
-        { issues: { contains: q } },
-      ],
-    };
-    const rows = await prisma.bankIntake.findMany({
-      where,
-      take,
-      skip,
-      orderBy: { id: "asc" },
-    });
-    const materials = await prisma.sourceMaterial.findMany({
-      where: { id: { in: rows.map((r) => r.materialId) } },
-      select: { id: true, title: true, fileAssetId: true },
-    });
-    return {
-      counts,
-      total: await prisma.bankIntake.count({ where }),
-      items: rows.map((r) => {
-        const raw = JSON.parse(r.originalJson);
-        const doc = materials.find((m) => m.id === r.materialId);
-        const fields = r.draft
-          ? JSON.parse(r.draft)
-          : {
-              stem: raw.stem || raw.raw_text,
-              answer: raw.answer,
-              analysis: raw.analysis,
-              options: options(raw.options_json),
-            };
-        return {
-          id: r.id,
-          revision: r.revision,
-          issues: JSON.parse(r.issues),
-          title: raw.web ? [doc?.title,raw.section_title].filter(Boolean).join(' · ') : doc?.title,
-          fileAssetId: doc?.fileAssetId,
-          no: raw.q_num || "q" + raw.q_seq,
-          images: JSON.parse(r.imagesJson),
-          raw: raw.raw_text,
-          ...fields,
-        };
-      }),
-    };
-  }
   const variants = Array.from(new Set([q,q.normalize("NFKC"),q.replace(/[0-9]/g,d=>"₀₁₂₃₄₅₆₇₈₉"[Number(d)])]));
   const where:Prisma.QuestionWhereInput = pageIds!==undefined ? {id:{in:pageIds}} : q
     ? {
@@ -106,6 +58,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
               some: {
                 OR: variants.flatMap(contains=>[
                   { stemText: { contains } },
+                  { sharedStemText: { contains } },
                   { optionsJson: { contains } },
                   { analysisText: { contains } },
                   { answerText: { contains } },
@@ -124,10 +77,12 @@ export async function libraryList(view: string, text: string, offset: number, pa
               },
             },
           },
+          { id:q },{appearances:{some:{OR:[{importId:q},{issues:{contains:q}}]}}},
           { annotations: { some: { tag: { contains: q }, isActive: true } } },
         ],
       }
     : {};
+  where.reviewState=view==="pending"?"unreviewed":{not:"withdrawn"};
   const rows = await prisma.question.findMany({
     where,
     take,
@@ -191,6 +146,12 @@ export async function libraryList(view: string, text: string, offset: number, pa
       return {
         id: r.id,
         title: a?.material.title,
+        reviewState:r.reviewState,
+        materialId:a?.materialId,
+        origin:a?.origin,
+        ...((a?.origin==="import"&&r.reviewState==="unreviewed")?{revision:a.revision}:{}),
+        raw:a?.importId?JSON.parse(a.originalJson).raw_text:undefined,
+        issues: [...new Set<string>([...JSON.parse(a?.issues||"[]"),...(!v?.answerText?["MISSING_ANSWER"]:[])])],
         no: a?.questionNo,
         fileAssetId: a?.material.fileAssetId,
         version: v?.id,
@@ -252,24 +213,8 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
   const { action, id, version, revision, ...fields } = edit.parse(body);
   const { stem, answer, analysis, options } = fields;
   const stale = () => new ServiceError("内容已变更，请刷新后重试", 409);
-  if (action === "save") {
-    if (!id || revision === undefined) throw stale();
-    const result = await prisma.bankIntake.updateMany({
-      where: { id, questionId: null, revision },
-      data: { draft: JSON.stringify(fields), revision: { increment: 1 } },
-    });
-    if (!result.count) throw stale();
-    return { id };
-  }
-  if (
-    !stem.trim() ||
-    !answer.trim() ||
-    Object.values(fields)
-      .flat()
-      .some((t) => t.includes("[FORMULA]")||t.includes("[缺图]"))
-  )
-    throw new ServiceError("请补齐题干、答案并替换所有公式占位符", 400);
-  const analysisStatus = analysis.trim() ? "complete" : "pending_supplement";
+  if(!stem.trim())throw new ServiceError("请保留可识别的题干",400);
+  const analysisStatus = analysis.trim() && answer.trim() ? "complete" : "pending_supplement";
   if (action === "revise") {
     if (!id || !version) throw stale();
     const result = await reviseQuestionVersion({
@@ -286,15 +231,11 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
     return { id: result.question.id };
   }
   return prisma.$transaction(async (tx) => {
-    const entry =
-      action === "publish" && id
-        ? await tx.bankIntake.findUnique({ where: { id } })
-        : null;
-    if (
-      action === "publish" &&
-      (!entry || entry.questionId || entry.revision !== revision)
-    )
-      throw stale();
+    const entry = action!=="new"&&id ? await tx.questionSourceAppearance.findFirst({
+      where:{origin:"import",OR:[{questionId:id},{importId:id}],question:{reviewState:"unreviewed"}},
+      include:{question:{select:{currentVersionId:true}}},
+    }):null;
+    if(action!=="new"&&(!entry||entry.revision!==revision||(version&&entry.question.currentVersionId!==version)))throw stale();
     const images: Array<{ id: string; ref: string }> = JSON.parse(
       entry?.imagesJson || "[]",
     );
@@ -314,12 +255,13 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
       assetIds: ids,
       assetClient: tx,
     });
-    const question = await tx.question.create({ data: { analysisStatus } });
+    const question = entry ? {id:entry.questionId} : await tx.question.create({ data: { analysisStatus } });
+    const prior=entry?.question.currentVersionId?await tx.questionVersion.findUniqueOrThrow({where:{id:entry.question.currentVersionId}}):null;
     const v = await tx.questionVersion.create({
       data: {
         questionId: question.id,
-        versionNumber: 1,
-        changeKind: "initial_capture",
+        versionNumber: (prior?.versionNumber??0)+1,
+        changeKind: prior?"content_revision":"initial_capture",
         createdBy: recovery ? "import" : "teacher",
         changeNote: recovery ? JSON.stringify({chemqb:{formulaCheck:"MTEF+WMF",...recovery}}) : null,
         stemText: stem,
@@ -330,33 +272,22 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
         diagramAssetIdsJson: JSON.stringify(ids),
       },
     });
-    await tx.question.update({
-      where: { id: question.id },
-      data: { currentVersionId: v.id },
-    });
-    if (entry) {
-      const raw = JSON.parse(entry.originalJson);
-      await tx.questionSourceAppearance.create({
-        data: {
-          materialId: entry.materialId,
-          questionId: question.id,
-          locatorFingerprint: entry.fingerprint,
-          questionNo: raw.q_num || "q" + raw.q_seq,
-          sectionTitle: raw.section_title || null,
-          pageStart: null,
-          pageEnd: null,
-        },
-      });
-      if(raw.web&&Array.isArray(raw.labels)){
+    if(!(await tx.question.updateMany({
+      where: { id:question.id,currentVersionId:prior?.id??null },
+      data: { currentVersionId:v.id,analysisStatus,...(action==="publish"?{reviewState:"recorded"}:{}) },
+    })).count)throw stale();
+    if(entry){
+      const raw=JSON.parse(entry.originalJson);
+      if(action==="publish"&&raw.web&&Array.isArray(raw.labels)){
         for(const [dimension,tag] of raw.labels) {
           if(!["knowledge_point","difficulty","response_format"].includes(dimension))continue;
           await tx.questionAnnotation.create({data:{questionId:question.id,questionVersionId:v.id,dimension,tag,
             source:"ai",evidence:"网页原标记，待教师核实"}});
         }
       }
-      const updated = await tx.bankIntake.updateMany({
-        where: { id: entry.id, questionId: null, revision },
-        data: { questionId: question.id, revision: { increment: 1 } },
+      const updated = await tx.questionSourceAppearance.updateMany({
+        where: { id: entry.id, revision },
+        data: { revision: { increment: 1 } },
       });
       if (!updated.count) throw stale();
     }

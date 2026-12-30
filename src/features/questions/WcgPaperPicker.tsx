@@ -1,6 +1,5 @@
 "use client";
 import { useState } from "react";
-import { hasProductCapability } from "@/lib/product-edition";
 import { requestJson } from "@/lib/api-client";
 import styles from "./QuestionArea.module.css";
 
@@ -14,13 +13,12 @@ function bridge<T>(body: object) {
     body: JSON.stringify(body),
   });
 }
-export default function WcgPaperPicker({ reader, finish }: { reader: "qwen" | "basic"; finish: (items: Received[], notice: string) => void }) {
+export default function WcgPaperPicker({ reader, finish }: { reader: "qwen"; finish: (items: Received[], notice: string) => void }) {
   const [scope, setScope] = useState<Selection>();
   const [data, setData] = useState<{ files: FileInfo[]; more: boolean }>();
   const [selected, setSelected] = useState<FileInfo[]>([]);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  if (!hasProductCapability("wecomIntegration")) return null;
   async function find(s: Selection) {
     if (!s.query.trim() || busy) return;
     setBusy(true);

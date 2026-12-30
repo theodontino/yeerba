@@ -9,8 +9,6 @@ import {
   feedbackPlanTaskIsCurrent,
   feedbackPlanTaskPrimaryActionLabel,
   groupFeedbackPlanTasks,
-  shouldPollFeedbackPlanTask,
-  shouldPollFeedbackPlanTasks,
   type FeedbackPlanBatchSummary,
   type FeedbackPlanSummary,
 } from "@/features/feedback/FeedbackPlanManager";
@@ -73,26 +71,13 @@ describe("feedback plan manager state", () => {
     }))).toBe("completed");
   });
 
-  it("polls only while the current plan or batch can still change automatically", () => {
-    const queuedPlan = plan({ status: "queued", itemStatusCounts: { total: 2, queued: 2, running: 0, completed: 0, failed: 0 } });
-    const pausedPlan = plan({ status: "paused", itemStatusCounts: { total: 2, queued: 1, running: 0, completed: 1, failed: 0 } });
-    const runningBatch = batch({ status: "running" });
-    const failedBatch = batch({ status: "generation_failed", progress: { ...batch().progress, failed: 1 } });
-
-    expect(shouldPollFeedbackPlanTask({ kind: "plan", id: queuedPlan.id, plan: queuedPlan })).toBe(true);
-    expect(shouldPollFeedbackPlanTask({ kind: "plan", id: pausedPlan.id, plan: pausedPlan })).toBe(false);
-    expect(shouldPollFeedbackPlanTask({ kind: "batch", id: runningBatch.id, batch: runningBatch })).toBe(true);
-    expect(shouldPollFeedbackPlanTask({ kind: "batch", id: failedBatch.id, batch: failedBatch })).toBe(false);
-  });
-
-  it("keeps polling when any visible task is active and describes an unselected list honestly", () => {
+  it("describes an unselected list honestly", () => {
     const savedPlan = plan();
     const runningPlan = plan({ id: "plan-running", status: "generating", itemStatusCounts: { total: 2, queued: 1, running: 1, completed: 0, failed: 0 } });
     const tasks = [
       { kind: "plan" as const, id: savedPlan.id, plan: savedPlan },
       { kind: "plan" as const, id: runningPlan.id, plan: runningPlan },
     ];
-    expect(shouldPollFeedbackPlanTasks(tasks)).toBe(true);
     expect(feedbackPlanManagerStatusText(tasks, null)).toBe("2 个未归档计划 · 1 个活动中");
     expect(feedbackPlanManagerStatusText([], null)).toBe("尚未建立反馈计划");
   });

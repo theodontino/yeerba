@@ -1196,20 +1196,6 @@ model BankSourceRecord {
   originalJson String
 }
 
-model BankIntake {
-  id String @id
-  materialId String
-  fingerprint String
-  originalJson String
-  imagesJson String
-  issues String
-  questionId String? @unique
-  draft String?
-  revision Int @default(0)
-  @@unique([materialId, fingerprint])
-  @@index([questionId, materialId])
-}
-
 model QuestionAsset {
   id                 String   @id @default(cuid())
   assetKind          String   // "source_material" | "page_raster" | "question_crop" | "diagram_crop" | "response_crop"
@@ -1274,6 +1260,8 @@ model QuestionCaptureDraft {
 }
 
 model Question {
+  // Status describes provenance, not permission to use a question.
+  reviewState        String   @default("recorded") // unreviewed | recorded | withdrawn
   id               String   @id @default(cuid())
   subject          String   @default("chemistry")
   level            String   @default("L0")
@@ -1293,12 +1281,21 @@ model Question {
   shortlistItems   LessonQuestionShortlistItem[]
   usageRecords     QuestionUsageRecord[]
 
+  @@index([reviewState])
   @@index([subject, level])
   @@index([parentQuestionId])
   @@index([currentVersionId])
 }
 
 model QuestionSourceAppearance {
+  // The original import receipt stays with its source. Edits live only in QuestionVersion.
+  origin             String   @default("bank") // bank | sheet | import
+  importId           String?  @unique
+  originalJson       String   @default("{}")
+  imagesJson         String   @default("[]")
+  issues             String   @default("[]")
+  revision           Int      @default(0)
+  position           Int?
   examHistory ExamAttribution[]
   id                 String   @id @default(cuid())
   materialId         String

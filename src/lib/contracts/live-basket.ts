@@ -27,3 +27,12 @@ export const trayAction=z.strictObject({
 });
 export type TrayAction=z.infer<typeof trayAction>;
 export const candidateKey=(id:string)=>"picked-"+id;
+
+// Older selections only had source coordinates. They still refer to the
+// same whole question or excerpt when the material revision changes.
+export function samePick(a:PickRow,b:{questionId?:string;target?:PickRow["target"]},part:string){
+  if(a.part!==part)return false;
+  if(a.questionId===b.questionId)return true;
+  const x=a.target,y=b.target;
+  return !!x&&!!y&&x.materialId===y.materialId&&x.no===y.no&&x.recordId===y.recordId&&x.origin===y.origin;
+}

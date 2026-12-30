@@ -12,25 +12,16 @@ import { FeedbackPlanBatchActionSchema, FeedbackPlanBatchCreateSchema } from "@/
 import { prisma } from "@/lib/prisma";
 import {
   cloneFeedbackPlanBatchDraft,
-  continueFeedbackPlanBatch,
   createFeedbackPlanBatch,
   getFeedbackPlanBatch,
-  retryFeedbackPlanBatch,
-  retryFeedbackPlanBatchWithFree,
   saveFeedbackPlanBatchAs,
-  startFeedbackPlanBatch,
 } from "@/services/feedback-plan-batch-service";
 import {
   cloneFeedbackPlanDraft,
-  continueFeedbackPlanGeneration,
   createFeedbackPlan,
-  generateFeedbackPlanItems,
   getFeedbackPlan,
   listFeedbackPlans,
-  retryFeedbackPlanGeneration,
-  retryFeedbackPlanGenerationWithFree,
   saveFeedbackPlanAs,
-  startFeedbackPlanGeneration,
   toFeedbackPlanDetail,
   updateFeedbackPlanDraft,
 } from "@/services/feedback-plan-service";
@@ -122,8 +113,8 @@ describe("feedback generation approach", () => {
       .toEqual(historical);
   });
 
-  it("accepts force stop as a batch generation action", () => {
-    expect(FeedbackPlanBatchActionSchema.parse({ action: "force_stop" })).toEqual({ action: "force_stop" });
+  it("rejects retired batch generation controls", () => {
+    for(const action of ["start","pause","continue","retry","force_stop","retry_with_free"]) expect(FeedbackPlanBatchActionSchema.safeParse({action}).success).toBe(false);
   });
 
   it("persists the approach through create, save, save-as and batch child creation", async () => {
@@ -202,12 +193,6 @@ describe("feedback generation approach", () => {
       generationApproach: null,
       legacyReadonly: true,
     }));
-    const retired = { status: 409, code: "legacy_generation_retired" };
-    await expect(startFeedbackPlanGeneration({ planId: saved.id })).rejects.toMatchObject(retired);
-    await expect(continueFeedbackPlanGeneration(saved.id)).rejects.toMatchObject(retired);
-    await expect(retryFeedbackPlanGeneration({ planId: saved.id })).rejects.toMatchObject(retired);
-    await expect(retryFeedbackPlanGenerationWithFree({ planId: saved.id })).rejects.toMatchObject(retired);
-    await expect(generateFeedbackPlanItems({ planId: saved.id })).rejects.toMatchObject(retired);
 
     const historicalGeneration = await prisma.generationRecord.create({
       data: {
@@ -326,10 +311,6 @@ describe("feedback generation approach", () => {
       legacyReadonly: true,
       plans: [expect.objectContaining({ generationApproach: null, legacyReadonly: true })],
     });
-    await expect(startFeedbackPlanBatch(batch.id)).rejects.toMatchObject(retired);
-    await expect(continueFeedbackPlanBatch(batch.id)).rejects.toMatchObject(retired);
-    await expect(retryFeedbackPlanBatch(batch.id)).rejects.toMatchObject(retired);
-    await expect(retryFeedbackPlanBatchWithFree(batch.id)).rejects.toMatchObject(retired);
     await expect(cloneFeedbackPlanBatchDraft({ batchId: batch.id, displayName: "缺少方式的批次修订" }))
       .rejects.toThrow("必须选择受限反馈或自由反馈");
     const savedBatch = await saveFeedbackPlanBatchAs({

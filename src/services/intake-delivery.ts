@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { registerDelivery, workQuestionIntake, type IntakeContext } from "./intake-work";
 import { permittedIntakeText } from "./question-intake";
 import { reviewKey, updateReview } from "./material-review";
-import { ingestSourceMaterial, parseStoredMaterialMeta } from "./question-capture-service";
+import { hasIntakeSource, ingestSourceMaterial, parseStoredMaterialMeta } from "./question-capture-service";
 import { blockProgramIntake } from "./intake-policy";
 import { ServiceError } from "./service-error";
 
@@ -29,7 +29,7 @@ export async function receiveIntakeFile(file:File, localDigest?:string, readWith
     if(!localDigest||stored._count.appearances||meta.intake||meta.review||meta.pages.length||meta.questions.length)
       return {id:stored.id,fresh:false};
   }
-  const r=await ingestSourceMaterial({title,mimeType,buffer,ensureRasters:true,readWithQwen});
+  const r=await ingestSourceMaterial({title,mimeType,buffer});
   return {id:r.material.id,fresh:!r.deduplicated||!!stored};
 }
 
@@ -43,10 +43,10 @@ export async function acceptDelivery(form: FormData, context:IntakeContext){
   const source=await receiveIntakeFile(file, undefined, true);
   const info={materialId:source.id,formalWrites:0,reviewPath:"/questions/library?view=maintenance&tab=materials&material="+encodeURIComponent(source.id)};
   if(!source.fresh)return {...info,state:"duplicate",notice:"已有相同原件，未覆盖。继续已有任务请查进度，私有材料需教师共享。"};
-  const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:source.id},select:{pagesJson:true}});
+  const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:source.id},select:{pagesJson:true,mimeType:true}});
   const meta=parseStoredMaterialMeta(row.pagesJson);
   if(meta.intake||meta.review)throw new ServiceError("原件已有核对记录，未启动处理。",409);
-  if(!meta.pageRasterAssetIds.length) return {...info,state:"needs_attention",notice:"已归档原件，缺少可核对的原页。未启动自动拆题。"};
+  if(!hasIntakeSource(meta,row.mimeType)) return {...info,state:"needs_attention",notice:"已归档原件，未找到可读取的图文，请核对文件。"};
   if(!meta.layoutPending&&!meta.questions.length&&!meta.pages.some(p=>p.textLines.length))return {...info,state:"needs_attention",notice:"原件已保存，未定位题目，请核对原页。"};
   let revision=reviewKey(row.pagesJson);
   if(answer instanceof File){

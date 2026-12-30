@@ -17,14 +17,14 @@ import {
 import { getSessionQuestionShortlist } from "./question-response-service";
 import { ServiceError } from "./service-error";
 
-const WordTargetSchema = z.object({
+const PdfTargetSchema = z.object({
   questionId: z.string(),
   versionId: z.string().nullable().optional(),
 });
 
-const BankWordTargetsSchema = z.object({
+const BankPdfTargetsSchema = z.object({
   mode: z.enum(["teacher", "student"]),
-  targets: z.array(WordTargetSchema).min(1).max(100),
+  targets: z.array(PdfTargetSchema).min(1).max(100),
   paperTitle: z.string().trim().min(1).max(200).optional(),
   lesson: z.object({
     title: z.string().trim().min(1),
@@ -157,15 +157,8 @@ export async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
   }
 }
 
-/** Export specific question versions (or each question's current version) to Word. */
-export async function bankWordForTargets(payload: unknown, approvedPaper?: PaperReview): Promise<Buffer> {
-  return renderBankDocument(payload, "docx", approvedPaper);
-}
-
-/** Both renderers receive the same checked, version-pinned content. */
-export async function renderBankDocument(payload: unknown, format: "pdf" | "docx", approvedPaper?: PaperReview): Promise<Buffer> {
-  const { mode, targets, lesson, paperTitle } = BankWordTargetsSchema.parse(payload);
-  const label = format === "pdf" ? "PDF" : "Word";
+export async function renderBankDocument(payload: unknown, approvedPaper?: PaperReview): Promise<Buffer> {
+  const { mode, targets, lesson, paperTitle } = BankPdfTargetsSchema.parse(payload);
   if (lesson && paperTitle) throw new ServiceError("独立试卷不能携带伪课堂安排", 400);
   const items: Record<string, unknown>[] = [];
   let size = 0;
@@ -183,7 +176,7 @@ export async function renderBankDocument(payload: unknown, format: "pdf" | "docx
     if (!v) {
       throw new ServiceError("指定的题目版本不存在或不属于该题目", 404);
     }
-    const entry = await prisma.bankIntake.findUnique({ where: { questionId } });
+    const entry = await prisma.questionSourceAppearance.findFirst({where:{questionId,origin:{in:["import","sheet"]}}});
     const raw = JSON.parse(entry?.originalJson || "{}");
     const diagrams: string[] = JSON.parse(v.diagramAssetIdsJson);
     const diagramSet = new Set(diagrams.filter(Boolean));
@@ -301,7 +294,7 @@ export async function renderBankDocument(payload: unknown, format: "pdf" | "docx
       ...options.map((o: { text: string }) => o.text),
     ].join("\n");
     if ((mode === "student" || lesson || paperTitle) && UNRESOLVED_FORMULA_PLACEHOLDER_RE.test(visibleStemAndOptions)) {
-      throw new ServiceError("题目包含未识别公式占位符，无法导出 " + label, 400);
+      throw new ServiceError("题目包含未识别公式占位符，无法导出 PDF", 400);
     }
     if (
       mode === "student" &&
@@ -309,7 +302,7 @@ export async function renderBankDocument(payload: unknown, format: "pdf" | "docx
         [lesson?.title || paperTitle || "", stem, ...options.map((o: { text: string }) => o.text)].join("\n"),
       )
     ) {
-      throw new ServiceError("学生讲义仍含未解析图片或待补占位符，无法导出 " + label, 400);
+      throw new ServiceError("学生讲义仍含未解析图片或待补占位符，无法导出 PDF", 400);
     }
     if(mode==="student"){
       const visible=[lesson?.title??paperTitle??"",stem,...options.map((o:{text:string})=>o.text),raw.q_type||""].join("\n");
@@ -329,7 +322,7 @@ export async function renderBankDocument(payload: unknown, format: "pdf" | "docx
     });
   }
   const visibleLesson = lesson && mode === "student" ? { title: lesson.title } : lesson;
-  return renderDocumentFile(format,{mode,items,lesson:visibleLesson,paperTitle});
+  return renderDocumentFile({mode,items,lesson:visibleLesson,paperTitle});
 }
 
 let pdfInterpreter:string|undefined;
@@ -339,12 +332,11 @@ function pdfPython(){
   pdfInterpreter=candidates.find(p=>spawnSync(p,["-c","import PIL.Image"],{stdio:"ignore",timeout:4000}).status===0)??"python3";
   return pdfInterpreter;
 }
-export function renderDocumentFile(format:"pdf"|"docx",data:Record<string,unknown>):Promise<Buffer>{
-  const label=format==="pdf"?"PDF":"Word";
+export function renderDocumentFile(data:Record<string,unknown>):Promise<Buffer>{
   return new Promise<Buffer>((resolve, reject) => {
     const child = spawn(
-      format==="pdf"?pdfPython():"python3",
-      [path.join(process.cwd(), format === "pdf" ? "scripts/bank-pdf.py" : "scripts/bank-word.py")],
+      pdfPython(),
+      [path.join(process.cwd(), "scripts/bank-pdf.py")],
       { timeout: 60000, stdio: ["pipe", "pipe", "pipe"] },
     );
     const buffers: Buffer[] = [];
@@ -364,41 +356,41 @@ export function renderDocumentFile(format:"pdf"|"docx",data:Record<string,unknow
       const stderrSummary =
         rawErr.split(/\r?\n/).filter(Boolean).pop()?.slice(0, 300) ||
         `exit=${code ?? "unknown"}`;
-      reject(new ServiceError(`${label} 导出失败（不可交付）: ${stderrSummary}`, 400));
+      reject(new ServiceError(`PDF 导出失败（不可交付）: ${stderrSummary}`, 400));
     });
     child.stdin.end(JSON.stringify(data));
   });
 }
 
-export async function bankWord(payload: unknown) {
+export async function bankPdf(payload: unknown) {
   const { mode, ids } = z
     .object({
       mode: z.enum(["teacher", "student"]),
       ids: z.array(z.string()).min(1).max(100),
     })
     .parse(payload);
-  return bankWordForTargets({
+  return renderBankDocument({
     mode,
     targets: ids.map((id) => ({ questionId: id, versionId: null })),
   });
 }
 
-const ShortlistWordInputSchema = z.object({
+const ShortlistPdfInputSchema = z.object({
   targetSessionId: z.string().trim().min(1, "课次 ID 不能为空"),
   mode: z.enum(["teacher", "student"]),
 });
 
 /** Export active shortlisted questions for a session in exact shortlist order. */
-export async function exportSessionShortlistWord(
+export async function exportSessionShortlistPdf(
   targetSessionId: string,
   mode: "student" | "teacher",
 ): Promise<Buffer> {
-  const parsed = ShortlistWordInputSchema.parse({ targetSessionId, mode });
+  const parsed = ShortlistPdfInputSchema.parse({ targetSessionId, mode });
   const shortlist = await getSessionQuestionShortlist(parsed.targetSessionId);
   if (shortlist.items.length === 0) {
-    throw new ServiceError("该课次备选清单为空，无法导出 Word", 400);
+    throw new ServiceError("该课次备选清单为空，无法导出 PDF", 400);
   }
-  return bankWordForTargets({
+  return renderBankDocument({
     mode: parsed.mode,
     targets: shortlist.items.map((entry) => ({
       questionId: entry.item.questionId,

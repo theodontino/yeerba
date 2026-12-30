@@ -100,8 +100,6 @@ export async function POST(request: NextRequest) {
       const buffer = Buffer.from(await file.arrayBuffer());
 
       const result = await ingestSourceMaterial({
-        ensureRasters:true,
-        readWithQwen: true,
         title,
         sourceKind,
         mimeType: file.type || "application/octet-stream",
@@ -132,7 +130,6 @@ export async function POST(request: NextRequest) {
     );
 
     const result = await ingestSourceMaterial({
-      ensureRasters:true, readWithQwen:true,
       title: body.title,
       sourceKind: body.sourceKind,
       mimeType: body.mimeType,

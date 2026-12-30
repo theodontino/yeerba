@@ -2,7 +2,7 @@ import {network} from "./question-network";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { PaperCatalogFilterSchema,type CatalogItemStatus,type PaperCatalogSummary,type TagCount } from "@/lib/contracts/paper-catalog";
-import { assessPaper } from "./paper-review";
+import { assessPaper, isSubject } from "./paper-review";
 import { verifyPinnedLessonActivities } from "./lesson-plan-service";
 import { libraryList } from "./bank-library";
 
@@ -27,14 +27,14 @@ function accumulate(map:Map<string,TagCount>,annotations:A[],dimension:string){
 }
 async function collectPaperCatalog(raw:unknown){
   const scope=PaperCatalogFilterSchema.parse(raw);
-  const rank=scope.network?new Map((await network(scope.network,0,0,scope.subject)).ids.map((id,i)=>[id,i])):null;
+  const rank=scope.network?new Map((await network(scope.network,0,0,scope.subject,true)).ids.map((id,i)=>[id,i])):null;
   const now=new Date(),since=new Date(+now-30*86400000);
   const [questions,submittedResponses,actualUsage,pending,paperKeys,paperRevisions,materials]=await Promise.all([
-    prisma.question.findMany({orderBy:[{updatedAt:"desc"},{id:"asc"}],select:{id:true,subject:true,level:true,currentVersionId:true,createdAt:true,
+    prisma.question.findMany({where:{reviewState:{not:"withdrawn"}},orderBy:[{updatedAt:"desc"},{id:"asc"}],select:{id:true,subject:true,level:true,currentVersionId:true,createdAt:true,
       appearances:{select:{materialId:true,questionNo:true,sectionTitle:true,material:{select:{title:true,usageScope:true}}}}}}),
     prisma.studentQuestionResponse.count({where:{...visibleResponses,submissionStatus:"submitted"}}),
     prisma.questionUsageRecord.count({where:liveUsage}),
-    prisma.bankIntake.count({where:{questionId:null}}),
+    prisma.question.count({where:{reviewState:"unreviewed"}}),
     prisma.paperSetRevision.groupBy({by:["paperKey"],where:{ownerKey:{in:["local_teacher","local_teacher:editable"]}}}),
     prisma.paperSetRevision.count({where:{ownerKey:{in:["local_teacher","local_teacher:editable"]}}}),
     prisma.sourceMaterial.findMany({select:{id:true,title:true,usageScope:true},orderBy:[{title:"asc"},{id:"asc"}]}),
@@ -54,7 +54,7 @@ async function collectPaperCatalog(raw:unknown){
     const batch=candidates.slice(i,i+100);
     const pins=batch.flatMap(q=>q.currentVersionId?[{questionId:q.id,versionId:q.currentVersionId}]:[]);
     const checked=await verifyPinnedLessonActivities(pins,{verificationMode:"teacher_only",excludedKnowledgeTags:[]},prisma);
-    const imports=new Map((await prisma.bankIntake.findMany({where:{questionId:{in:pins.map(p=>p.questionId)}},
+    const imports=new Map((await prisma.questionSourceAppearance.findMany({where:{origin:{in:["import","sheet"]},questionId:{in:pins.map(p=>p.questionId)}},
       select:{questionId:true,originalJson:true}})).map(r=>[r.questionId,JSON.parse(r.originalJson)]));
     const reviews = new Map((await assessPaper(prisma,pins,scope,checked)).items.map(row=>[row.questionId,row]));
     for(const q of batch){
@@ -92,7 +92,7 @@ async function collectPaperCatalog(raw:unknown){
         ?scope.focusTags.some(t=>matchesTag("knowledge_point",[t])):matchesTag("knowledge_point",scope.focusTags);
       const text=[v?.sharedStemText,v?.stemText,v?.optionsJson,v?.answerText,v?.analysisText,
         ...anns.flatMap(a=>[a.tag,a.description]),...q.appearances.flatMap(a=>[a.material.title,a.questionNo,a.sectionTitle])];
-      if(rank&&!rank.has(q.id)||q.subject!==scope.subject||scope.level&&q.level!==scope.level||
+      if(rank&&!rank.has(q.id)||!isSubject(q.subject,scope.subject)||scope.level&&q.level!==scope.level||
         scope.materialIds&&!q.appearances.some(a=>scope.materialIds!.includes(a.materialId))||
         !selectedKnowledge||!matchesTag("capability",scope.capabilityTags)||
         scope.searchText&&scope.searchText!==q.id&&!text.some(t=>t&&norm(t).includes(norm(scope.searchText))))continue;

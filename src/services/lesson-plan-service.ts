@@ -18,7 +18,7 @@ import {
   type SemanticAssetInfo,
 } from "@/lib/question-bank/semantic-ir";
 import { prepareLesson } from "./lesson-preparation-service";
-import { bankWordForTargets } from "./bank-word";
+import { renderBankDocument } from "./bank-pdf";
 
 type Activity = {
   questionId: string;
@@ -1059,7 +1059,7 @@ export async function exportLesson(
       },
     );
   }
-  return bankWordForTargets({
+  return renderBankDocument({
     mode,
     lesson: {
       title: lesson.title,

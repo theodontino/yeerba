@@ -1,36 +1,25 @@
-import {requireBuiltin} from "@/lib/analysis-mode";
-import { getFeedbackGenerationCapacity } from "@/services/feedback-plan/generation";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { buildFeedbackPlanExportWorkbook, buildWeComDraftPackage } from "@/services/feedback-export-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import { apiErrorBody, ApiError, safeApiError } from "@/lib/api-errors";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import {
-  FeedbackPlanAssessmentEvidenceSchema,
   FeedbackPlanCloneDraftSchema,
   FeedbackPlanDraftPatchSchema,
   FeedbackPlanItemPatchSchema,
   FeedbackPlanRenameSchema,
 } from "@/lib/feedback-plan";
-import { FeedbackGenerationApproachSchema } from "@/lib/feedback-generation-approach";
 import {
   approveFeedbackPlanItems,
   archiveFeedbackPlan,
-  continueFeedbackPlanGeneration,
   cloneFeedbackPlanDraft,
   createTeacherTask,
   deleteFeedbackPlan,
-  forceStopFeedbackPlanGeneration,
   getFeedbackPlan,
   patchFeedbackPlanItem,
-  pauseFeedbackPlanGeneration,
   retainStaleFeedbackPlanItems,
   renameFeedbackPlan,
   saveFeedbackPlanAs,
-  retryFeedbackPlanGeneration,
-  retryFeedbackPlanGenerationWithFree,
-  startFeedbackPlanGeneration,
   toFeedbackPlanDetail,
   toFeedbackPlanItemView,
   unarchiveFeedbackPlan,
@@ -57,7 +46,7 @@ export async function GET(_request: NextRequest, context: Context) {
     await assertFeedbackPlanAvailable(id);
     const plan = await getFeedbackPlan(id);
     if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
-    return NextResponse.json({ plan: { ...toFeedbackPlanDetail(plan), generationCapacity: getFeedbackGenerationCapacity(id) } });
+    return NextResponse.json({ plan: toFeedbackPlanDetail(plan) });
   } catch (error) {
     return errorResponse(error, "读取反馈计划失败");
   }
@@ -107,7 +96,6 @@ export async function POST(request: NextRequest, context: Context) {
   try {
     const { id } = await context.params;
     const body = await request.json().catch(() => null) as Record<string, unknown> | null;
-    if (body?.action === "export_wecom_drafts") assertProductCapability("wecomDraftExport");
     await assertFeedbackPlanAvailable(id);
     if (!body || typeof body.action !== "string") throw new ApiError("反馈计划操作无效", 400, "invalid_request", false);
     if (!["clone_draft", "save_as", "export", "export_wecom_drafts", "archive", "unarchive", "task_status"].includes(body.action)) await assertWritablePlan(id);
@@ -159,44 +147,6 @@ export async function POST(request: NextRequest, context: Context) {
           "Cache-Control": "no-store",
         },
       });
-    }
-    if (["start_generation","continue_generation","retry_generation","retry_with_free"].includes(String(body.action))) requireBuiltin();
-    if (body.action === "start_generation") {
-      const itemIds = Array.isArray(body.itemIds) ? body.itemIds.filter((value): value is string => typeof value === "string") : undefined;
-      const assessmentEvidence = FeedbackPlanAssessmentEvidenceSchema.safeParse(body.assessmentEvidence ?? {});
-      if (!assessmentEvidence.success) throw new ApiError("测评证据参数无效", 400, "invalid_request", false);
-      const generationApproach = body.generationApproach === undefined
-        ? undefined
-        : FeedbackGenerationApproachSchema.safeParse(body.generationApproach);
-      if (generationApproach && !generationApproach.success) throw new ApiError("反馈生成方式参数无效", 400, "invalid_request", false);
-      const expectedPlanRevision = typeof body.expectedPlanRevision === "number" && Number.isInteger(body.expectedPlanRevision) && body.expectedPlanRevision > 0
-        ? body.expectedPlanRevision
-        : undefined;
-      const result = await startFeedbackPlanGeneration({
-        planId: id,
-        itemIds,
-        assessmentEvidence: assessmentEvidence.data,
-        generationApproach: generationApproach?.data,
-        expectedPlanRevision,
-      });
-      return NextResponse.json(result, { status: 202 });
-    }
-    if (body.action === "pause_generation") {
-      return NextResponse.json(await pauseFeedbackPlanGeneration(id), { status: 202 });
-    }
-    if (body.action === "continue_generation") {
-      return NextResponse.json(await continueFeedbackPlanGeneration(id), { status: 202 });
-    }
-    if (body.action === "force_stop_generation") {
-      return NextResponse.json(await forceStopFeedbackPlanGeneration(id), { status: 202 });
-    }
-    if (body.action === "retry_generation") {
-      const itemIds = Array.isArray(body.itemIds) ? body.itemIds.filter((value): value is string => typeof value === "string") : undefined;
-      return NextResponse.json(await retryFeedbackPlanGeneration({ planId: id, itemIds }), { status: 202 });
-    }
-    if (body.action === "retry_with_free") {
-      const itemIds = Array.isArray(body.itemIds) ? body.itemIds.filter((value): value is string => typeof value === "string") : undefined;
-      return NextResponse.json(await retryFeedbackPlanGenerationWithFree({ planId: id, itemIds }), { status: 202 });
     }
     if (body.action === "archive") {
       await archiveFeedbackPlan(id);

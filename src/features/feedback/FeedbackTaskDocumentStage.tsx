@@ -1,6 +1,6 @@
 "use client";
 
-import {useBuiltinFallback,AgentHandoff} from "@/features/system/AgentHandoff";
+import {AgentHandoff} from "@/features/system/AgentHandoff";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Dialog, Input, StatusBanner, Textarea } from "@/components/ui";
 import {
@@ -13,7 +13,6 @@ import {
 } from "@/lib/feedback-plan";
 import type { LessonFeedbackMaterial } from "@/lib/feedback-materials";
 import {
-  feedbackGenerationApproachLabel,
   type FeedbackGenerationApproach,
 } from "@/lib/feedback-generation-approach";
 import { requestJson } from "@/lib/api-client";
@@ -375,7 +374,6 @@ async function loadDocument(planId: string, batchId: string): Promise<LoadedDocu
 }
 
 export function FeedbackTaskDocumentStage(props: Props) {
-  const fallback=useBuiltinFallback();
   const { onDocumentResolved, onPlanChanged, onSaveHandlerChange } = props;
   const [document, setDocument] = useState<LoadedDocument | null>(null);
   const [fields, setFields] = useState<PlanningFields | null>(null);
@@ -389,7 +387,6 @@ export function FeedbackTaskDocumentStage(props: Props) {
   const [studentTarget, setStudentTarget] = useState<{ plan: PlanDetail; studentId: string; studentName: string } | null>(null);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [saveAsName, setSaveAsName] = useState("");
-  const [saveAsApproach, setSaveAsApproach] = useState<FeedbackGenerationApproach | "">("");
   const [continueIntakeOpen, setContinueIntakeOpen] = useState(false);
   const savedFingerprint = useRef("");
   const fieldsRef = useRef<PlanningFields | null>(null);
@@ -472,7 +469,6 @@ export function FeedbackTaskDocumentStage(props: Props) {
       if (!canEditPlan) {
         if (fingerprint(currentFields) === savedFingerprint.current) return true;
         setSaveAsName(`${currentFields.displayName || "反馈计划"} 修订版`);
-        setSaveAsApproach(feedbackSaveAsInitialGenerationApproach(currentFields.generationApproach));
         setSaveAsOpen(true);
         return false;
       }
@@ -596,7 +592,6 @@ export function FeedbackTaskDocumentStage(props: Props) {
       const currentDocument = documentRef.current;
       if (currentDocument && !documentIsEditable(currentDocument)) {
         setSaveAsName(`${fieldsRef.current?.displayName || "反馈计划"} 修订版`);
-        setSaveAsApproach(feedbackSaveAsInitialGenerationApproach(fieldsRef.current?.generationApproach));
         setSaveAsOpen(true);
       } else void save({ requireName: true });
     };
@@ -634,7 +629,7 @@ export function FeedbackTaskDocumentStage(props: Props) {
   if (!document || !fields) return <StatusBanner tone="danger"><span>{actionError || "反馈计划不存在"}</span><Button uiSize="sm" variant="secondary" onClick={() => void load()}>重试</Button></StatusBanner>;
 
   const status = documentStatus(document);
-  const legacyGenerationRetired = feedbackDocumentUsesRetiredLegacyGeneration(document);
+
   const inputs = document.plans.map((plan) => ({ plan, input: parsePlanInput(plan) }));
   const intakeSources = inputs.flatMap(({ plan, input }) => (input.intakeSources ?? []).map((source) => ({ plan, source })));
   const facts = inputs.flatMap(({ plan, input }) => (input.factSnapshot?.items ?? []).map((fact) => ({ plan, fact, capturedAt: input.factSnapshot?.capturedAt })));
@@ -644,7 +639,6 @@ export function FeedbackTaskDocumentStage(props: Props) {
 
   function cloneDraft() {
     setSaveAsName(`${fieldsRef.current?.displayName || "反馈计划"} 修订版`);
-    setSaveAsApproach(feedbackSaveAsInitialGenerationApproach(fieldsRef.current?.generationApproach));
     setSaveAsOpen(true);
   }
 
@@ -665,7 +659,7 @@ export function FeedbackTaskDocumentStage(props: Props) {
     const currentDocument = documentRef.current;
     const currentFields = fieldsRef.current;
     const displayName = saveAsName.trim();
-    const generationApproach = saveAsApproach;
+    const generationApproach = currentFields?.generationApproach ?? "restricted";
     if (!currentDocument || !currentFields || !displayName || !generationApproach || actionBusyRef.current) return;
     actionBusyRef.current = true; setActionBusy(true); setActionError("");
     try {
@@ -736,36 +730,6 @@ export function FeedbackTaskDocumentStage(props: Props) {
       setActionError(reason instanceof Error ? reason.message : "重命名失败");
     } finally {
       actionBusyRef.current = false; setActionBusy(false);
-    }
-  }
-
-  async function startGeneration() {
-    if (actionBusyRef.current) return;
-    if (!fieldsRef.current?.generationApproach) {
-      setActionError("当前计划没有可用的生成方式，请刷新或另存为并明确选择受限反馈或自由反馈。");
-      return;
-    }
-    actionBusyRef.current = true;
-    setActionBusy(true);
-    setActionError("");
-    try {
-      if (!(await save({ requireName: true }))) return;
-      const savedDocument = documentRef.current ?? document!;
-      const expectedPlanRevision = documentRevision(savedDocument);
-      if (savedDocument.kind === "batch") {
-        await requestJson(`/api/report/feedback-plan-batches/${encodeURIComponent(savedDocument.batch!.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start", generationApproach: fieldsRef.current?.generationApproach ?? undefined, expectedPlanRevision }) });
-      } else {
-        await requestJson(`/api/report/feedback-plans/${encodeURIComponent(savedDocument.plan.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start_generation", generationApproach: fieldsRef.current?.generationApproach ?? undefined, expectedPlanRevision }) });
-      }
-      props.onPlanChanged();
-      props.onStudio();
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "启动生成失败";
-      await load();
-      setActionError(message);
-    } finally {
-      actionBusyRef.current = false;
-      setActionBusy(false);
     }
   }
 
@@ -885,10 +849,10 @@ export function FeedbackTaskDocumentStage(props: Props) {
     {actionError && <StatusBanner tone="danger">{actionError}</StatusBanner>}
     <section className={styles.documentHeading}><div><h2>{fields.displayName}</h2><p>这里回看的是建立本计划时采用的事实和材料，不会随着事实库后来修改而变化。</p></div><aside className={styles.documentHeadingActions}><FeedbackFactFreezeIndicator complete={generationComplete} /><Button variant="secondary" onClick={() => setContinueIntakeOpen(true)}>继续录入事实</Button></aside></section>
     <section className={styles.materialGuide}><strong>建立反馈可使用哪些材料？</strong><p>真实班级与课次是归属基础；助教 Excel、STEP 报告、测评 PDF / ZIP 和公共课程材料都可按需提供。文件不是必填项，教师确认事实才是进入规划的必要门槛。</p></section>
-    <section className={styles.frozenFacts}><header><div><strong>采用的公共课程材料</strong><span>按计划建立时的快照展示；后来修改材料库不会覆盖这里。</span></div></header>{materials.map(({ plan, used, source, lines }) => <details key={`material:${plan.id}`} open={materials.length === 1 && used}><summary><span><strong>{plan.class?.name ?? plan.class?.code ?? "当前班级"}</strong><small>{used ? `${source}${plan.session?.code || plan.rangeEndSession?.code ? ` · ${plan.session?.code ?? plan.rangeEndSession?.code}` : ""}` : "未使用公共课程材料"}</small></span><span>{used ? `${lines.length} 项` : "未采用"}</span></summary>{used ? <ul>{lines.map((line) => <li key={line.label}><strong>{line.label}：</strong>{line.text}</li>)}</ul> : <p className={styles.materialSnapshotEmpty}>本计划没有采用公共课程材料快照；仍可依据已确认的课堂事实和测评证据生成。</p>}</details>)}</section>
+    <section className={styles.frozenFacts}><header><div><strong>采用的公共课程材料</strong><span>按计划建立时的快照展示；后来修改材料库不会覆盖这里。</span></div></header>{materials.map(({ plan, used, source, lines }) => <details key={`material:${plan.id}`} open={materials.length === 1 && used}><summary><span><strong>{plan.class?.name ?? plan.class?.code ?? "当前班级"}</strong><small>{used ? `${source}${plan.session?.code || plan.rangeEndSession?.code ? ` · ${plan.session?.code ?? plan.rangeEndSession?.code}` : ""}` : "未使用公共课程材料"}</small></span><span>{used ? `${lines.length} 项` : "未采用"}</span></summary>{used ? <ul>{lines.map((line) => <li key={line.label}><strong>{line.label}：</strong>{line.text}</li>)}</ul> : <p className={styles.materialSnapshotEmpty}>本计划没有采用公共课程材料快照；仍可交给助教按确认过的课堂事实和测评证据起草。</p>}</details>)}</section>
     {intakeSources.length ? <section className={styles.snapshotGrid}>{intakeSources.map(({ plan, source }) => <article key={`${plan.id}:${source.intakeRunId}`}><header><div><strong>{plan.class?.name ?? plan.class?.code ?? "当前班级"}</strong><span>{source.sessionCode} · {source.confirmedAt ? `确认于 ${new Date(source.confirmedAt).toLocaleString("zh-CN")}` : "历史记录未保存确认时间"}</span></div><span>{source.status}</span></header><p>读取 {source.sourceCount} 份 · 识别 {source.recognizedCount} 份 · 忽略 {source.ignoredCount} 份 · 异常 {source.issueCount} 项</p>{source.resolvedDecisionCount !== undefined && <p>已处理 {source.resolvedDecisionCount} 项异常判断</p>}<ul>{source.sources.map((item, index) => <li key={`${item.name}:${index}`}><strong>{item.name}</strong><span>{item.kind}</span></li>)}</ul>{Boolean(source.resolutions?.length) && <details><summary>查看异常处理结果</summary><ul>{source.resolutions!.map((item, index) => <li key={`${item.action}:${item.sourceName ?? ""}:${index}`}><strong>{resolutionActionLabels[item.action] ?? "已处理"}</strong>{item.sourceName ? ` · ${item.sourceName}` : ""}{item.detail ? `：${item.detail}` : ""}</li>)}</ul></details>}</article>)}</section> : <StatusBanner tone="info">这是兼容的历史计划，没有保存可展示的录入来源摘要；计划正文和证据快照仍可继续查看。</StatusBanner>}
-    <section className={styles.frozenFacts}><header><div><strong>已冻结事实</strong><span>{facts.length} 个反馈对象的计划证据快照</span></div></header>{facts.length ? facts.map(({ plan, fact, capturedAt }, index) => { const student = plan.items.find((item) => item.studentId === fact.studentId)?.student; const evidence = [...(fact.evidence.teachingEvidence ?? []), ...(fact.evidence.assessmentEvidence ?? [])].filter((item) => item.confirmed !== false); return <details key={`${plan.id}:${fact.studentId ?? index}`}><summary><span><strong>{student?.name ?? fact.studentName ?? "班级公共事实"}</strong><small>{plan.class?.name ?? plan.class?.code ?? "当前班级"}{student?.studentId || fact.studentNumber ? ` · ${student?.studentId ?? fact.studentNumber}` : ""} · {capturedAt ? `快照 ${new Date(capturedAt).toLocaleString("zh-CN")}` : "历史快照"}</small></span><span>{evidence.length} 条已确认事实</span></summary><ul>{evidence.map((item) => <li key={item.id}>{item.content}</li>)}</ul></details>; }) : <p>历史计划未保存 V2 事实总览；可在生成页逐条查看原有证据。</p>}</section>
-    <div className={styles.documentFooterActions}>{editable ? <Button onClick={props.onPlan}>返回编辑计划</Button> : <><Button variant="ghost" onClick={cloneDraft} disabled={saving || actionBusy}>沿用冻结事实修正计划</Button><Button onClick={props.onStudio} disabled={actionBusy}>返回生成与复核</Button></>}</div>
+    <section className={styles.frozenFacts}><header><div><strong>已冻结事实</strong><span>{facts.length} 个反馈对象的计划证据快照</span></div></header>{facts.length ? facts.map(({ plan, fact, capturedAt }, index) => { const student = plan.items.find((item) => item.studentId === fact.studentId)?.student; const evidence = [...(fact.evidence.teachingEvidence ?? []), ...(fact.evidence.assessmentEvidence ?? [])].filter((item) => item.confirmed !== false); return <details key={`${plan.id}:${fact.studentId ?? index}`}><summary><span><strong>{student?.name ?? fact.studentName ?? "班级公共事实"}</strong><small>{plan.class?.name ?? plan.class?.code ?? "当前班级"}{student?.studentId || fact.studentNumber ? ` · ${student?.studentId ?? fact.studentNumber}` : ""} · {capturedAt ? `快照 ${new Date(capturedAt).toLocaleString("zh-CN")}` : "历史快照"}</small></span><span>{evidence.length} 条已确认事实</span></summary><ul>{evidence.map((item) => <li key={item.id}>{item.content}</li>)}</ul></details>; }) : <p>历史计划未保存 V2 事实总览；可在复核页逐条查看原有证据。</p>}</section>
+    <div className={styles.documentFooterActions}>{editable ? <Button onClick={props.onPlan}>返回编辑计划</Button> : <><Button variant="ghost" onClick={cloneDraft} disabled={saving || actionBusy}>沿用冻结事实修正计划</Button><Button onClick={props.onStudio} disabled={actionBusy}>返回反馈复核</Button></>}</div>
     <Dialog open={continueIntakeOpen} title="继续录入事实" onClose={() => setContinueIntakeOpen(false)}><div className="dialog-form"><StatusBanner tone="warning">事实已冻结，如需修改，请谨慎录入新事实并新建计划。</StatusBanner><p className="dialog-form__hint">这会开启独立录入，不修改当前计划、正文、批准或导出记录。</p><div className="dialog-form__actions"><Button variant="secondary" onClick={() => setContinueIntakeOpen(false)}>取消</Button><Button onClick={() => { setContinueIntakeOpen(false); continueWithCurrentFacts(); }}>确认并继续录入</Button></div></div></Dialog>
   </div>;
 
@@ -900,25 +864,20 @@ export function FeedbackTaskDocumentStage(props: Props) {
     {actionError && <StatusBanner tone="danger">{actionError}</StatusBanner>}
     {notice && !saveError && <StatusBanner tone="success">{notice}</StatusBanner>}
     <section className={styles.planDocumentHeader} aria-label="反馈计划名称与保存状态"><label><span>计划名称</span><input aria-label="计划名称" value={fields.displayName} maxLength={120} onChange={(event) => setFields({ ...fields, displayName: event.target.value })} placeholder="请输入一眼能认出的计划名称" /></label><div><span role="status">{frozen ? dirty ? "页面工作副本 · 原计划不可覆盖" : "源计划已冻结" : saving ? "保存中…" : requiresName ? "计划需要名称" : dirty ? "有未保存修改" : "已保存"}</span>{frozen ? <><Button uiSize="sm" variant="ghost" onClick={() => void renameCurrent()} disabled={actionBusy || !fields.displayName.trim()}>重命名</Button><Button uiSize="sm" variant="secondary" onClick={cloneDraft} disabled={actionBusy}>另存为…</Button></> : <Button uiSize="sm" variant="secondary" onClick={() => void save({ requireName: true })} disabled={saving || (!dirty && !requiresName)}>{saving ? "保存中…" : requiresName ? "命名并保存" : dirty ? "保存" : "已保存"}</Button>}<kbd>Ctrl/⌘ S</kbd></div></section>
-    <section className={styles.readonlyScopeSummary}><div><span>{document.kind === "batch" ? "班级组与课次" : "班级与课次"}</span><strong>{scopedPlans.map((plan) => `${plan.class?.name ?? plan.class?.code ?? "未绑定班级"} · ${plan.session?.code ?? plan.rangeEndSession?.code ?? "未绑定课次"}`).join("、")}</strong><small>{document.kind === "batch" ? `${document.plans.length} 个真实班级；事实、正文、批准和导出仍按班隔离。` : document.plan.type === "class_update" ? "1 条班级公共反馈；生成启动前可以调整统一要求。" : `${fields.studentSelections.reduce((total, selection) => total + selection.studentIds.length, 0)} 名反馈对象；生成启动前可以调整范围。`}</small></div></section>
+    <section className={styles.readonlyScopeSummary}><div><span>{document.kind === "batch" ? "班级组与课次" : "班级与课次"}</span><strong>{scopedPlans.map((plan) => `${plan.class?.name ?? plan.class?.code ?? "未绑定班级"} · ${plan.session?.code ?? plan.rangeEndSession?.code ?? "未绑定课次"}`).join("、")}</strong><small>{document.kind === "batch" ? `${document.plans.length} 个真实班级；事实、正文、批准和导出仍按班隔离。` : document.plan.type === "class_update" ? "1 条班级公共反馈；交稿前可以调整统一要求。" : `${fields.studentSelections.reduce((total, selection) => total + selection.studentIds.length, 0)} 名反馈对象；交稿前可以调整范围。`}</small></div></section>
     <section className={styles.strategy}>
-      <div className={styles.strategyHeading}><div><strong>统一生成设置</strong><span>{frozen ? "当前修改只保留在页面工作副本，另存为后才会成为新草稿。" : "修改会自动保存到当前草稿。"}</span></div></div>
+      <div className={styles.strategyHeading}><div><strong>统一写作要求</strong><span>{frozen ? "当前修改只保留在页面工作副本，另存为后才会成为新草稿。" : "修改会自动保存到当前草稿。"}</span></div></div>
       <div className={styles.strategyRows}>
-        {legacyGenerationRetired
-          ? <label>生成方式<strong>{feedbackGenerationApproachLabel(null)}</strong><small>旧生成方式已经退役，当前计划只能查看历史配置和已有结果，不能启动、继续或重试。需要重新生成时，请另存为新计划并明确选择受限反馈或自由反馈。</small></label>
-          : fields.generationApproach
-            ? <label>生成方式<select value={fields.generationApproach} disabled={readOnly} onChange={(event) => setFields({ ...fields, generationApproach: event.target.value as FeedbackGenerationApproach })}><option value="restricted">受限反馈</option><option value="free">自由反馈</option></select><small>{fields.generationApproach === "restricted" ? "写作模型只看到服务端整理出的可披露内容。" : "模型直接根据当前对象已冻结、已确认的材料成稿。"}</small></label>
-            : <label>生成方式<strong>未标注</strong><small>当前响应没有提供生成方式，请刷新后再保存或启动。</small></label>}
         <label>结尾类型<select value={fields.generationPreferences.closureType} disabled={readOnly} onChange={(event) => setFields({ ...fields, generationPreferences: { ...fields.generationPreferences, closureType: event.target.value as FeedbackGenerationPreferences["closureType"] } })}>{FEEDBACK_CLOSURES_BY_TYPE[document.plan.type].map((value) => <option key={value} value={value}>{closureLabels[value] ?? value}</option>)}</select></label>
         <label>详略<select value={fields.generationPreferences.length ?? "inherit"} disabled={readOnly} onChange={(event) => setFields({ ...fields, generationPreferences: { ...fields.generationPreferences, length: event.target.value as FeedbackGenerationPreferences["length"] } })}><option value="inherit">随家庭偏好</option><option value="short">简洁</option><option value="standard">标准</option><option value="detailed">详细</option></select></label>
         <label>语气<select value={fields.generationPreferences.tone ?? "inherit"} disabled={readOnly} onChange={(event) => setFields({ ...fields, generationPreferences: { ...fields.generationPreferences, tone: event.target.value as FeedbackGenerationPreferences["tone"] } })}><option value="inherit">随现有偏好</option><option value="gentle">温和</option><option value="professional">专业</option></select></label>
         <label className={styles.requirement}>总体要求<Textarea rows={4} value={fields.outputRequirement} disabled={readOnly} onChange={(event) => setFields({ ...fields, outputRequirement: event.target.value })} /></label>
       </div>
-      <fieldset className={styles.documentModules}><legend>生成模块</legend>{FEEDBACK_MODULES[document.plan.type].map((key) => { const checked = fields.generationPreferences.moduleKeys.includes(key); return <label key={key} className={checked ? styles.documentModuleSelected : ""}><input type="checkbox" checked={checked} disabled={readOnly} onChange={(event) => setFields({ ...fields, generationPreferences: { ...fields.generationPreferences, moduleKeys: event.target.checked ? [...new Set([...fields.generationPreferences.moduleKeys, key])] : fields.generationPreferences.moduleKeys.filter((item) => item !== key) } })} /><span>{moduleLabels[key] ?? key}</span></label>; })}</fieldset>
+      <fieldset className={styles.documentModules}><legend>写作模块</legend>{FEEDBACK_MODULES[document.plan.type].map((key) => { const checked = fields.generationPreferences.moduleKeys.includes(key); return <label key={key} className={checked ? styles.documentModuleSelected : ""}><input type="checkbox" checked={checked} disabled={readOnly} onChange={(event) => setFields({ ...fields, generationPreferences: { ...fields.generationPreferences, moduleKeys: event.target.checked ? [...new Set([...fields.generationPreferences.moduleKeys, key])] : fields.generationPreferences.moduleKeys.filter((item) => item !== key) } })} /><span>{moduleLabels[key] ?? key}</span></label>; })}</fieldset>
     </section>
     {scopedPlans.length > 1 && <section className={styles.documentExceptions}><header><strong>班级例外</strong><span>{fields.classOverrides.length} 个班级使用独立要求或设置</span></header>{scopedPlans.map((plan) => { const classId = plan.class?.id ?? ""; const override = fields.classOverrides.find((item) => item.classId === classId); const preferences = override?.generationPreferences ?? fields.generationPreferences; return <details key={classId} open={Boolean(override)}><summary><span><strong>{plan.class?.name ?? plan.class?.code ?? "当前班级"}</strong><small>{override ? "已调整班级默认" : "跟随班级组默认"}</small></span><span>{readOnly ? "查看" : "调整"}</span></summary><div>{readOnly && override && <div className={styles.documentOverrideSummary}><span>结尾：{closureLabels[preferences.closureType] ?? preferences.closureType}</span><span>模块：{preferences.moduleKeys.map((key) => moduleLabels[key] ?? key).join("、") || "按类型默认"}</span></div>}<label>班级总体要求<Textarea rows={2} disabled={readOnly} value={override?.outputRequirement ?? fields.outputRequirement} onChange={(event) => updateClassOverride(classId, { outputRequirement: event.target.value })} /></label><label>班级详略<select disabled={readOnly} value={preferences.length ?? "inherit"} onChange={(event) => updateClassOverride(classId, { generationPreferences: { ...preferences, length: event.target.value as FeedbackGenerationPreferences["length"] } })}><option value="inherit">随家庭偏好</option><option value="short">简洁</option><option value="standard">标准</option><option value="detailed">详细</option></select></label><label>班级语气<select disabled={readOnly} value={preferences.tone ?? "inherit"} onChange={(event) => updateClassOverride(classId, { generationPreferences: { ...preferences, tone: event.target.value as FeedbackGenerationPreferences["tone"] } })}><option value="inherit">随现有偏好</option><option value="gentle">温和</option><option value="professional">专业</option></select></label>{override && !readOnly && <Button uiSize="sm" variant="ghost" onClick={() => removeClassOverride(classId)}>恢复班级组默认</Button>}</div></details>; })}</section>}
     {document.plan.type === "class_update" ? <section className={styles.documentStudents}><header><div><strong>班级公共反馈</strong><span>每个班生成一条公共内容</span></div></header><p>该计划读取班级范围内已确认的课堂事实，不拆成学生条目，也不设置学生例外。</p></section> : <section className={styles.documentStudents}><header><div><strong>学生范围与独立设置</strong><span>{fields.studentSelections.reduce((total, selection) => total + selection.studentIds.length, 0)} 名反馈对象 · {fields.studentOverrides.length} 名有独立设置</span></div></header><div>{candidateStudents.map((student) => { const selected = fields.studentSelections.find((selection) => selection.classId === student.classId)?.studentIds.includes(student.studentId) ?? false; const override = fields.studentOverrides.find((item) => item.studentId === student.studentId); return <article key={student.key} className={selected ? styles.documentStudentSelected : ""}><label><input type="checkbox" checked={selected} disabled={readOnly} onChange={() => toggleStudent(student.classId, student.studentId)} /><span><strong>{student.name}</strong><small>{student.className}{student.publicStudentId ? ` · ${student.publicStudentId}` : ""}</small></span></label>{readOnly && override ? <div className={styles.documentStudentOverride}><strong>{typeLabels[override.generationConfig.type]}</strong><span>{override.generationConfig.outputRequirement}</span><small>{closureLabels[override.generationConfig.generationPreferences.closureType] ?? override.generationConfig.generationPreferences.closureType} · {lengthLabels[override.generationConfig.generationPreferences.length ?? "inherit"]} · {toneLabels[override.generationConfig.generationPreferences.tone ?? "inherit"]}</small><small>{override.generationConfig.generationPreferences.moduleKeys.map((key) => moduleLabels[key] ?? key).join("、") || "按类型默认模块"}</small></div> : <span>{student.independent ? "独立设置" : "跟随默认"}</span>}{!readOnly && <Button uiSize="sm" variant="ghost" onClick={() => setStudentTarget({ plan: student.plan, studentId: student.studentId, studentName: student.name })}>{student.independent ? "调整设置" : "单独设置"}</Button>}</article>; })}</div></section>}
-    <div className={styles.documentFooterActions}>{frozen ? <><Button variant="secondary" onClick={cloneDraft} disabled={saving || actionBusy}>另存为新计划…</Button><Button onClick={props.onStudio} disabled={actionBusy}>返回生成与复核</Button></> : <><Button variant="secondary" onClick={() => void save({ requireName: true })} disabled={saving || actionBusy || (!dirty && !requiresName)}>{requiresName ? "命名并保存计划" : "保存计划"}</Button>{fallback?<Button onClick={() => void startGeneration()} disabled={saving || actionBusy || !fields.outputRequirement.trim() || !fields.generationApproach}>{actionBusy ? "正在启动生成…" : "保存并开始生成"}</Button>:dirty||requiresName?<small>保存后即可交给助教</small>:<AgentHandoff label="复制反馈任务" task={"请按叶儿粑反馈计划 "+document.plan.id+" 读取证据并交回反馈草稿，不审批、不发送。"}/>}</>}</div>
+    <div className={styles.documentFooterActions}>{frozen ? <><Button variant="secondary" onClick={cloneDraft} disabled={saving || actionBusy}>另存为新计划…</Button><Button onClick={props.onStudio} disabled={actionBusy}>返回反馈复核</Button></> : <><Button variant="secondary" onClick={() => void save({ requireName: true })} disabled={saving || actionBusy || (!dirty && !requiresName)}>{requiresName ? "命名并保存计划" : "保存计划"}</Button>{dirty||requiresName?<small>保存后即可交给助教</small>:<AgentHandoff label="复制反馈任务" task={"请按叶儿粑反馈计划 "+document.plan.id+" 读取证据并交回反馈草稿，不审批、不发送。"}/>}</>}</div>
     {studentTarget && <FeedbackPlanGenerationConfigDialog
       open
       studentName={studentTarget.studentName}
@@ -940,6 +899,6 @@ export function FeedbackTaskDocumentStage(props: Props) {
         setStudentTarget(null);
       } : undefined}
     />}
-    <Dialog open={saveAsOpen} title="另存为新计划" onClose={() => { if (!actionBusy) setSaveAsOpen(false); }}><form className="dialog-form" onSubmit={(event) => { event.preventDefault(); void saveAsCopy(); }}><StatusBanner tone="info">新计划会沿用当前冻结事实和页面中的规划设置；原计划、正文、批准与导出记录都不会修改。</StatusBanner><label>新计划名称<Input autoFocus required maxLength={120} value={saveAsName} onChange={(event) => setSaveAsName(event.target.value)} /></label><label>新计划生成方式<select required value={saveAsApproach} onChange={(event) => setSaveAsApproach(event.target.value as FeedbackGenerationApproach)} disabled={actionBusy}><option value="" disabled>请选择生成方式</option><option value="restricted">受限反馈</option><option value="free">自由反馈</option></select><small>旧计划另存为时必须明确选择；生成方式会在首次生成后冻结。</small></label><div className="dialog-form__actions"><Button variant="ghost" onClick={discardWorkingCopy} disabled={actionBusy}>放弃页面修改</Button><Button variant="secondary" onClick={() => setSaveAsOpen(false)} disabled={actionBusy}>取消</Button><Button type="submit" disabled={actionBusy || !saveAsName.trim() || !saveAsApproach}>{actionBusy ? "正在另存…" : "另存为新计划"}</Button></div></form></Dialog>
+    <Dialog open={saveAsOpen} title="另存为新计划" onClose={() => { if (!actionBusy) setSaveAsOpen(false); }}><form className="dialog-form" onSubmit={(event) => { event.preventDefault(); void saveAsCopy(); }}><StatusBanner tone="info">新计划会沿用当前冻结事实和页面中的规划设置；原计划、正文、批准与导出记录都不会修改。</StatusBanner><label>新计划名称<Input autoFocus required maxLength={120} value={saveAsName} onChange={(event) => setSaveAsName(event.target.value)} /></label><div className="dialog-form__actions"><Button variant="ghost" onClick={discardWorkingCopy} disabled={actionBusy}>放弃页面修改</Button><Button variant="secondary" onClick={() => setSaveAsOpen(false)} disabled={actionBusy}>取消</Button><Button type="submit" disabled={actionBusy || !saveAsName.trim()}>{actionBusy ? "正在另存…" : "另存为新计划"}</Button></div></form></Dialog>
   </div>;
 }

@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
-import { exportSessionShortlistWord } from "@/services/bank-word";
+import { exportSessionShortlistPdf } from "@/services/bank-pdf";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ShortlistWordBodySchema = z
+const ShortlistPdfBodySchema = z
   .object({
     sessionId: z.string().trim().min(1, "sessionId 不能为空"),
     mode: z.enum(["teacher", "student"]),
@@ -17,13 +17,13 @@ export async function POST(req: Request) {
     if (!req.headers.get("content-type")?.includes("application/json")) {
       return new Response(null, { status: 415 });
     }
-    const parsed = ShortlistWordBodySchema.parse(await req.json().catch(() => null));
-    const docx = await exportSessionShortlistWord(parsed.sessionId, parsed.mode);
-    return new Response(new Uint8Array(docx), {
+    const parsed = ShortlistPdfBodySchema.parse(await req.json().catch(() => null));
+    const pdf = await exportSessionShortlistPdf(parsed.sessionId, parsed.mode);
+    return new Response(new Uint8Array(pdf), {
       headers: {
         "Content-Type":
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "Content-Disposition": `attachment; filename=shortlist-${parsed.mode}.docx`,
+          "application/pdf",
+        "Content-Disposition": `attachment; filename=shortlist-${parsed.mode}.pdf`,
         "Cache-Control": "no-store",
       },
     });

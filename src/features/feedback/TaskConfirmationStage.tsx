@@ -84,7 +84,6 @@ export function TaskConfirmationStage(props: Props) {
     <section className={styles.strategy}>
       <div className={styles.strategyHeading}><div><strong>{props.draft.mode === "group" ? "班级组默认反馈计划" : "本班默认反馈计划"}</strong><span>系统优先选择有推荐理由或本次测评材料的学生；没有推荐时默认全班。你手动修改后，后续材料不会覆盖选择。</span></div></div>
       <div className={styles.strategyRows}>
-        <label>生成方式<select value={props.draft.generationApproach} disabled={props.busy} onChange={(event) => props.onDraft({ generationApproach: event.target.value as FeedbackTaskDraftV2["generationApproach"] })}><option value="restricted">受限反馈</option><option value="free">自由反馈</option></select><small>{props.draft.generationApproach === "restricted" ? "先规划可披露内容，再由写作模型只依据这份受限输入成稿。" : "单阶段直接根据当前学生已冻结、已确认的材料成稿，仍执行程序核验。"}</small></label>
         <label>详略<SegmentedControl label="详略" value={props.draft.preferences.length} disabled={props.busy} onChange={(value) => props.onDraft({ preferences: { ...props.draft.preferences, length: value as FeedbackTaskDraftV2["preferences"]["length"] } })} items={[{ value: "inherit", label: "随家庭偏好" }, { value: "short", label: "简洁" }, { value: "standard", label: "标准" }, { value: "detailed", label: "详细" }]} /></label>
         <label>语气<SegmentedControl label="语气" value={props.draft.preferences.tone} disabled={props.busy} onChange={(value) => props.onDraft({ preferences: { ...props.draft.preferences, tone: value as FeedbackTaskDraftV2["preferences"]["tone"] } })} items={[{ value: "inherit", label: "随现有偏好" }, { value: "gentle", label: "温和" }, { value: "professional", label: "专业" }]} /></label>
         <label className={styles.requirement}>总体要求<Textarea rows={3} value={props.draft.outputRequirement} disabled={props.busy} onChange={(event) => props.onDraft({ outputRequirement: event.target.value })} /></label>
@@ -116,7 +115,7 @@ export function TaskConfirmationStage(props: Props) {
       })}
     </section>
 
-    <div className={styles.stickyPlanActions}><div><strong>{classUpdate ? `${selectedEntries.length} 个班级公共反馈` : `${selectedEntries.length} 个班、${selectedCount} 名学生`}</strong><span>先建立可恢复草稿；进入计划文档后会自动保存，确认无误再单独开始生成。</span></div><Button onClick={props.onStart} disabled={props.busy || !props.draft.displayName.trim() || (!classUpdate && selectedEntries.some((entry) => entry.studentIds.length === 0))}>{props.busy ? "正在建立计划…" : "建立可保存计划"}</Button></div>
+    <div className={styles.stickyPlanActions}><div><strong>{classUpdate ? `${selectedEntries.length} 个班级公共反馈` : `${selectedEntries.length} 个班、${selectedCount} 名学生`}</strong><span>先建立可恢复草稿；进入计划文档后会自动保存，确认无误后交给助教。</span></div><Button onClick={props.onStart} disabled={props.busy || !props.draft.displayName.trim() || (!classUpdate && selectedEntries.some((entry) => entry.studentIds.length === 0))}>{props.busy ? "正在建立计划…" : "建立可保存计划"}</Button></div>
 
     {studentTarget && <FeedbackPlanGenerationConfigDialog
       open

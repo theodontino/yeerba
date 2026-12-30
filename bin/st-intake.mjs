@@ -9,19 +9,19 @@ const formats={pdf:"application/pdf",docx:"application/vnd.openxmlformats-office
 const batchSkill = async () => (await readFile(new URL("../skills/yeerba-batch-intake/SKILL.md",import.meta.url),"utf8")).replace(/^---[\s\S]*?---\s*/, "");
 export const intakeTool={
   name:"student_track_intake",
-  description:"已作答扫描件只用 sheets + batchId + paths，勿用 import。批量收题与按小问核对。跨会话找题先用 find + query 统一查授权的正式题、未核候选和旧收件箱，翻页带 revision。将命中的 target 原样传给 inspect，核对原题、答案和缺口。inspect 按需另带 tool=preview 查看已授权题图，tool=review 看这道题的待核意见。限定单卷用 find + materialId + query。只有正式题可直接用 questionId 和 versionId。已授权目录或 WCG file-stage 已选附件直接 import，其他附件先放副本到 inbox。试卷与解析卷一起交。多卷先用 action=guide 读批量 Skill。默认 mode=self 由你整理。自己录入时用 action=desk、materialId、tool=help 取工具清单。教师指定本机千问时用 mode=qwen（兼容 agent）。用 answer 明确指定配套卷。程序主导的基础识别和旧派工已停用，每次都须先征得教师同意。status 不传编号查本次整批，take 领余题，submit 按 ticket 交回，release 归还，local 续跑，pause 暂停。只到教师待审。",
+  description:"找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理，教师指定千问用 mode=qwen。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。",
   inputSchema:{type:"object",additionalProperties:false,required:["action"],properties:{
     batchId:{type:"string",description:"已共享的收卷批次 ID。先用 grade_papers list 查看。"},
     action:{type:"string",enum:["guide","inbox","sheets","import","status","take","submit","release","local","pause","find","inspect","suggest","desk"]},
     suggestion:{type:"object",additionalProperties:false,required:["field","reason","proposedText"],description:"教师明确委托时，suggest 连同 target 提交待核意见，原题和答案不变。",properties:{
       field:{type:"string",enum:["stem","answer","diagram","tag"]},reason:{type:"string",minLength:1,maxLength:500},proposedText:{type:"string",minLength:1,maxLength:3000}
     }},
-    paths:{type:"array",minItems:1,maxItems:100,items:{type:"string"},description:"授权文件、文件夹（仅当前层）或交接目录中的相对路径，最多 100 份"},
+    paths:{type:"array",minItems:1,maxItems:100,items:{type:"string"},description:"授权文件、文件夹（仅当前层）或 inbox 交接目录中的相对路径，最多 100 份"},
     answer:{type:"string",description:"指定一份 PDF 原卷单独对应的解析卷"},
-    mode:{type:"string",enum:["qwen","agent","self"],description:"qwen 委托千问，self 由当前助教操作原件"},
+    mode:{type:"string",enum:["qwen","agent","self"],description:"self 用 desk 的 help 获取原件工具，qwen 委托本机千问。用 status 查进度。"},
     batch:{type:"boolean",description:"多卷分次提交时传 true；三套起自动提示批量 Skill。"},
     tool:{type:"string",enum:["help","paper","key","draft","preview","review","deliver"]},
-    params:{type:"object",description:"按 desk 的 help 返回的参数格式操作。保存时另传最新 revision。"},materialId:{type:"string"},ticket:{type:"string"},
+    params:{type:"object",description:"按 desk 的 help 返回的参数操作。review 可交 expected 和 groups，组内用 no、uses、dependsOn 表达顺序、材料和前问。保存时传最新 revision。"},materialId:{type:"string"},ticket:{type:"string"},
     query:{type:"string",description:"find 按小问找原题。空格同时满足，| 表示同组任选，? 优先，- 排除。例如：陌生氧还 离子方程式 ?酸性 -电极。未知学情请另核对。"},offset:{type:"integer",minimum:0},
     revision:{type:"string",description:"跨卷 find 翻页带上首次结果的 revision"},
     target:{type:"object",additionalProperties:false,required:["materialId","revision","no","part","ref"],description:"inspect 传回命中项的完整 target",properties:{
@@ -115,7 +115,7 @@ export async function handleIntake(args,request){
     return request("POST",{...args,operation:"work_question_intake"});
   }
   const mode=args.mode??"self";
-  if(mode==="local"||mode==="basic") throw new Error("原基础识别和按号派工已停用，每次均须先征得教师同意。");
+  if(mode==="local"||mode==="basic") throw new Error("此模式已移除，请用 self 或 qwen。");
   if(!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100||!["agent","qwen","self"].includes(mode))throw error();
   const files=new Set(),receipts=[];
   for(const [i,value] of args.paths.entries()){

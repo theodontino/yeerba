@@ -16,7 +16,10 @@ export function intakeCoverage(m:StoredMaterialPagesMeta):Coverage{
  for(const q of m.questions){
    const no=q.questionNo;
    const key=[q.sharedStemText,q.stemText,...q.options].join("").normalize("NFKC").replace(/\s/g,"").replace(/△/g,"Δ").replace(/[。，,]/g,"");
+   if([q.sharedStemText,q.stemText,...q.options].some(t=>t?.includes("\ufffd")))warn(no,"原文有未识别字符，核对原件");
+   if(q.sharedStemText?.includes("[待补前问 "))warn(no,"依赖的前问还没交回");
    if(!q.stemText.trim())warn(no,"缺题干");
+   if(q.wordLines && /\[(?:FORMULA|缺图)\]/.test([q.sharedStemText,q.stemText,...q.options].join("")))warn(no,"原文公式或嵌图待核");
    if(q.hasLeakMarkers)warn(no,"题面混入批注或答案");
    if(q.requiresManualCrop)warn(no,"裁图待复核");
    const brief=m.intake?.briefs?.[no];if(brief?.text)described++;
@@ -28,7 +31,7 @@ export function intakeCoverage(m:StoredMaterialPagesMeta):Coverage{
      else seen.set(key,no);
    }
    const pages=new Set(q.regions.map(r=>r.page??q.pageStart));
-   if(a&&!pages.size)warn(no,"无原题定位");
+   if(a&&!pages.size&&!q.wordLines)warn(no,"无原题定位");
    if(a?.catalog)for(const [p,v] of Object.entries(a.catalog)){
     if(p.startsWith("p")&&v.questions.includes(no)&&!v.answers.includes(no)&&!pages.has(Number(p.slice(1))))
       warn(no,"目录关联第 "+p.slice(1)+" 页，裁图未覆盖");

@@ -212,6 +212,7 @@ export async function findDuplicateQuestionCandidates(
   }
 
   const questions = await prisma.question.findMany({
+    where:{reviewState:"recorded"},
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       versions: { orderBy: { versionNumber: "desc" } },

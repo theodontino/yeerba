@@ -1,5 +1,3 @@
-import type { Session } from "./paper-sessions";
-import { blockProgramIntake } from "./intake-policy";
 import { paperTrace } from "./paper-trace";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -8,7 +6,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { setTimeout as sleep } from "node:timers/promises";
 import {
   DEFAULT_MODEL,
   intakeModelPath,
@@ -17,35 +14,16 @@ import {
 } from "./qwen-intake-runner";
 import type { PaperDesk } from "./paper-desk";
 
+type Receipt = Awaited<ReturnType<PaperDesk["call"]>>;
+type Session = {
+  role: "editor";
+  prompt: string;
+  tools: PaperDesk["tools"];
+  call: (name: string, args: Record<string, unknown>) => Promise<Receipt>;
+  done: () => boolean;
+};
+
 type Admission = "done" | "memory" | "empty-prefill";
-export function memoryAwareRunner(
-  run: (s: Session) => Promise<Admission>,
-  signal: AbortSignal,
-  coolDown = 30000,
-) {
-  let after = 0;
-  let lane = Promise.resolve();
-  async function admit(s: Session) {
-    signal.throwIfAborted();
-    while (after > Date.now())
-      await sleep(after - Date.now(), undefined, { signal });
-    if (s.done()) return "done";
-    const status = await run(s);
-    if (status !== "done") after = Date.now() + coolDown;
-    return status;
-  }
-  // Do not flood a saturated server. Reserve one recovery slot at a time,
-  // and retry only a rejected prompt which produced no tokens or tool writes.
-  return async (s: Session) => {
-    if ((await admit(s)) !== "empty-prefill") return;
-    const next = lane.then(() => admit(s));
-    lane = next.then(
-      () => {},
-      () => {},
-    );
-    await next;
-  };
-}
 
 // Supplied only by a local batch. No network caller or document chooses the queue.
 export interface PaperLane {
@@ -60,7 +38,6 @@ export async function runPaperAgent(
   materialId?: string,
   lane?: PaperLane,
 ) {
-  if (!desk.coordinator) blockProgramIntake();
   const cli = intakeModelPath();
   if (!cli) throw Error("本机千问不可用");
   const guide = await readFile(path.join(process.cwd(), "skills/st-question-bank/PAPER-AGENT.md"), "utf8");

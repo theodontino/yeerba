@@ -13,6 +13,8 @@ import { hasExcludedTag, verifyPinnedLessonActivities } from "./lesson-plan-serv
 type DB = PrismaClient | Prisma.TransactionClient;
 type Checked = Awaited<ReturnType<typeof verifyPinnedLessonActivities>>;
 type Pin = {questionId:string;versionId:string};
+export const isSubject=(subject:string,scope:string)=>subject===scope||
+  (subject==="化学" && scope==="chemistry")||(subject==="chemistry" && scope==="化学");
 const norm = (s:string)=>s.trim().normalize("NFKC").toLowerCase();
 // Assess just the selected versions. The lesson-plan verifier remains strict.
 // The catalog uses the same policy, but does not open every image on disk.
@@ -21,7 +23,7 @@ export async function assessPaper(
 ):Promise<PaperReview>{
   const selection=checked??await verifyPinnedLessonActivities(pins,{verificationMode:"teacher_only",excludedKnowledgeTags:[]},db);
   const versions=selection.versionMap;
-  const imports=await db.bankIntake.findMany({where:{questionId:{in:pins.map(p=>p.questionId)}},
+  const imports=await db.questionSourceAppearance.findMany({where:{origin:{in:["import","sheet"]},questionId:{in:pins.map(p=>p.questionId)}},
     select:{questionId:true,imagesJson:true,originalJson:inspectFiles}});
   const mappings=new Map(imports.map(i=>[i.questionId,{
     images:JSON.parse(i.imagesJson) as ImportedImage[],
@@ -56,7 +58,8 @@ export async function assessPaper(
       const a=assets.get(id);
       return a && !broken.has(id) && a.mimeType.startsWith("image/") && a.assetKind!=="response_crop";
     });
-    if(v.question.subject!==scope.subject||scope.level&&v.question.level!==scope.level) hard.add("subject_or_level");
+    if(v.sharedStemText?.includes("[待补前问 "))hard.add("missing_prompt");
+    if(!isSubject(v.question.subject,scope.subject)||scope.level&&v.question.level!==scope.level) hard.add("subject_or_level");
     if(scope.materialIds?.length&&!v.question.appearances.some(a=>scope.materialIds!.includes(a.materialId))) hard.add("outside_material_scope");
     if(hasExcludedTag(anns,versionId,scope.excludedKnowledgeTags)) hard.add("excluded_knowledge_tag");
     const prereqs=anns.filter(a=>a.dimension==="prerequisite_knowledge").map(a=>a.tag);

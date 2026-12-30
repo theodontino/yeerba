@@ -45,7 +45,7 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
     const { part, ref } = task;
     let kind = writingTask(task.text, !part && q.options.length >= 2);
     const anchored = (label: IntakeLabel) =>
-      label.part === part && !!label.evidence && task.text.includes(label.evidence);
+      label.part === part && !!label.evidence && task.text.includes(label.evidence.replace(/\u0000/g,"�"));
     const existing = context.labels.filter(anchored);
     const suggested = (context.suggested ?? []).filter(anchored);
     const terms = [...new Set([...existing, ...suggested].map((l) => l.tag))];
@@ -108,7 +108,8 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
       quote: task.text,
       answer: direct ? answer || null : null,
       parentAnswer: direct ? parentAnswer : undefined,
-      pages: [q.pageStart, q.pageEnd],
+      pages: q.wordLines ? undefined : [q.pageStart, q.pageEnd],
+      wordLines: q.wordLines,
       answerPages: q.answerPages,
       review,
       terms: terms.slice(0, 8),

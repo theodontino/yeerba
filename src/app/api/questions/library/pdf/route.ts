@@ -1,14 +1,14 @@
-import { bankWord } from "@/services/bank-word";
+import { bankPdf } from "@/services/bank-pdf";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 export async function POST(req: Request) {
   try {
     if (!req.headers.get("content-type")?.includes("application/json"))
       return new Response(null, { status: 415 });
-    return new Response(new Uint8Array(await bankWord(await req.json())), {
+    return new Response(new Uint8Array(await bankPdf(await req.json())), {
       headers: {
         "Content-Type":
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "Content-Disposition": "attachment; filename=practice.docx",
+          "application/pdf",
+        "Content-Disposition": "attachment; filename=practice.pdf",
         "Cache-Control": "no-store",
       },
     });

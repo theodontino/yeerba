@@ -141,12 +141,6 @@ export type FeedbackPlanBatchDraftPatch = z.infer<typeof FeedbackPlanBatchDraftP
 export type FeedbackPlanBatchRename = z.infer<typeof FeedbackPlanBatchRenameSchema>;
 
 export const FeedbackPlanBatchActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("start"), generationApproach: FeedbackGenerationApproachSchema.optional(), expectedPlanRevision: z.number().int().positive().optional() }),
-  z.object({ action: z.literal("pause") }),
-  z.object({ action: z.literal("continue") }),
-  z.object({ action: z.literal("force_stop") }),
-  z.object({ action: z.literal("retry") }),
-  z.object({ action: z.literal("retry_with_free") }),
   z.object({ action: z.literal("archive") }),
   z.object({ action: z.literal("unarchive") }),
   z.object({ action: z.literal("clone_draft"), displayName: FeedbackProjectNameSchema.optional(), generationApproach: FeedbackGenerationApproachSchema.optional() }),

@@ -134,7 +134,7 @@ export async function submitAgentFeedbackDrafts(input: {
   assertStudentPlanWritable(plan);
   if (plan.archivedAt) throw new ApiError("已归档反馈计划为只读，请先取消归档", 409, "conflict", false);
   if (normalizeStoredFeedbackGenerationApproach(plan.generationApproach) === "legacy") {
-    throw new ApiError("旧生成方式已退役；请另存为新计划并选择受限反馈或自由反馈", 409, "legacy_generation_retired", false);
+    throw new ApiError("旧计划仅保留历史，请另存新计划后交给助教", 409, "legacy_generation_retired", false);
   }
   const drafts = input.drafts.map((raw) => AgentFeedbackDraftSchema.safeParse(raw));
   const seen = new Set<string>();

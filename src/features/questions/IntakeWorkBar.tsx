@@ -9,6 +9,7 @@ type Status = IntakeProgress & { revision: string; batchActive: boolean };
 
 export function IntakeWorkBar({
   url,
+  nativeWord,
   revision,
   locked,
   shared,
@@ -16,6 +17,7 @@ export function IntakeWorkBar({
   select,
 }: {
   url: string;
+  nativeWord: boolean;
   revision: string;
   locked: boolean;
   shared: boolean;
@@ -140,7 +142,7 @@ export function IntakeWorkBar({
       </div>
       {work.archiveNote && <p>仅归档 · {work.archiveNote}</p>}
       {work.agentPaper && !work.archiveNote && <small>
-        已读原卷 {work.agentPaper.read} / {work.agentPaper.pages} 页 · 已交回 {total}{work.agentPaper.expected ? " / "+work.agentPaper.expected : ""} 题
+        {nativeWord ? (work.agentPaper.read ? "已读 Word 原文" : "待读 Word 原文") : "已读原卷 "+work.agentPaper.read+" / "+work.agentPaper.pages+" 页"} · 已交回 {total}{work.agentPaper.expected ? " / "+work.agentPaper.expected : ""} 题
         {!!work.agentPaper.missing.length && " · 待交齐 "+work.agentPaper.missing.join("、")}
       </small>}
       {error ? <p role="alert">{error}</p> : !running && work.message && <p role="status">{work.message}</p>}
@@ -205,7 +207,8 @@ type Matches = {
     review: string[];
     matchReasons?: string[];
     qualityFlags?: string[];
-    pages: number[];
+    pages?: number[];
+    wordLines?: [number,number];
   }[];
 };
 
@@ -295,7 +298,7 @@ function TaskLookup({
                 核对第 {t.no} 题 {t.part}　›
               </button>
               <span>
-                {t.kind} · 第 {t.pages[0]} 页起
+                {t.kind} · {t.wordLines ? "Word 第 "+t.wordLines.join("–")+" 段" : t.pages?.length ? "第 "+t.pages[0]+" 页起" : "核对原件"}
               </span>
               <div>{t.quote}</div>
               {t.matchReasons?.length ? <small>{t.matchReasons.join("　")}</small> : null}

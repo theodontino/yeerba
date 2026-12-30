@@ -227,7 +227,7 @@ export function generationProgress(items: Array<{ status: string }>) {
 export function assertLegacyFeedbackGenerationAvailable(generationApproach: unknown) {
   if (generationApproach === "legacy") {
     throw new ApiError(
-      "旧生成方式已退役；请另存为新计划并选择受限反馈或自由反馈",
+      "旧计划仅保留历史，请另存新计划后交给助教",
       409,
       "legacy_generation_retired",
       false,

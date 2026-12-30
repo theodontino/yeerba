@@ -6,6 +6,17 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.0.0-beta.6",
+    title: "统一题库和试题篮，精简 Mac 工作台",
+    changes: [
+      "同一题库可查待核题和已收录题。共用题干、前问和原卷位置随题保存。",
+      "选题列表与助教共用试题篮。摘问、整题可以一起选，查看固定卷存档保留当前选择。",
+      "保留助教自主录卷，删除按题号派工和基础识别。",
+      "反馈由助教起草，原有草稿、教师修改和历史记录继续保留。",
+      "试卷只导出 PDF，仍可导入 Word 原卷。",
+    ],
+  },
+  {
     version: "1.0.0-beta.5",
     title: "助教自主录卷与按设问选题",
     changes: [

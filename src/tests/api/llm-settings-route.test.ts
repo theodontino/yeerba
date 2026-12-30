@@ -9,7 +9,6 @@ import {
   saveLLMProfile,
   saveLLMRoleAssignments,
 } from "@/lib/llm-settings";
-import { roleAssignmentsRequestForEdition } from "@/features/system/useLLMConfiguration";
 
 let tempDir = "";
 
@@ -40,7 +39,6 @@ beforeEach(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "student-track-llm-route-"));
   vi.stubEnv("LLM_SETTINGS_PATH", path.join(tempDir, "settings.json"));
   vi.stubEnv("STUDENT_TRACK_DIAGNOSTICS_PATH", path.join(tempDir, "diagnostics", "failure-events.jsonl"));
-  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
 });
 
 afterEach(() => {
@@ -49,48 +47,20 @@ afterEach(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-describe("/api/settings/llm Core edition", () => {
-  it("masks the saved WCG role without modifying the settings file", async () => {
+describe("/api/settings/llm", () => {
+  it("reads the saved WCG role without modifying the settings file", async () => {
     const { review } = prepareProfiles();
-    vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "core");
 
     const response = await GET();
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body.roleAssignments.wecomExtractionProfileId).toBeNull();
+    expect(body.roleAssignments.wecomExtractionProfileId).toBe(review.id);
     expect(getLLMSettingsStore().roleAssignments.wecomExtractionProfileId).toBe(review.id);
   });
 
-  it("rejects an explicitly submitted WCG role with the unified feature response", async () => {
+  it("updates ordinary roles while preserving the existing WCG assignment", async () => {
     const { draft, review } = prepareProfiles();
-    const before = getLLMSettingsStore().roleAssignments;
-    vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "core");
-
-    const response = await PATCH(new NextRequest("http://localhost/api/settings/llm", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        roleAssignments: {
-          feedbackDraftProfileId: review.id,
-          feedbackReviewProfileId: draft.id,
-          wecomExtractionProfileId: null,
-        },
-      }),
-    }));
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toEqual({
-      error: "当前 Core 版未包含此功能",
-      code: "feature_unavailable",
-      retryable: false,
-    });
-    expect(getLLMSettingsStore().roleAssignments).toEqual(before);
-  });
-
-  it("updates ordinary roles while preserving the hidden WCG assignment", async () => {
-    const { draft, review } = prepareProfiles();
-    vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "core");
 
     const response = await PATCH(new NextRequest("http://localhost/api/settings/llm", {
       method: "PATCH",
@@ -109,24 +79,9 @@ describe("/api/settings/llm Core edition", () => {
     expect(body.roleAssignments).toEqual({
       feedbackDraftProfileId: review.id,
       feedbackReviewProfileId: draft.id,
-      wecomExtractionProfileId: null,
+      wecomExtractionProfileId: review.id,
     });
     expect(saved.roleAssignments.wecomExtractionProfileId).toBe(review.id);
-  });
-
-  it("omits the WCG role from the Core UI request payload", () => {
-    const roles = {
-      feedbackDraftProfileId: "draft-id",
-      feedbackReviewProfileId: "review-id",
-      wecomExtractionProfileId: "wecom-id",
-    };
-
-    expect(roleAssignmentsRequestForEdition(roles, false)).toEqual({
-      feedbackDraftProfileId: "draft-id",
-      feedbackReviewProfileId: "review-id",
-    });
-    expect(roleAssignmentsRequestForEdition(roles, false)).not.toHaveProperty("wecomExtractionProfileId");
-    expect(roleAssignmentsRequestForEdition(roles, true)).toEqual(roles);
   });
 
   it("returns a retryable diagnostic envelope without exposing the upstream response", async () => {

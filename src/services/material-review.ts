@@ -1,13 +1,15 @@
-import { blockProgramIntake } from "@/services/intake-policy";
+import {readMaterialMeta, recorded, saveMaterialQuestions} from "./source-questions";
+import {membership,groupIssue} from "@/lib/question-bank/question-groups";
 import { answerNumbers } from "@/lib/question-bank/intake-analysis";
 import { createHash } from "node:crypto";
 import { inspectSharedTask, searchSharedTasks, reviewKey } from "./shared-candidate-search";
 export {reviewKey} from "./shared-candidate-search";
 import { prisma } from "@/lib/prisma";
 import { collectionOp, reviewAction, selectionOp } from "@/lib/contracts/material-review";
-import { detectStudentAnswerLeakMarkers, type ParsedQuestionCandidate } from "@/lib/question-bank/paper-parser";
+import { detectStudentAnswerLeakMarkers } from "@/lib/question-bank/paper-parser";
 import { readQuestionAsset } from "./question-asset-storage";
 import {
+  hasIntakeSource,
   ingestSourceMaterial,
   parseStoredMaterialMeta,
   type StoredMaterialPagesMeta,
@@ -39,47 +41,9 @@ export async function companions(title: string, id: string) {
   return rows.filter((x) => titleKey(x.title) === key && /解析|答案|详解|教师版/.test(x.title)).slice(0, 20);
 }
 
-export function pairQuestions(base: ParsedQuestionCandidate[], solution: ParsedQuestionCandidate[]) {
-  const signature = (q: ParsedQuestionCandidate) =>
-    JSON.stringify([q.questionNo, clean(q.sharedStemText ?? ""), clean(q.stemText), q.options.map(clean)]);
-  if (
-    !base.length ||
-    base.length !== solution.length ||
-    new Set(base.map((q) => q.questionNo)).size !== base.length ||
-    base.some(
-      (q, i) =>
-        !q.stemText.trim() ||
-        signature(q) !== signature(solution[i]) ||
-        q.hasLeakMarkers ||
-        solution[i].hasLeakMarkers ||
-        q.requiresManualCrop ||
-        solution[i].requiresManualCrop,
-    )
-  )
-    throw new ServiceError("两份材料的题序、题干或选项不一致，已保留各自原件，请分别核对。", 409);
-  if (!solution.some((q) => q.answerText?.trim())) throw new ServiceError("未找到可对应的答案，暂不关联", 409);
-  return base.map((q, i) => {
-    const sol = solution[i];
-    if (!sol.answerText?.trim()) return q;
-    if (
-      (q.answerText && clean(q.answerText) !== clean(sol.answerText)) ||
-      (q.analysisText && clean(q.analysisText) !== clean(sol.analysisText ?? ""))
-    )
-      throw new ServiceError("已有答案不同，请保留原稿并人工核对", 409);
-    return {
-      ...q,
-      answerText: sol.answerText,
-      analysisText: sol.analysisText,
-      answerTop: sol.answerTop,
-      answerPages: sol.answerPages ?? ([sol.pageStart, sol.pageEnd] as [number, number]),
-      analysisStatus: sol.analysisStatus,
-      reviewRequired: true,
-    };
-  });
-}
-
 async function ensureParsed(row: Awaited<ReturnType<typeof load>>) {
   const prior = parseStoredMaterialMeta(row.pagesJson);
+  if (!prior.pageRasterAssetIds.length && hasIntakeSource(prior,row.mimeType)) return row;
   if (prior.pages.length && prior.pages.length === prior.pageRasterAssetIds.length)
     return row;
   if (row.mimeType !== "application/pdf") throw new ServiceError("当前仅支持继续识别已归档的 PDF", 400);
@@ -90,8 +54,6 @@ async function ensureParsed(row: Awaited<ReturnType<typeof load>>) {
   const parsed = await ingestSourceMaterial({
     title: row.title,
     mimeType: row.mimeType,
-    ensureRasters: true,
-    readWithQwen: true,
     buffer,
   });
   if (parsed.material.id !== row.id) throw stale();
@@ -109,7 +71,6 @@ export async function updateReview(id: string, raw: unknown) {
   let row = await load(id);
   if (reviewKey(row.pagesJson) !== input.revision) throw stale();
   if (input.action === "prepare") {
-    if (input.reader === "basic") blockProgramIntake();
     const old = parseStoredMaterialMeta(row.pagesJson);
     if (input.answerId && row.mimeType !== "application/pdf")
       throw new ServiceError("仅支持 PDF 解析卷配对", 400);
@@ -142,7 +103,7 @@ export async function updateReview(id: string, raw: unknown) {
     if (!result.count) throw stale();
     return { count: original.questions.length, revision: reviewKey(pagesJson) };
   }
-  const meta = parseStoredMaterialMeta(row.pagesJson);
+  const meta = await readMaterialMeta(row.pagesJson);
   const nos = validateNos(meta);
   if(input.action==="closeCheck"){
     if(!meta.review?.checks?.[input.index])throw stale();
@@ -167,14 +128,28 @@ export async function updateReview(id: string, raw: unknown) {
   } else if (input.action === "edit") {
     const saved = new Set(review.saved);
     const taken = await prisma.questionSourceAppearance.findMany({
-      where: { materialId: id },
+      where: { materialId: id,...recorded },
       select: { questionNo: true },
     });
     if (new Set(input.items.map((i) => i.questionNo)).size !== input.items.length)
       throw new ServiceError("同一题不能重复提交", 400);
-    for (const { focus, ...item } of input.items) {
+    for (const { focus, materials, ...item } of input.items) {
       const q = meta.questions.find((q) => q.questionNo === item.questionNo);
       if (!q || taken.some((t) => t.questionNo === item.questionNo)) throw stale();
+      const member=membership(meta.groups,item.questionNo);
+      if(member && item.sharedStemText!==undefined && item.sharedStemText!==q.sharedStemText)
+        throw new ServiceError("请在题组材料中更正共享内容",409);
+      if(materials?.length){
+        const group=meta.groups?.find(g=>g.id===member?.id);
+        if(!group||!member)throw stale();
+        for(const c of materials){
+          const part=group.context.find(p=>p.id===c.id&&member.uses.includes(p.id));
+          if(!part)throw stale();
+          if(part.text!==c.text)part.text=c.text;
+        }
+        const issue=groupIssue([group],meta.intake?.agentPaper?.expected??nos);
+        if(issue)throw new ServiceError(issue,400);
+      }
       if (
         detectStudentAnswerLeakMarkers(
           [focus, item.sharedStemText, item.stemText, ...item.options, item.answerText, item.analysisText].join(
@@ -236,12 +211,7 @@ export async function updateReview(id: string, raw: unknown) {
     review.excludeAgentSearch = !input.shared;
   }
   if (!review.shared) delete review.shareCrops;
-  const pagesJson = JSON.stringify({ ...meta, review });
-  const changed = await prisma.sourceMaterial.updateMany({
-    where: { id, pagesJson: row.pagesJson },
-    data: { pagesJson },
-  });
-  if (!changed.count) throw stale();
+  const pagesJson = await saveMaterialQuestions(row,{...meta,review},"teacher");
   return { count: nos.length, revision: reviewKey(pagesJson) };
 }
 
@@ -250,7 +220,7 @@ export async function updateReview(id: string, raw: unknown) {
 export async function submitSelection(raw: unknown) {
   const input = selectionOp.parse(raw);
   const row = await load(input.materialId),
-    meta = parseStoredMaterialMeta(row.pagesJson);
+    meta = await readMaterialMeta(row.pagesJson);
   const review = meta.review;
   if (!review?.shared) throw new ServiceError("该材料未向助教共享", 403);
   const pending = review.proposal;
@@ -271,7 +241,7 @@ export async function submitSelection(raw: unknown) {
   review.proposal = { items: input.items, fromRevision: input.revision };
   const changed = await prisma.sourceMaterial.updateMany({
     where: { id: row.id, pagesJson: row.pagesJson },
-    data: { pagesJson: JSON.stringify(meta) },
+    data: { pagesJson: JSON.stringify({...JSON.parse(row.pagesJson),review}) },
   });
   if (!changed.count) throw stale();
   return { state: "pending", count: input.items.length, deduplicated: false, materialId: row.id };
@@ -303,7 +273,7 @@ export async function readCollection(raw: unknown) {
     };
   }
   const row = await load(input.materialId),
-    meta = parseStoredMaterialMeta(row.pagesJson);
+    meta = await readMaterialMeta(row.pagesJson);
   if (!meta.review?.shared) throw new ServiceError("该材料未向助教共享", 403);
   if (input.revision && input.revision !== reviewKey(row.pagesJson)) throw stale();
   const byNo = new Map(meta.questions.map((q) => [q.questionNo, q]));
@@ -314,6 +284,7 @@ export async function readCollection(raw: unknown) {
     return {
       no,
       parts: answerNumbers(q),
+      group:membership(meta.groups,no),
       focus: meta.review?.focus?.[no],
       annotationPending: Boolean(meta.intake?.suggestions?.[no]),
       stem: q.stemText,

@@ -6,7 +6,6 @@ import type { FeedbackSections } from "@/lib/feedback-sections";
 import type { StudentRisk } from "@/services/student-risk-service";
 import { createHash } from "node:crypto";
 import { ApiError } from "@/lib/api-errors";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import { validateFeedbackPlanAttachments } from "@/services/feedback-attachment-service";
 import { averagePresent, effectiveScores, isRegularSession } from "@/lib/session-semantics";
 
@@ -542,7 +541,6 @@ export async function buildWeComDraftPackage(
   planId: string,
   options: { itemIds?: string[] } = {},
 ): Promise<WeComDraftPackageV1> {
-  assertProductCapability("wecomDraftExport");
   const plan = await prisma.feedbackPlan.findUnique({
     where: { id: planId },
     select: {

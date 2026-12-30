@@ -40,7 +40,7 @@ export async function patchFeedbackPlanItem(
   if (item.plan.archivedAt) throw new ApiError("已归档反馈计划为只读，请先取消归档", 409, "conflict", false);
   if (["approved", "exported"].includes(item.status)) throw new ApiError("已批准或已导出的反馈不可原位修改，请新建反馈计划", 409, "conflict", false);
   if (["queued", "generating", "pause_requested"].includes(item.status)) {
-    throw new ApiError("反馈正在生成，请刷新计划后重试", 409, "conflict", false);
+    throw new ApiError("旧任务已停止，请另存新计划后再修改", 409, "conflict", false);
   }
   if (patch.expectedItemRevision && patch.expectedItemRevision !== item.itemRevision) throw new ApiError("反馈计划条目已被其他操作更新", 409, "conflict", false);
   if (actor === "agent" && item.reviewMode === "teacher_edited") {

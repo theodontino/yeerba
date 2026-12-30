@@ -50,8 +50,8 @@
 | `/api/questions/capture` | `POST` |
 | `/api/questions/duplicates` | `GET`, `POST` |
 | `/api/questions/grading` | `GET`, `POST` |
+| `/api/questions/library/pdf` | `POST` |
 | `/api/questions/library` | `GET`, `POST` |
-| `/api/questions/library/word` | `POST` |
 | `/api/questions/materials/[id]` | `GET`, `POST` |
 | `/api/questions/materials` | `GET`, `POST` |
 | `/api/questions/matrix` | `GET` |
@@ -60,8 +60,8 @@
 | `/api/questions` | `GET` |
 | `/api/questions/selections/[id]` | `GET` |
 | `/api/questions/selections` | `GET`, `POST` |
+| `/api/questions/shortlist/pdf` | `POST` |
 | `/api/questions/shortlist` | `DELETE`, `GET`, `POST` |
-| `/api/questions/shortlist/word` | `POST` |
 | `/api/quick-score` | `GET`, `POST` |
 | `/api/recordings/[id]/process` | `POST` |
 | `/api/recordings/[id]` | `GET` |

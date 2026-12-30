@@ -5,11 +5,9 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { sqliteFileUrl } from "../src/lib/sqlite-file-url";
 import { createDatabaseBackup, restoreDatabaseBackup, verifyDatabaseBackup } from "../src/services/database-backup-service";
 
-const WINDOWS_WORKER_TEMP_ENV = "STUDENT_TRACK_INTERNAL_UPGRADE_TEMP";
 const TEMPORARY_DIRECTORY_PREFIX = "student-track-upgrade-";
 
 // These tables contain business evidence or audit text. Foreign-key columns
@@ -939,51 +937,12 @@ async function verifyUpgrade(temporaryDirectory: string) {
   console.log("数据库升级验证通过：全新迁移链、固定合成旧库和固定 1.2.9/1.2.10/beta.3 反馈库、评分版本升级及备份恢复通过完整性检查；未读取真实教学数据库。");
 }
 
-function checkedWorkerDirectory(value: string) {
-  const resolved = path.resolve(value);
-  const temporaryRoot = path.resolve(os.tmpdir());
-  const relative = path.relative(temporaryRoot, resolved);
-  if (
-    !path.basename(resolved).startsWith(TEMPORARY_DIRECTORY_PREFIX)
-    || relative.startsWith("..")
-    || path.isAbsolute(relative)
-  ) {
-    throw new Error(`Windows 数据库验证临时目录无效：${resolved}`);
-  }
-  return resolved;
-}
-
 async function main() {
-  const workerDirectory = process.env[WINDOWS_WORKER_TEMP_ENV]?.trim();
-  if (process.platform === "win32" && !workerDirectory) {
-    const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
-    try {
-      const worker = spawnSync(process.execPath, [
-        "--import",
-        "tsx",
-        fileURLToPath(import.meta.url),
-      ], {
-        cwd: process.cwd(),
-        env: { ...process.env, [WINDOWS_WORKER_TEMP_ENV]: temporaryDirectory },
-        stdio: "inherit",
-      });
-      if (worker.error) throw worker.error;
-      if (worker.status !== 0) process.exitCode = worker.status ?? 1;
-    } finally {
-      await rm(temporaryDirectory, { recursive: true, force: true });
-    }
-    return;
-  }
-
-  const temporaryDirectory = workerDirectory
-    ? checkedWorkerDirectory(workerDirectory)
-    : await mkdtemp(path.join(os.tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
+  const directory = await mkdtemp(path.join(os.tmpdir(), TEMPORARY_DIRECTORY_PREFIX));
   try {
-    await verifyUpgrade(temporaryDirectory);
+    await verifyUpgrade(directory);
   } finally {
-    if (!workerDirectory) {
-      await rm(temporaryDirectory, { recursive: true, force: true });
-    }
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

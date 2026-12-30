@@ -37,11 +37,6 @@ if [ -z "$node_root" ]; then
 fi
 student_track_assert_portable_node "$node_root"
 
-if [ "${STUDENT_TRACK_EDITION:-}" != "full" ]; then
-  echo "离线包只能从 STUDENT_TRACK_EDITION=full 的生产构建创建。" >&2
-  exit 1
-fi
-
 for required_path in \
   "$project_root/package.json" \
   "$project_root/node_modules" \

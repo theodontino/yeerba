@@ -29,7 +29,7 @@ type Annotation = { id: string; dimension: string; tag: string; description: str
 type Item = {
   id: string;
   title?: string;
-  sourceKind?:string;
+  sourceKind?:string; origin?:string; materialId?:string; reviewState?:string;
   pdf?:boolean; processed?:boolean; candidates?:number; saved?:number;
   paired?:string|null;sharedWithAgent?:boolean;agentCanSearch?:boolean;pendingSelection?:boolean;captured?:number;
   no?: string;
@@ -123,6 +123,7 @@ function QuestionCard({ basket,onTag,onSimilar,refresh,item, pickedVersion, onTo
         <FileText size={13} aria-hidden="true" /><span>{item.title ?? "手动录入"}{item.no ? ` · 第 ${item.no} 题` : ""}</span>
         {item.versionNumber !== undefined && <span className={styles.tag}>v{item.versionNumber}</span>}
       </div>
+      {item.reviewState==="unreviewed"&&<span className={styles.tag}>待核对</span>}
       {status && <span className={styles.state} data-tone={status.usable ? "ready" : "pending"} title={status.reasons.map((reason) => catalogReasons[reason] ?? reason).join(" · ") || "当前教学范围可用"}>
         {status.usable && <CircleCheck size={12} aria-hidden="true" />}{status.usable ? "范围可用" : status.reviewable ? "可组卷 · 出卷时核对" : "需先修正"}
       </span>}
@@ -176,7 +177,7 @@ function QuestionCard({ basket,onTag,onSimilar,refresh,item, pickedVersion, onTo
     <footer className={styles.questionFoot}>
       <button type="button" className={styles.quiet} onClick={onSimilar}>找相似题</button>
       <button type="button" className={styles.quiet} onClick={onEvidence}><ListChecks size={14} aria-hidden="true" />版本与作答证据</button>
-      <button type="button" className={pickedVersion ? styles.button : styles.primary} disabled={!item.version && !pickedVersion} aria-pressed={Boolean(pickedVersion)} onClick={onToggle}>
+      <button type="button" className={pickedVersion ? styles.button : styles.primary} disabled={busy||(!item.version && !pickedVersion)} aria-pressed={Boolean(pickedVersion)} onClick={onToggle}>
         {pickedVersion ? <Check size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}{pickedVersion && pickedVersion !== item.version ? "已选固定版本" : pickedVersion ? "已加入题篮" : "加入题篮"}
       </button>
     </footer>
@@ -189,6 +190,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const [view, setView] = useState<LibraryView>(starting.view);
   const [maintenanceView, setMaintenanceView] = useState<MaintenanceView>(starting.materials?"materials":"pending");
   const [maintenanceSearch, setMaintenanceSearch] = useState(starting.materialSearch);
+  const [focusQuestion,setFocusQuestion]=useState<{id:string;no?:string}>();
   const [reviewMaterialId, setReviewMaterialId] = useState<string | null>(starting.material);
   const reviewDirty=useRef(false);
   const stopBatch=useRef(false);
@@ -202,11 +204,25 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const [response, setResponse] = useState<RequestState>();
   const [tick, setTick] = useState(0);
   const store=useTray();
-  const {picked:basket,setPicked:setBasket}=store;
+  // Document links and bulk tagging apply to whole, recorded versions only.
+  const basket=store.tray.items.filter(p=>!p.candidateRef&&!p.part);
+  const whole=new Map(store.tray.items.filter(p=>!p.part).map(p=>[p.questionId,p]));
+  async function addWhole(questions:{questionId:string;versionId:string}[]){
+    const picks=questions.filter(p=>!whole.has(p.questionId)).map(({questionId,versionId})=>({questionId,versionId}));
+    if(!picks.length){setMessage("这些整题已经在试题篮中。");return}
+    const added=await store.change({action:"add",picks});
+    if(added)setMessage("新增 "+(added.basket.items.length-store.tray.items.length)+" 道，试题篮共 "+added.basket.items.length+" 道。");
+    return added;
+  }
+  function toggle(item:Item){
+    const row=whole.get(item.id);
+    if(row)void store.change({action:"arrange",order:store.tray.items.filter(i=>i.key!==row.key).map(i=>i.key)});
+    else if(item.version)void addWhole([{questionId:item.id,versionId:item.version}]);
+  }
   const [showTray,setShowTray]=useState(()=>new URLSearchParams(initialQuery).has("tray"));
   function openTray(){setShowTray(true)}
   function generated(id:string){setShowTray(false);compose(id)}
-  const [basketDisplay, setBasketDisplay] = useState<"auto" | "open" | "closed">(starting.requestedBasket || starting.requestedPaper ? "open" : "auto");
+  const [basketDisplay, setBasketDisplay] = useState<"open" | "closed">(starting.requestedBasket || starting.requestedPaper ? "open" : "closed");
   const [editing, setEditing] = useState<Item>();
   const [evidenceId, setEvidenceId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -257,6 +273,13 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
 
   useEffect(() => { if (editing) editHeading.current?.focus(); }, [editing]);
 
+  function editQuestion(item:Item){
+    if(item.reviewState==="unreviewed" && item.origin==="sheet" && item.materialId){
+      setFocusQuestion({id:item.materialId,no:item.no});
+      setView("maintenance");setMaintenanceView("materials");setReviewMaterialId(item.materialId);return;
+    }
+    setEditing(item);
+  }
   function refresh() { setTick((value) => value + 1); }
   function leaveReview(){
     if(busy || (reviewDirty.current&&!window.confirm("放弃尚未保存的修改？")))return false;
@@ -284,7 +307,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         options: String(form.get("options")).split("\n").filter((line) => line.trim()),
       }) });
       setEditing(undefined);
-      setMessage(action === "save" ? "草稿已保留在待修复区" : "已保存到正式题库");
+      setMessage(action === "save" ? "已保存新版本，仍待核对" : "已保存到题库");
       refresh();
     });
   }
@@ -389,12 +412,9 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
     {composer&&<PaperEditor entry={composer} basket={store.tray.items} onClose={()=>{compose("");refresh();void store.refresh()}}/>}
     <div className={styles.trayAccess}><TrayTools store={store} show={showTray} generate={generated} start={openTray} closed={()=>setShowTray(false)}/></div>
     <QuestionAreaHeader view={view} matrixHref={starting.matrixHref} onViewChange={changeView} actions={maintenance ? <>
-      {process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION==="full" && (
         <div role="group" aria-label="试卷录入方式" className={styles.intakeReader}>
           <span title="由千问阅读原件、自主组织并交回候选">千问自主录卷</span>
-          <button type="button" disabled title="基础识别和按题号派工已停用，每次开启前须单独征得教师同意">基础与程序派工 · 已锁定</button>
         </div>
-      )}
       <label className={styles.button}><Upload size={14} aria-hidden="true" />导入试卷、讲义或网页<input className="sr-only" type="file" multiple accept=".webarchive,.docx,.pdf,.png,.jpg,.jpeg,.webp" disabled={busy} onChange={(event) => {
         void upload(Array.from(event.target.files??[]));
         event.target.value = "";
@@ -403,10 +423,10 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
     </> : <>
       <button type="button" className={styles.button} onClick={()=>compose("list")}>我的题集</button>
       <button type="button" className={styles.primary} onClick={()=>store.tray.items.length?openTray():compose("new")}>{store.tray.items.length?"生成可编辑试卷":"开始组卷"}</button>
-      <button type="button" className={styles.button} aria-controls="independent-paper-basket" onClick={() => {
+      <button type="button" className={styles.button} aria-expanded={basketDisplay==="open"} aria-controls={basketDisplay==="open"?"independent-paper-basket":undefined} onClick={() => {
         if (view !== "browse" || editing) { changeView("browse"); setBasketDisplay("open"); }
         else setBasketDisplay((value) => value === "open" ? "closed" : "open");
-      }}><ShoppingBasket size={15} aria-hidden="true" />原题快选 <span className={styles.tag}>{basket.length}</span></button>
+      }}><ShoppingBasket size={15} aria-hidden="true" />固定卷存档</button>
     </>} />
     {batch&&<div className={styles.materialLine} role="status">{batch}<button type="button" className={styles.button} onClick={()=>{stopBatch.current=true}}>处理完这份暂停</button></div>}
     {message && <p role="status" className={styles.notice}>{message}</p>}
@@ -423,7 +443,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       <div className={styles.buttonRow}>
         <button type="button" className={styles.button} onClick={() => setEditing(undefined)} disabled={busy}>取消</button>
         {editing.revision !== undefined && <button type="submit" className={styles.button} name="action" value="save" disabled={busy}>保存草稿</button>}
-        <button type="submit" className={styles.primary} name="action" value={!editing.id ? "new" : editing.version ? "revise" : "publish"} disabled={busy}>{editing.revision !== undefined ? "确认已核对，转入正式题库" : "保存题目"}</button>
+        <button type="submit" className={styles.primary} name="action" value={!editing.id ? "new" : editing.revision!==undefined ? "publish" : "revise"} disabled={busy}>{editing.revision !== undefined ? "保存并标记已核对" : "保存题目"}</button>
       </div>
     </form>}
     {!editing && view === "assets" && (error ? failed : <PaperCatalogOverview summary={catalogSummary} onSelect={(knowledge, capability) => {
@@ -439,49 +459,34 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
           <BankPlanning items={basket} refresh={refresh}/>
           <NetworkFilters filter={scope.network??{}} epoch={tick} refresh={refresh} apply={network=>changeScope({...scope,network:Object.keys(network).length?network:undefined})}/>
           <div className={styles.resultBar}><h2>选题结果</h2>
-            {!!data?.items.length&&<button type="button" className={styles.button} onClick={()=>{
-              const picks=new Map(basket.map(row=>[row.questionId,row]));
-              for(const item of data.items)if(item.version&&!picks.has(item.id)&&picks.size<100)
-                picks.set(item.id,{questionId:item.id,versionId:item.version,versionNumber:item.versionNumber,stem:[item.shared,item.stem].filter(Boolean).join("\n")});
-              setBasket([...picks.values()]);setBasketDisplay("open");setMessage("本页新增 "+(picks.size-basket.length)+" 题，已保留原题篮顺序。");
-            }}>加入本页全部题目</button>}
+            {!!data?.items.length&&<button type="button" disabled={store.busy} className={styles.button}
+              onClick={()=>void addWhole(data.items.flatMap(item=>item.version?[{questionId:item.id,versionId:item.version}]:[]))}>加入本页全部题目</button>}
             <p>{data ? `${data.total.toLocaleString("zh-CN")} 道题` : ""}</p></div>
           {!maintenance && <>{loading}{failed}
             {data && data.items.length === 0 && <div className={`${styles.question} ${styles.empty}`}><BookOpen size={23} aria-hidden="true" /><strong>{offset ? "这一页已无题目" : "当前范围没有题目"}</strong><p>{offset ? "返回第一页查看筛选结果" : "试试调整搜索或教学筛选"}</p>{offset > 0 && <button className={styles.button} type="button" onClick={() => setOffset(0)}>返回第一页</button>}</div>}
             {data?.items.map((item) => <QuestionCard basket={basket} refresh={refresh} onSimilar={()=>changeScope({...scope,network:{...scope.network,similarTo:item.id}})}
               onVerified={() => { setMessage("本版先备与图意已核实"); refresh(); }}
-              onTag={t=>{const network=toggleTerm(scope.network??{},t);if((network.terms?.length??0)<=12)changeScope({...scope,network})}} key={`${item.id}:${item.version ?? ""}`} item={item} busy={busy} pickedVersion={basket.find((pick) => pick.questionId === item.id)?.versionId}
-              onToggle={() => {
-                setBasket((current) => current.some((pick) => pick.questionId === item.id) ? current.filter((pick) => pick.questionId !== item.id) : item.version ? [...current, {
-                  questionId: item.id, versionId: item.version, versionNumber: item.versionNumber,
-                  stem: [item.shared, item.stem].filter(Boolean).join("\n"),
-                  scopeWarnings: item.catalog?.reasons.map((reason) => catalogReasons[reason] ?? reason),
-                }] : current);
-                if (basketDisplay === "closed") setBasketDisplay("auto");
-              }} onEvidence={() => setEvidenceId(item.id)} onEdit={() => setEditing(item)} onConfirmTag={(id, secret) => { void confirmAnnotation(item.id, id, secret); }} />)}
+              onTag={t=>{const network=toggleTerm(scope.network??{},t);if((network.terms?.length??0)<=12)changeScope({...scope,network})}} key={`${item.id}:${item.version ?? ""}`} item={item} busy={busy||store.busy} pickedVersion={whole.get(item.id)?.versionId}
+              onToggle={()=>toggle(item)} onEvidence={() => setEvidenceId(item.id)} onEdit={() => editQuestion(item)} onConfirmTag={(id, secret) => { void confirmAnnotation(item.id, id, secret); }} />)}
             {paging}
           </>}
         </section>
-        <aside className={styles.basketColumn} aria-label="独立组卷">
-          <button type="button" className={styles.trayLink} onClick={openTray}>试题篮 · {store.tray.items.length} 题　筛选与生成 →</button>
-          <IndependentPaperPanel items={basket} setItems={setBasket} catalogScope={scope} initialBasket={starting.requestedBasket} initialPaper={starting.requestedPaper} onClose={() => setBasketDisplay("closed")} />
-        </aside>
+        {basketDisplay==="open"&&<aside className={styles.basketColumn} aria-label="固定原题卷">
+          <IndependentPaperPanel items={basket.length===store.tray.items.length?basket:[]} mixed={basket.length!==store.tray.items.length} catalogScope={scope} initialBasket={starting.requestedBasket} initialPaper={starting.requestedPaper} onClose={() => setBasketDisplay("closed")} />
+        </aside>}
       </div>
     </div>
     {!editing && maintenance && (reviewMaterialId ? <QuestionIntakeReview onTray={async target=>{
        const result=await store.change({action:"add",picks:[{target}]});
        if(result)openTray();
-     }} reader={reader} initialTask={starting.check?.materialId===reviewMaterialId?starting.check:undefined} onBrowse={()=>{if(!leaveReview())return;changeScope({...initialPaperCatalogFilter,materialIds:[reviewMaterialId]});changeView("browse")}} key={reviewMaterialId} materialId={reviewMaterialId} onDirty={dirty=>{reviewDirty.current=dirty}} onClose={() => {setReviewMaterialId(null);setMessage("")}} onCaptured={refresh}
+     }} reader={reader} initialNo={focusQuestion?.id===reviewMaterialId?focusQuestion.no:undefined} initialTask={starting.check?.materialId===reviewMaterialId?starting.check:undefined} onBrowse={()=>{if(!leaveReview())return;changeScope({...initialPaperCatalogFilter,materialIds:[reviewMaterialId]});changeView("browse")}} key={reviewMaterialId} materialId={reviewMaterialId} onDirty={dirty=>{reviewDirty.current=dirty}} onClose={() => {setReviewMaterialId(null);setMessage("")}} onCaptured={refresh}
         onPick={items=>{
           if(!leaveReview())return;
-          const picks=new Map(basket.map(item=>[item.questionId,item]));
-          for(const item of items)if(!picks.has(item.questionId))picks.set(item.questionId,item);
-          setBasket([...picks.values()]);changeView("browse");setBasketDisplay("open");
-          setMessage("按题序加入 "+(picks.size-basket.length)+" 道已收题，保留题篮中已选的版本。正式组卷仍需核验。");
+          void addWhole(items).then(result=>{if(result){changeView("browse");openTray()}});
         }}/> : <section className={styles.maintenance} aria-label="题库维护">
       <div className={styles.maintenanceTabs}>
         {(["pending", "materials"] as const).map((id) => <button key={id} type="button" className={styles.button} aria-pressed={maintenanceView === id} onClick={() => { setMaintenanceView(id); setMaintenanceSearch(""); setMaintenanceOffset(0); }}>
-          {id === "pending" ? "待修复" : "来源材料"}{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2] !== undefined && <span className={styles.tag}>{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2]}</span>}
+          {id === "pending" ? "待核对" : "来源材料"}{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2] !== undefined && <span className={styles.tag}>{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2]}</span>}
         </button>)}
       </div>
       <WcgPaperPicker reader={reader} finish={(results,notice)=>{
@@ -498,7 +503,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
       {data?.items.length === 0 && <div className={styles.empty}>当前没有{maintenanceView === "pending" ? "待修复题目" : "来源材料"}</div>}
       {data?.items.map((item) => <article key={item.id} className={styles.question}>
         <header className={styles.questionTop}><div className={styles.questionSource}><FileText size={15} aria-hidden="true" /><span>{item.title || "未命名材料"}{item.no ? ` · 第 ${item.no} 题` : ""}</span></div>
-          {maintenanceView === "materials" && <span className={styles.tag}>{item.pageCount ? `${item.pageCount} 页` : "页数未知"}</span>}
+          {maintenanceView === "materials" && <span className={styles.tag}>{item.sourceKind==="docx" ? "Word 原件" : item.pageCount ? `${item.pageCount} 页` : "页数未知"}</span>}
         </header>
         {maintenanceView==="materials"&&item.pdf&&<div className={styles.materialLine}>
            <strong>{item.candidates?item.candidates+" 道候选":item.processed?"需要人工定位":"原件已归档"}</strong>
@@ -520,7 +525,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         <footer className={styles.questionFoot}>
           {maintenanceView==="materials"&&item.sourceKind==="webarchive"&&<button className={styles.primary} onClick={()=>compose("web:"+item.id)}>编辑为试卷</button>}
           {item.fileAssetId ? <a className={styles.quiet} href={asset(item.fileAssetId)} target="_blank" rel="noreferrer">查看原件</a> : <span />}
-          {maintenanceView === "materials" && item.sourceKind==="webarchive" ? <button className={styles.button} onClick={()=>{setMaintenanceView("pending");setMaintenanceOffset(0);setMaintenanceSearch(item.title??"")}}>核对网页摘录</button> : maintenanceView === "materials" ? <button type="button" className={styles.primary} disabled={busy} onClick={() => setReviewMaterialId(item.id)}>核对收题候选</button> : <button type="button" className={styles.primary} onClick={() => setEditing(item)}><Pencil size={13} aria-hidden="true" />修复题目</button>}
+          {maintenanceView === "materials" && item.sourceKind==="webarchive" ? <button className={styles.button} onClick={()=>{setMaintenanceView("pending");setMaintenanceOffset(0);setMaintenanceSearch(item.title??"")}}>核对网页摘录</button> : maintenanceView === "materials" ? <button type="button" className={styles.primary} disabled={busy} onClick={() => setReviewMaterialId(item.id)}>核对收题候选</button> : <button type="button" className={styles.primary} onClick={() => editQuestion(item)}><Pencil size={13} aria-hidden="true" />修复题目</button>}
         </footer>
       </article>)}
       {paging}

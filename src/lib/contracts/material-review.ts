@@ -6,7 +6,8 @@ export const candidateEdit = z.strictObject({
   questionNo: id,
   focus: z.string().trim().max(160).optional(),
   stemText: z.string().trim().min(1).max(10000),
-  sharedStemText: z.string().trim().max(10000).nullable().optional(),
+  sharedStemText: z.string().trim().nullable().optional(),
+  materials:z.array(z.strictObject({id,text:z.string().trim().min(1)})).optional(),
   options: z.array(z.string().trim().max(2000)).max(20),
   answerText: z.string().trim().max(10000).nullable(),
   analysisText: z.string().trim().max(20000).nullable(),
@@ -45,7 +46,7 @@ export type MaterialReview = {
 export const reviewAction = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("decide"), adopt: z.boolean(), revision }),
   z.strictObject({ action: z.literal("closeCheck"), index:z.int().nonnegative(), revision }),
-  z.strictObject({ action: z.literal("prepare"), revision, answerId: id.optional(), reader: z.enum(["qwen","basic"]).optional() }),
+  z.strictObject({ action: z.literal("prepare"), revision, answerId: id.optional(), reader: z.literal("qwen").optional() }),
   z.strictObject({ action: z.literal("edit"), revision, items: z.array(candidateEdit).min(1).max(100) }),
   z.strictObject({ action: z.literal("share"), revision, shared: z.boolean(), shareCrops: z.boolean().optional() }),
   z.strictObject({ action: z.literal("sequence"), revision, sequence: z.array(id).min(1).max(200) }),
@@ -69,7 +70,7 @@ export type TaskSuggestion = z.infer<typeof taskSuggestion>;
 export const collectionOp = z.strictObject({
   operation: z.literal("get_question_collection"),
   search: id.optional(),
-  query: z.string().trim().min(1).max(100).optional().describe("在已授权的题库中统一查正式题、材料候选与旧收件箱，按设问返回。空格同时满足，| 任选，? 优先，- 排除。可用 materialId 限定单卷。"),
+  query: z.string().trim().min(1).max(100).optional().describe("在已授权题库中按设问检索，待核题也有稳定的 questionId 和 versionId。空格同时满足，| 任选，? 优先，- 排除。可用 materialId 限定单卷。"),
   tool: z.enum(["preview","review"]).optional().describe("仅在核对 target 时按需取已授权单题裁图或待核建议"),
   target: sharedTaskTarget.optional().describe("原样传回一条命中的 target，按当前授权范围及来源版本核对该问"),
   revision: revision.optional(),

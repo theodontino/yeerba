@@ -6,7 +6,7 @@ import { canonicalSha256 } from "@/services/evaluation/canonical-hash";
 import { assessPaper } from "./paper-review";
 import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
 import type { PaperReview } from "@/lib/contracts/paper-catalog";
-import { renderBankDocument } from "./bank-word";
+import { renderBankDocument } from "./bank-pdf";
 import { ServiceError } from "./service-error";
 
 const id=z.string().trim().min(1).max(200);
@@ -144,7 +144,7 @@ export async function readIndependentPaper(db:DB,revisionId:string) {
   if(basket.contentHash!==paper.basketContentHash)throw new ServiceError("正式试卷冻结内容失效",409);
   return {paper,basket:viewBasket(basket)};
 }
-export async function exportIndependentPaper(raw:unknown,actor:Actor,format:"docx"|"pdf"="docx") {
+export async function exportIndependentPaper(raw:unknown,actor:Actor) {
   assertTeacher(actor);
   const p=z.strictObject({paperRevisionId:id,expectedContentHash:hash,mode:z.enum(["teacher","student"])}).parse(raw);
   const paper=await prisma.paperSetRevision.findFirst({where:{id:p.paperRevisionId,ownerKey:OWNER}});
@@ -152,7 +152,7 @@ export async function exportIndependentPaper(raw:unknown,actor:Actor,format:"doc
   const basket=await loadBasket(prisma,paper.basketRevisionId);
   if(basket.contentHash!==paper.basketContentHash)throw new ServiceError("正式试卷冻结内容失效",409);
   const review=await verifyBasket(prisma,basket,paper.title);
-  const document=await renderBankDocument({mode:p.mode,paperTitle:paper.title,targets:basket.items.map(i=>({questionId:i.questionId,versionId:i.versionId}))},format,review);
+  const document=await renderBankDocument({mode:p.mode,paperTitle:paper.title,targets:basket.items.map(i=>({questionId:i.questionId,versionId:i.versionId}))},review);
   const rechecked=await loadBasket(prisma,paper.basketRevisionId);
   if(rechecked.contentHash!==paper.basketContentHash)throw new ServiceError("导出期间冻结内容发生变化",409);
   await verifyBasket(prisma,rechecked,paper.title);

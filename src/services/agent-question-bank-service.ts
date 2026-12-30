@@ -1,6 +1,7 @@
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { decodeBase64Strict } from "@/lib/question-bank/route-helpers";
+import {pendingTarget,inspectSharedTask} from "./shared-candidate-search";
 import { prisma } from "@/lib/prisma";
 import {
   StudentAnswerLeakError,
@@ -136,7 +137,6 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           decodeBase64Strict(item, `pageImagesBase64[${idx}]`),
         );
         const result = await ingestSourceMaterial({
-          readWithQwen:true, ensureRasters:true,
           title: input.title,
           sourceKind: input.sourceKind,
           mimeType: input.mimeType,
@@ -332,6 +332,17 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       }
 
       case "get_question_detail": {
+        const target=await pendingTarget(prisma,input.questionId);
+        if(target){
+          const item=await inspectSharedTask(target,prisma);
+          if(item.questionId!==input.questionId)throw new ServiceError("题目已更新，请重新检索",409);
+          if(input.includeAnswerAnalysis!==true){
+            item.original.answer=null;item.original.analysis=null;
+            item.task.answer=null;item.task.parentAnswer=undefined;
+            item.task.annotations=[];
+          }
+          return completed(input.operation,item,["get_question_collection","paper_draft"]);
+        }
         const detail = await getQuestionDetail(input.questionId, {
           detailLevel: input.detailLevel,
           includeResponses: input.includeResponses,

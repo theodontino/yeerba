@@ -106,9 +106,6 @@ function resultEnvelope(transferId: string, revision: number, stepSessionId: str
 }
 
 beforeEach(async () => {
-  // Exercise the Full integration explicitly even when CI defaults to Core.
-  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
-  vi.stubEnv("STUDENT_TRACK_EDITION", "full");
   fixture = await createFixture();
 });
 

@@ -183,9 +183,6 @@ jobs:
     if: needs.classify.result == 'success' && needs.classify.outputs.run_l1 == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    env:
-      STUDENT_TRACK_EDITION: full
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: full
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -197,7 +194,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install python-docx==1.2.0 Pillow==11.3.0
+      - run: python -m pip install Pillow==11.3.0
       - run: npm test -- --reporter=dot
         env:
           DATABASE_URL: file:${{ runner.temp }}/student-track-unit.db
@@ -243,8 +240,6 @@ jobs:
     timeout-minutes: 12
     env:
       NODE_OPTIONS: --max-old-space-size=4096
-      STUDENT_TRACK_EDITION: full
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: full
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -356,8 +351,6 @@ jobs:
     timeout-minutes: 45
     env:
       NODE_OPTIONS: --max-old-space-size=4096
-      STUDENT_TRACK_EDITION: full
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: full
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

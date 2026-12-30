@@ -1,3 +1,5 @@
+import {saveMaterialQuestions,readMaterialMeta} from "@/services/source-questions";
+import {importQuestion} from "@/services/import-question";
 import { createServer } from "node:http";
 import { linkedTask, locateTask, taskOffset } from "@/lib/question-bank/candidate-link";
 import { spawn } from "node:child_process";
@@ -93,6 +95,7 @@ async function makePaper(suffix: string, shared: boolean) {
       pagesJson,
     },
   });
+  await saveMaterialQuestions({id,pagesJson},await readMaterialMeta(pagesJson),"teacher");
   return id;
 }
 const search = async (term = query, extra: Record<string, unknown> = {}) => {
@@ -110,6 +113,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
+  await prisma.question.deleteMany({where:{appearances:{some:{materialId:{startsWith:prefix}}}}});
   await prisma.sourceMaterial.deleteMany({ where: { id: { startsWith: prefix } } });
   await prisma.questionAsset.deleteMany({ where: { id: { startsWith: prefix } } });
 });
@@ -186,7 +190,7 @@ it("跨卷旧链接与翻页游标在教师修订或停止共享后失效，不�
   await expect(search(query, { offset: 2, revision: first.revision })).rejects.toMatchObject({ status: 409 });
   expect(await search()).toMatchObject({ materials: 1, matches: 2 });
   const changed = await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: target.materialId } });
-  expect(JSON.parse(changed.pagesJson).questions[1].answerText).toBe("教师新答案");
+  expect((await readMaterialMeta(changed.pagesJson)).questions[1].answerText).toBe("教师新答案");
   expect(await prisma.questionSourceAppearance.count({ where: { materialId: target.materialId } })).toBe(0);
 });
 
@@ -362,16 +366,18 @@ it("本机统一检索按题只读，区分当前正式版本、未审拆题、�
     {...q("3","统一测试 识别出作答",null),hasLeakMarkers:true},
     q("4","统一测试 教师排除",null),
   ],pages:[],review:{focus:{"2":"仅限教师的备注"}},intake:{notes:{"4":{excluded:true}}}};
-  await prisma.sourceMaterial.update({where:{id:mid},data:{pagesJson:JSON.stringify(paper)}});
+  const original=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:mid}});
+  await prisma.question.deleteMany({where:{appearances:{some:{materialId:mid}}}});
+  const clean=await prisma.sourceMaterial.update({where:{id:mid,pagesJson:original.pagesJson},data:{pagesJson:"{}"}});
+  await saveMaterialQuestions(clean,await readMaterialMeta(JSON.stringify(paper)),"teacher");
   try {
     await prisma.question.create({data:{id:questionId,currentVersionId:versionId,
       versions:{create:[{id:versionId,versionNumber:2,changeKind:"content_revision",stemText:"统一测试 正式修订",answerText:"乙",createdBy:"teacher"},
         {id:mid+"-v1",versionNumber:1,changeKind:"initial_capture",stemText:"统一测试 废弃版本",createdBy:"teacher"}]},
       appearances:{create:{materialId:mid,questionNo:"1",locatorFingerprint:mid,regionsJson:"[]"}}
     }});
-    await prisma.bankIntake.create({data:{id:mid,materialId:mid,fingerprint:mid,imagesJson:"[]",issues:'["FORMULA_PLACEHOLDER"]',
-      originalJson:JSON.stringify({q_num:"7",stem:"统一测试 旧稿",raw_text:"旧提取全文",options_json:"[]"}),
-      draft:JSON.stringify({stem:"统一测试 收件箱修订",options:["A. 甲"],answer:null,analysis:null})}});
+    await prisma.$transaction(tx=>importQuestion(tx,{id:mid,materialId:mid,fingerprint:mid+"-receipt",imagesJson:"[]",issues:'["FORMULA_PLACEHOLDER"]',
+      originalJson:JSON.stringify({q_num:"7",stem:"统一测试 收件箱修订",raw_text:"旧提取全文",options_json:'["A. 甲"]'})}));
     expect((await search("统一测试")).matches).toBe(0);
     vi.stubEnv("YEERBA_AGENT_BANK_READ","1");
     const a=await search("统一测试",{limit:2});
@@ -397,7 +403,6 @@ it("本机统一检索按题只读，区分当前正式版本、未审拆题、�
     vi.stubEnv("YEERBA_AGENT_BANK_READ","0");
     await expect(readCollection({operation,target:a.items[0].target})).rejects.toMatchObject({status:403});
   } finally{
-    await prisma.bankIntake.deleteMany({where:{materialId:mid}});
     await prisma.question.deleteMany({where:{id:questionId}});
   }
 });
@@ -405,11 +410,11 @@ it("本机统一检索按题只读，区分当前正式版本、未审拆题、�
 it("多条件先按设问证据排序再分页，教师撤回后旧链接和图均失效", async()=>{
   const id=prefix+"A";
   const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
-  const meta=JSON.parse(row.pagesJson);
+  const meta=await readMaterialMeta(row.pagesJson);
   const weak=q("1","硫与氧气发生反应，写出化学方程式。",null);
   const strong=q("2","补全方程式并配平。□MnO₄⁻ + □Fe²⁺ + □ → □Mn²⁺ + □Fe³⁺ + □H₂O",null);
   Object.assign(meta,{questions:[weak,strong],intake:{suggestions:{"1":{labels:[{part:"",dimension:"exam_pattern",tag:"缺项配平",evidence:weak.stemText}]}}},review:{sequence:["1","2"],shared:true}});
-  await prisma.sourceMaterial.update({where:{id},data:{pagesJson:JSON.stringify(meta)}});
+  await saveMaterialQuestions(row,meta,"teacher");
   const find=()=>search("缺项配平",{materialId:id,limit:1});
   const first=await find();
   expect(first).toMatchObject({matches:2,items:[{target:{no:"2"},answerState:"missing"}],nextOffset:1});
@@ -429,11 +434,11 @@ it("只按教师单独开启的授权返回单题区域，不能看原页或注�
   const id=prefix+"A";
   try{
     const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
-    const meta=JSON.parse(row.pagesJson);
-    meta.pages=[{pageNumber:1,width:300,height:200,textLines:[],diagramHints:[]}];
+    const meta=await readMaterialMeta(row.pagesJson);
+    meta.pages=[{pageNumber:1,width:300,height:200,hasText:false,textLines:[],diagramHints:[]}];
     meta.pageRasterAssetIds=[asset.id];
-    meta.questions.find((s:{questionNo:string})=>s.questionNo==="4").regions=[{page:1,x:20,y:10,w:100,h:56}];
-    await prisma.sourceMaterial.update({where:{id},data:{pagesJson:JSON.stringify(meta)}});
+    meta.questions.find((s:{questionNo:string})=>s.questionNo==="4")!.regions=[{page:1,x:20,y:10,w:100,h:56}];
+    await saveMaterialQuestions(row,meta,"teacher");
     const latest=async()=>(await search(query,{materialId:id})).items[0].target;
     const prev=await latest();
     await expect(readCollection({operation,target:prev,tool:"preview"})).rejects.toMatchObject({status:403});

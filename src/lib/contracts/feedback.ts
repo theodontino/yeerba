@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type {
-  AssessmentImportItem,
   LessonFeedbackMaterial,
   StudentAssessmentEvidence,
 } from "@/lib/feedback-materials";
@@ -65,16 +64,4 @@ export const AssessmentEvidenceRecordSchema = z.record(
   StudentAssessmentEvidenceSchema,
 ).refine((value) => Object.keys(value).length <= 200, {
   message: "assessmentEvidence cannot contain more than 200 students",
-});
-
-export const AssessmentImportItemSchema: z.ZodType<AssessmentImportItem> = z.object({
-  id: requiredText(200),
-  fileName: requiredText(1000),
-  status: z.enum(["parsing", "matched", "needs_match", "confirmed", "error"]),
-  reportStudentName: text(100),
-  reportStudentId: text(200),
-  matchedStudentId: text(200),
-  matchedStudentName: text(100),
-  evidence: StudentAssessmentEvidenceSchema.nullable(),
-  error: text(2000),
 });

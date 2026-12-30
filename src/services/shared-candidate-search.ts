@@ -1,3 +1,6 @@
+import {fillBodies, readMaterialMeta, recorded} from "./source-questions";
+import {membership} from "@/lib/question-bank/question-groups";
+import type {RecordRow} from "./bank-search-entries";
 import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
 import {taskSearch} from "@/lib/question-bank/task-search";
 import {intakeAliases} from "@/lib/question-bank/annotation-terms";
@@ -28,18 +31,32 @@ const blankAliases = new Map<string, string>();
 
 // Authorization is read from the material on every request. Never consult
 // per-process upload grants here, or expand a teacher's selected sequence.
-function* sharedQuestions(source: Source, only?: string, library = false) {
-  const meta = parseStoredMaterialMeta(source.pagesJson);
+function* sharedQuestions(source: Source, meta:ReturnType<typeof parseStoredMaterialMeta>, only?: string, library = false) {
   const review = meta.review ?? {};
   if (review.excludeAgentSearch || !permittedIntakeText(source.title)) return;
   if (!review.shared && !(library && agentCanFindMaterial(!!source.eligible, review))) return;
   const byNo = new Map(meta.questions.map((q) => [q.questionNo, q]));
-  if (byNo.size !== meta.questions.length) return;
+  const ambiguous=new Set<string>();
+  const found=new Set<string>();
+  for(const q of meta.questions){
+    if(found.has(q.questionNo))ambiguous.add(q.questionNo);
+    found.add(q.questionNo);
+  }
   const order = review.sequence ?? [...byNo.keys()];
   const issues=new Map(intakeCoverage(meta).repairs.map(v=>[v.no,v.reason]));
   const taken = new Set<string>(JSON.parse(source.taken));
+  // If a prerequisite is outside the shared portion, the dependent
+  // question would disclose its text, even if its own number was shared.
+  const hidden=new Set<string>();
+  for(const g of meta.groups??[])for(const m of g.members){
+    const q=byNo.get(m.no);
+    if(!order.includes(m.no)||meta.intake?.notes?.[m.no]?.excluded||q?.hasLeakMarkers||
+        m.dependsOn?.some(no=>hidden.has(no)))hidden.add(m.no);
+  }
   for (const no of order) {
     if ((only !== undefined && only !== no) || taken.has(no) || !permittedIntakeText(no)) continue;
+    const group=membership(meta.groups,no);
+    if(ambiguous.has(no)||hidden.has(no))continue;
     const original = byNo.get(no);
     if (
       !original?.stemText?.trim() ||
@@ -69,6 +86,7 @@ function* sharedQuestions(source: Source, only?: string, library = false) {
     const solution = meta.intake?.solutions?.[no];
     yield {
       q,
+      group,
       saved,
       contentIssue,
       focus: focus && permittedIntakeText(focus) ? focus : undefined,
@@ -90,12 +108,40 @@ function* sharedQuestions(source: Source, only?: string, library = false) {
   }
 }
 
+// Resolve a saved question ID back into the same scoped read used by find.
+// Never infer a sub-question number or expose unfiltered import payloads.
+export async function pendingTarget(db:Prisma.TransactionClient,questionId:string,versionId?:string){
+  const a=await db.questionSourceAppearance.findFirst({
+    where:{questionId,question:{reviewState:"unreviewed",currentVersionId:versionId}},
+    select:{materialId:true,questionNo:true,importId:true,material:{select:{pagesJson:true,title:true,sourceKind:true,
+      usageScope:true,_count:{select:{paperIntakeBatches:true}}}}}
+  });
+  if(!a)return;
+  const {materialId,material}=a;
+  if(a.importId){
+    for await(const e of bankEntries(materialId,undefined,db)){
+      if(e.origin!=="inbox"||e.id!==a.importId)continue;
+      const task=candidateTasks(e.q,e.context).next().value;
+      if(task)return {materialId,no:e.q.questionNo,origin:"inbox" as const,recordId:e.id,revision:e.revision,part:task.part,ref:task.ref};
+    }
+  }else{
+    const eligible=Number(material.usageScope==="private_teaching"&&!material._count.paperIntakeBatches&&
+      ["pdf","docx","image","webarchive","chem_qb_import"].includes(material.sourceKind));
+    const [source]=sharedQuestions({...material,id:materialId,eligible,taken:"[]"},
+      await readMaterialMeta(material.pagesJson,db),a.questionNo,canReadBank());
+    if(!source)return;
+    const task=candidateTasks(source.q,source.context).next().value;
+    if(task)return {materialId,no:a.questionNo,revision:reviewKey(material.pagesJson),part:task.part,ref:task.ref};
+  }
+}
+
 // Only the selected version and question may supply text to a review. No
 // raster IDs, local filenames, drawing regions or full source pages leave ST.
 export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma, tool?: "preview"|"review") {
   if (target.origin || target.recordId) {
     if (tool || !target.origin || !target.recordId || !canReadBank()) throw denied();
     for await (const entry of bankEntries(target.materialId, target, db)) {
+      if(entry.origin==="candidate")continue;
       const { q, context, origin, revision } = entry;
       if (entry.materialId !== target.materialId || q.questionNo !== target.no) throw denied();
       if (revision !== target.revision) throw stale();
@@ -110,7 +156,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         title: entry.title,
         task,
         teacherPath: entry.teacherPath,
-        questionId: origin === "bank" ? entry.id : undefined,
+        questionId:entry.questionId,
         versionId: entry.questionVersionId,
         original: {
           sharedStem: q.sharedStemText,
@@ -125,7 +171,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         notice:
           origin === "bank"
             ? "正式题当前版本，选题时核对题图与适用范围。"
-            : "旧收件箱待核题。未正式收录，原答案缺失时留空。",
+            : "已入库，来自旧导入记录，原答案缺失时留空。",
       };
     }
     throw denied();
@@ -139,10 +185,11 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
       sourceKind: true,
       usageScope: true,
       _count: { select: { paperIntakeBatches: true } },
-      appearances: { select: { questionNo: true } },
+      appearances: { select: { questionNo: true,questionId:true,origin:true,question:{select:{currentVersionId:true,reviewState:true}} } },
     },
   });
   if (!row) throw denied();
+  const meta=await readMaterialMeta(row.pagesJson,db);
   const [source] = sharedQuestions(
     {
       ...row,
@@ -151,9 +198,9 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
           !row._count.paperIntakeBatches &&
           ["pdf", "docx", "image", "webarchive", "chem_qb_import"].includes(row.sourceKind),
       ),
-      taken: JSON.stringify(row.appearances.map((a) => a.questionNo)),
+      taken: JSON.stringify(row.appearances.filter(a=>a.question.reviewState!=="unreviewed" && a.origin!=="import").map((a) => a.questionNo)),
     },
-    target.no,
+    meta,target.no,
     canReadBank(),
   );
   if (!source) throw denied();
@@ -161,7 +208,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
   const { q, context, focus, saved, contentIssue, answerSource } = source;
   const hit = Array.from(candidateTasks(q, context)).find((t) => t.ref === target.ref && t.part === target.part);
   if (!hit) throw stale();
-  const meta = parseStoredMaterialMeta(row.pagesJson);
+  const link=row.appearances.find(a=>a.origin==="sheet"&&a.questionNo===target.no);
   const permitted = !!meta.review?.shared && !!meta.review.shareCrops;
   if (tool && !meta.review?.shared) throw denied();
   const pending = tool==="review" ? (meta.review?.checks??[]).filter(c =>
@@ -172,6 +219,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
   return {
     ...(images ? {content:images} : {}),
     ...(pending ? {pendingSuggestions:pending} : {}),
+    questionId:link?.questionId,versionId:link?.question.currentVersionId??undefined,group:source.group,
     canPreview: permitted && !!q.regions?.length && !q.requiresManualCrop && !q.hasLeakMarkers,
     canSuggest:!!meta.review?.shared,
     status: "review_only",
@@ -188,6 +236,8 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
       answer: q.answerText,
       analysis: q.analysisText,
       pages: hit.pages,
+      wordLines:q.wordLines,
+      answerLine:q.answerLine,
       answerPages: q.answerPages,
       answerSource,
     },
@@ -195,7 +245,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
     contentIssue,
     teacherPath: candidatePath(target),
     notice: permitted ? "已允许按题核图。用 inspect 带 tool=preview 取裁图，tool=review 查待核建议。建议不等于教师确认。" :
-      "保留原文和教师修订。合列答案仅供查证，不直接视为该小问的答案。需看图时请教师在本机核对。未确认入库。",
+      "保留原文和教师修订。合列答案仅供查证，不直接视为该小问的答案。已入库，需看图时请教师在本机核对。",
   };
 }
 
@@ -231,15 +281,15 @@ export async function suggestSharedTask(target: SharedTaskTarget, suggestion: Ta
     throw new ServiceError("请移除学生信息和私人联系方式", 400);
   const row = await prisma.sourceMaterial.findUnique({
     where: { id: target.materialId },
-    select: { id: true, title: true, pagesJson: true, appearances: { select: { questionNo: true } } },
+    select: { id: true, title: true, pagesJson: true, appearances: { select: { questionNo: true,questionId:true,origin:true,question:{select:{currentVersionId:true,reviewState:true}} } } },
   });
   if (!row) throw denied();
+  const meta=await readMaterialMeta(row.pagesJson);
   const [source] = sharedQuestions(
-    { ...row, taken: JSON.stringify(row.appearances.map((a) => a.questionNo)) },
-    target.no,
+    { ...row, taken: JSON.stringify(row.appearances.filter(a=>a.question.reviewState!=="unreviewed" && a.origin!=="import").map((a) => a.questionNo)) },
+    meta,target.no,
   );
   if (!source) throw denied();
-  const meta = parseStoredMaterialMeta(row.pagesJson);
   if (meta.review?.shared !== true) throw denied();
   const checks = meta.review.checks ?? [];
   const questionHash = reviewKey(JSON.stringify(source.q));
@@ -274,7 +324,7 @@ export async function suggestSharedTask(target: SharedTaskTarget, suggestion: Ta
   // Update only the review field. Retain opaque metadata and every original version.
   const pagesJson = JSON.stringify({ ...JSON.parse(row.pagesJson), review: meta.review });
   const changed = await prisma.sourceMaterial.updateMany({
-    where: { id: row.id, pagesJson: row.pagesJson, appearances: { none: { questionNo: target.no } } },
+    where: { id: row.id, pagesJson: row.pagesJson, appearances: { none: { questionNo: target.no, ...recorded,origin:{not:"import"} } } },
     data: { pagesJson },
   });
   if (!changed.count) throw stale();
@@ -302,7 +352,7 @@ export async function searchSharedTasks(
     title: string,
     saved: boolean,
     hasAnswer: boolean,
-    extra: { teacherPath?: string; questionId?: string; versionId?: string; catalogTerms?: string[] },
+    extra: { group?:ReturnType<typeof membership>;teacherPath?: string; questionId?: string; versionId?: string; catalogTerms?: string[] },
   ) {
     return {
       origin: target.origin ?? "candidate",
@@ -312,6 +362,7 @@ export async function searchSharedTasks(
       teacherEdited: saved,
       ...extra,
       pages: target.origin === "inbox" ? undefined : hit.pages,
+      wordLines:hit.wordLines,
       kind: hit.kind,
       description:hit.description,
       quote: hit.quote.length <= 300 ? hit.quote : hit.quote.slice(0, 96) + " … " + hit.quote.slice(-190),
@@ -335,42 +386,35 @@ export async function searchSharedTasks(
   const matched = { bank: 0, candidate: 0, inbox: 0 };
   let matches = 0;
   const snapshot = createHash("sha256").update(JSON.stringify([query, materialId, library]));
-  // A captured candidate is already suppressed by its source appearance.
-  // Collapse an older import only for the same original, number AND content.
-  const indexed = new Set<string>();
-  const fingerprint = (id: string, q: Parameters<typeof candidateTasks>[0]) =>
-    reviewKey(
-      JSON.stringify([id, q.questionNo, q.sharedStemText ?? "", q.stemText, ...q.options])
-        .normalize("NFKC")
-        .replace(/\s/g, ""),
-    );
-  let after = "";
   async function* sources() {
-    for (;;) {
-      const rows = await prisma.$queryRaw<Source[]>`
-        SELECT m.id,m.title,m.pagesJson,
-          (SELECT json_group_array(a.questionNo) FROM QuestionSourceAppearance a WHERE a.materialId=m.id) AS taken,
-          (m.usageScope='private_teaching' AND m.sourceKind IN ('pdf','docx','image','chem_qb_import','webarchive')
-           AND NOT EXISTS(SELECT 1 FROM PaperIntakeBatch p WHERE p.sourceMaterialId=m.id)) AS eligible
-        FROM SourceMaterial m WHERE m.id>${after} AND (${materialId ?? null} IS NULL OR m.id=${materialId ?? null})
-          AND CASE WHEN json_valid(m.pagesJson) THEN json_array_length(m.pagesJson,'$.questions')>0
-            AND (${library ? 1 : 0}=1 OR json_type(m.pagesJson,'$.review.shared')='true') ELSE 0 END
-        ORDER BY m.id LIMIT 12`;
-      for (const row of rows) {
-        const revision = reviewKey(row.pagesJson);
-        for (const entry of sharedQuestions(row, undefined, library)) {
-          if (library) indexed.add(fingerprint(row.id, entry.q));
-          yield { ...entry, origin: "candidate" as const, materialId: row.id, title: row.title, revision };
+    // Read question bodies exactly once. Fetch the intake notes only for
+    // materials represented by these rows, never search the OCR text.
+    const sheets=new Map<string,RecordRow[]>();
+    for await(const entry of bankEntries(materialId)){
+      if(entry.origin!=="candidate"){yield entry;continue;}
+      const items=sheets.get(entry.row.materialId)??[];
+      items.push(entry.row);sheets.set(entry.row.materialId,items);
+    }
+    const ids=[...sheets.keys()].sort();
+    for(let i=0;i<ids.length;i+=24){
+      const materials=await prisma.sourceMaterial.findMany({where:{id:{in:ids.slice(i,i+24)}},
+        select:{id:true,title:true,pagesJson:true},orderBy:{id:"asc"}});
+      for(const m of materials){
+        const rows=sheets.get(m.id)!;
+        const byNo=new Map(rows.map(v=>[v.no,v]));
+        const meta=parseStoredMaterialMeta(m.pagesJson);
+        const versions=new Map(rows.map(v=>[v.versionId!,{id:v.versionId!,stemText:v.stem,optionsJson:v.options,
+          answerText:v.answer,analysisText:v.analysis,sharedStemText:v.shared}]));
+        meta.questions=meta.questions.filter(q=>byNo.has(q.questionNo));
+        fillBodies(meta,versions);
+        const revision=reviewKey(m.pagesJson);
+        for(const entry of sharedQuestions({...m,taken:"[]",eligible:1},meta,undefined,library)){
+          const version=byNo.get(entry.q.questionNo)!;
+          yield {...entry,origin:"candidate" as const,materialId:m.id,title:m.title,revision,
+            questionId:version.id,questionVersionId:version.versionId!};
         }
       }
-      if (rows.length < 12) break;
-      after = rows.at(-1)!.id;
     }
-    if (library)
-      for await (const entry of bankEntries(materialId)) {
-        if (entry.origin === "inbox" && indexed.has(fingerprint(entry.materialId, entry.q))) continue;
-        yield entry;
-      }
   }
   for await (const entry of sources()) {
     const { q, context, origin, saved, revision: version, materialId: id, title } = entry;
@@ -395,7 +439,8 @@ export async function searchSharedTasks(
       };
       groups[origin].push(
         result(hit, target, title, saved, !!q.answerText, {
-          ...(entry.origin === "bank" ? { questionId: entry.id, versionId: entry.questionVersionId } : {}),
+          questionId:entry.questionId, versionId:entry.questionVersionId,
+          ...(entry.origin==="candidate"?{group:entry.group}:{}),
           ...(entry.origin !== "candidate" ? { teacherPath:entry.teacherPath, catalogTerms: entry.context.catalogTerms.slice(0, 12) } : {}),
         }),
       );
@@ -425,7 +470,7 @@ export async function searchSharedTasks(
     revision: version,
     nextOffset: offset + items.length < matches ? offset + items.length : null,
     notice: library
-      ? "统一检索已授权题目。totals 和 matched 按题目记录计，matches 按设问计。同卷不同拆法可能重叠。bank 为正式题，candidate 为材料候选，inbox 为旧收件箱。用 target 核对原文，翻页带 revision。"
+      ? "统一检索已授权题目。totals 和 matched 按题目记录计，matches 按设问计。同卷不同拆法可能重叠。各来源均返回同一题库的稳定 ID。bank 已收录，candidate 和 inbox 表示待核来源。用 target 核对原文，翻页带 revision。"
       : "只查教师已共享的候选，命中按设问计。按原样传回 target 查看原题和对应答案。翻页带上本次 revision。未命中不代表私有材料中没有。",
   };
 }

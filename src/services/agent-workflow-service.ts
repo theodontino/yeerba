@@ -1,4 +1,4 @@
-import {builtinEnabled,builtinOperations,requireBuiltin} from "@/lib/analysis-mode";
+import {builtinOperations,requireBuiltin} from "@/lib/analysis-mode";
 import { workQuestionIntake, type IntakeContext } from "./intake-work";
 import {submitIntakeAnnotations} from "./question-intake";
 import {readCollection,submitSelection} from "./material-review";
@@ -57,13 +57,6 @@ import {
   resolveFeedbackIntakeRun,
   type FeedbackIntakeRunView,
 } from "@/services/feedback-intake-service";
-import {
-  continueFeedbackPlanGeneration,
-  isFeedbackPlanGenerationRunning,
-  pauseFeedbackPlanGeneration,
-  retryFeedbackPlanGeneration,
-  startFeedbackPlanGeneration,
-} from "@/services/feedback-plan-service";
 
 type AgentState = "completed" | "needs_attention" | "blocked";
 
@@ -177,19 +170,14 @@ async function planSummary(planId: string, includeText = false) {
   });
   if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
   const counts = Object.fromEntries([...new Set(plan.items.map((item) => item.status))].map((status) => [status, plan.items.filter((item) => item.status === status).length]));
-  const running = isFeedbackPlanGenerationRunning(planId);
   const failed = plan.items.some((item) => item.status === "generation_failed");
   const reviewNeeded = plan.items.some((item) => ["needs_review", "stale"].includes(item.status));
   const ready = plan.items.some((item) => item.status === "evidence_ready");
   const unavailable = Boolean(plan.archivedAt) || plan.generationApproach === "legacy" || (plan.type !== "class_update" && plan.structureVersion === 1);
   const next = plan.archivedAt ? ["unarchive_plan"]
     : unavailable ? ["teacher_review"]
-    : running ? ["get_plan", "pause_generation"]
-    : !builtinEnabled() && (failed || ready || ["queued","generating","pause_requested","paused"].includes(plan.status))
+    : (failed || ready || ["queued","generating","pause_requested","paused"].includes(plan.status))
       ? ["get_feedback_items", "get_plan_item"]
-    : ["queued", "generating", "pause_requested", "paused"].includes(plan.status) ? ["continue_generation"]
-    : failed ? ["retry_generation", "get_plan"]
-    : ready ? ["get_feedback_items", "start_generation"]
     : reviewNeeded ? ["get_feedback_items", "get_plan_item", "teacher_review"]
     : plan.items.some((item) => item.studentId && ["approved", "exported"].includes(item.status))
       ? ["get_plan", "get_wcg_draft_package"] : ["get_plan"];
@@ -641,20 +629,5 @@ async function dispatchOperation(input:AgentOperation,intake?:IntakeContext){
     return response(input.operation, detail.state, detail.plan, detail.next);
   }
 
-  const before = await planSummary(input.planId);
-  if (input.operation === "start_generation") {
-    if (before.plan.items.length && before.plan.items.every((item) => item.status !== "evidence_ready")) return response(input.operation, before.state, { plan: before.plan, duplicate: true }, before.next);
-    await startFeedbackPlanGeneration({ planId: input.planId, expectedPlanRevision: input.expectedPlanRevision });
-  } else if (input.operation === "pause_generation") {
-    await pauseFeedbackPlanGeneration(input.planId);
-  } else if (input.operation === "continue_generation") {
-    if (!["queued", "generating", "pause_requested", "paused"].includes(before.plan.status)) return response(input.operation, before.state, { plan: before.plan, duplicate: true }, before.next);
-    await continueFeedbackPlanGeneration(input.planId);
-  } else {
-    if (!before.plan.items.some((item) => item.status === "generation_failed")) return response(input.operation, before.state, { plan: before.plan, duplicate: true }, before.next);
-    await retryFeedbackPlanGeneration({ planId: input.planId, itemIds: input.itemIds });
-  }
-  await audit(input.operation, "FeedbackPlan", input.planId);
-  const detail = await planSummary(input.planId);
-  return response(input.operation, detail.state, detail.plan, detail.next);
+  throw new ApiError("未知的助教操作", 400, "invalid_request", false);
 }

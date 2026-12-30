@@ -1,6 +1,6 @@
 {
   "name": "yeerba",
-  "version": "1.0.0-beta.5",
+  "version": "1.0.0-beta.6",
   "license": "Apache-2.0",
   "private": true,
   "bin": { "yeerba-agent": "./bin/st-agent.mjs", "st-agent": "./bin/st-agent.mjs" },
@@ -10,7 +10,6 @@
   },
   "scripts": {
     "bank": "node --import tsx scripts/bank.ts",
-    "bank:annotate": "node --import tsx scripts/bank-annotate.ts",
     "bank:intake": "node --import tsx scripts/bank-intake.ts",
     "bank:bundle": "node --import tsx scripts/bank-bundle.ts",
     "rewards:review": "node --import tsx scripts/review-rewards.ts",

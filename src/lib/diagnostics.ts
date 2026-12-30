@@ -15,7 +15,6 @@ import {
   resolveStudentTrackRuntimePath,
 } from "@/lib/runtime-paths";
 import { SYSTEM_CAPABILITIES } from "@/lib/contracts/system";
-import { getProductEdition } from "@/lib/product-edition";
 import { prisma } from "@/lib/prisma";
 
 const EVENT_FILE = "diagnostics/failure-events.jsonl";
@@ -168,7 +167,7 @@ export async function createDiagnosticsExport(dependencies: DiagnosticsDependenc
     exportedAt: now.toISOString(),
     product: "student-track",
     appVersion: packageJson.version,
-    edition: getProductEdition(),
+    edition: "full",
     platform: process.platform,
     arch: process.arch,
     osRelease: os.release(),

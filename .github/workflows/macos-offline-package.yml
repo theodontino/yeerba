@@ -17,8 +17,6 @@ jobs:
     runs-on: macos-latest
     env:
       NODE_OPTIONS: --max-old-space-size=4096
-      STUDENT_TRACK_EDITION: full
-      NEXT_PUBLIC_STUDENT_TRACK_EDITION: full
     steps:
       - uses: actions/checkout@v5
         with:

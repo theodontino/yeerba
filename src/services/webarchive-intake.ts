@@ -1,3 +1,4 @@
+import {importQuestion} from "./import-question";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -122,9 +123,8 @@ export async function importWebArchive(bytes: Buffer) {
     for (const [i, row] of rows.entries()) {
       const fingerprint = "web-" + String(i + 1).padStart(4, "0");
       const id = "web-" + sha256 + "-" + fingerprint;
-      if (await tx.bankIntake.findUnique({ where: { id } })) continue;
-      await tx.bankIntake.create({
-        data: {
+      if (await tx.questionSourceAppearance.findUnique({where:{importId:id}})) continue;
+      await importQuestion(tx,{
           id,
           materialId: material.id,
           fingerprint,
@@ -134,7 +134,6 @@ export async function importWebArchive(bytes: Buffer) {
           }),
           issues: JSON.stringify(row.issues),
           imagesJson: JSON.stringify(row.images),
-        },
       });
       added++;
     }

@@ -1,5 +1,5 @@
+import {readMaterialMeta, recorded, saveMaterialQuestions} from "./source-questions";
 import {
-  formatQuestionPromptSections,
   type AnnotationValidationResult,
 } from "@/lib/question-bank/annotation-validator";
 import { dimensions } from "@/lib/contracts/question-network";
@@ -27,29 +27,23 @@ import {
 } from "@/lib/question-bank/intake-analysis";
 import {
   explicitAliases,
-  intakeAliases,
   termKey,
-  vocabularyFor,
   type TeachingTerm,
 } from "@/lib/question-bank/annotation-terms";
 import { permittedIntakeText, safeIntakeContent as safe } from "@/lib/question-bank/intake-privacy";
 export { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
-import { intakeTasks, type IntakePlan } from "@/lib/question-bank/intake-tasks";
-import { summarizeComparison, type IntakeComparison } from "@/lib/question-bank/intake-comparison";
 import {
   normalizeQuestionNo,
   type ParsedQuestionCandidate as Candidate,
 } from "@/lib/question-bank/paper-parser";
 import {
   captureQuestionFromMaterial,
-  parseStoredMaterialMeta,
   type StoredMaterialPagesMeta as Meta,
 } from "./question-capture-service";
 import { reviewKey } from "./material-review";
 import { teacherTerms } from "./annotation-terms";
 import { mapVersionDto } from "./question-response-service";
 import { detectQuestionContentGaps } from "@/lib/question-bank/semantic-ir";
-import { verifyPinnedLessonActivities } from "./lesson-plan-service";
 import { saveReviewedLink } from "./question-links";
 import { ServiceError } from "./service-error";
 
@@ -66,19 +60,14 @@ const hasOwn = <T>(dict: Record<string, T> | undefined, key: string) =>
 async function load(id: string, revision: string) {
   const material = await prisma.sourceMaterial.findUnique({ where: { id } });
   if (!material || reviewKey(material.pagesJson) !== revision) throw conflict();
-  return { material, meta: parseStoredMaterialMeta(material.pagesJson) };
+  return { material, meta: await readMaterialMeta(material.pagesJson) };
 }
 async function save(material: Material, meta: Meta, revoke = true) {
   if (revoke && meta.review) {
     meta.review.shared = false;
     if (meta.review.proposal) meta.review.proposal.outdated = true;
   }
-  const pagesJson = JSON.stringify(meta);
-  const updated = await prisma.sourceMaterial.updateMany({
-    where: { id: material.id, pagesJson: material.pagesJson },
-    data: { pagesJson },
-  });
-  if (!updated.count) throw conflict();
+  const pagesJson=await saveMaterialQuestions(material,meta,"teacher");
   return { revision: reviewKey(pagesJson) };
 }
 
@@ -91,7 +80,7 @@ function conditions(q: Candidate, n: IntakeNote, m: Material, meta: Meta, images
   const concern = intakeContentIssue(q);
   if(concern) gaps.push(concern);
   if (!q.stemText.trim() || (q.hasSharedStem && !q.sharedStemText?.trim())) gaps.push("题干待补");
-  if (!q.answerText?.trim()) gaps.push("答案待补");
+  if (!q.answerText?.trim()) warnings.push("答案待补");
   if (
     !q.sharedStemText?.trim() &&
     /(?:见|结合|根据|承接|延续|参照)(?:上题|上文材料|上题材料)|^(?:[（(]1[）)])?\s*(?:指出|写出|说明)?\s*该(?:氧化还原)?反应/.test(
@@ -115,12 +104,12 @@ function conditions(q: Candidate, n: IntakeNote, m: Material, meta: Meta, images
   }
   if (/缺[失少]?图|图[片像]?缺[失少]|图待补/.test(q.stemText) || images.includes("missing"))
     gaps.push("缺图");
-  else if (images.some((_, i) => !n.imageNotes[i]?.trim())) gaps.push("图意未核对");
-  if (!n.labels.some((t) => t.dimension === "knowledge_point")) gaps.push("知识点待补");
-  if (!n.labels.some((t) => t.dimension === "exam_pattern")) gaps.push("考法待补");
-  if (!n.labels.some((t) => t.dimension === "capability")) gaps.push("能力待补");
+  else if (images.some((_, i) => !n.imageNotes[i]?.trim())) warnings.push("图意未核对");
+  if (!n.labels.some((t) => t.dimension === "knowledge_point")) warnings.push("知识点待补");
+  if (!n.labels.some((t) => t.dimension === "exam_pattern")) warnings.push("考法待补");
+  if (!n.labels.some((t) => t.dimension === "capability")) warnings.push("能力待补");
   if (n.labels.some((t) => t.dimension === "prerequisite_knowledge") === n.noPrerequisites)
-    gaps.push("先备待核对");
+    warnings.push("先备待核对");
   if (q.hasCrossPage) warnings.push("题面跨页");
   if (/[⁺⁻₀-₉]|[A-Za-z]\d|[+=→]/.test(textFor(q))) warnings.push("核对公式");
   return { gaps, warnings };
@@ -150,7 +139,7 @@ async function matches(questions: Candidate[]) {
     >`SELECT q.id questionId,v.id versionId,v.stemText,v.sharedStemText,v.optionsJson,v.answerText,v.diagramAssetIdsJson,
     (SELECT m.title FROM QuestionSourceAppearance a JOIN SourceMaterial m ON a.materialId=m.id WHERE a.questionId=q.id ORDER BY a.createdAt LIMIT 1) title
     FROM Question q JOIN QuestionVersion v ON v.id=q.currentVersionId AND v.questionId=q.id
-    WHERE q.subject='chemistry' AND
+    WHERE q.subject='chemistry' AND q.reviewState='recorded' AND
       replace(replace(replace(replace(replace(replace(v.stemText,' ',''),char(10),''),char(13),''),char(9),''),char(12288),''),char(160),'')
       IN (SELECT value FROM json_each(${stems})) AND q.id>${cursor} ORDER BY q.id LIMIT 500`;
     for (const row of rows) {
@@ -304,7 +293,7 @@ export async function submitIntakeAnnotations(raw: unknown) {
   if (!meta.review?.shared) throw new ServiceError("尚未共享这份材料", 403);
   const allowed = new Set(meta.review.sequence ?? meta.questions.map((q) => q.questionNo));
   const captured = await prisma.questionSourceAppearance.findMany({
-    where: { materialId: material.id },
+    where: { materialId: material.id,...recorded },
     select: { questionNo: true },
   });
   const suggestions = { ...meta.intake?.suggestions };
@@ -337,7 +326,7 @@ export async function changeIntake(id: string, raw: unknown) {
   const { material, meta } = await load(id, input.revision);
   const state = (meta.intake ??= {});
   const taken = await prisma.questionSourceAppearance.findMany({
-    where: { materialId: id },
+    where: { materialId: id,...recorded },
     select: { questionNo: true },
   });
   if (input.action === "combineSuggestions") {
@@ -407,6 +396,10 @@ export async function changeIntake(id: string, raw: unknown) {
     q.stemText += "\n" + other.stemText;
     q.pageEnd = other.pageEnd;
     q.regions.push(...other.regions);
+    if (q.wordLines && other.wordLines) {
+      q.wordLines=[Math.min(q.wordLines[0],other.wordLines[0]),Math.max(q.wordLines[1],other.wordLines[1])];
+      q.answerLine ??= other.answerLine;
+    }
     q.hasCrossPage = q.pageStart !== q.pageEnd;
     q.diagramRefs.push(...other.diagramRefs);
     q.visualCount = (q.visualCount ?? 0) + (other.visualCount ?? 0);
@@ -554,7 +547,7 @@ async function writeDetails(
       evidence: t.evidence || null,
       description: t.dimension === "common_pitfall" ? "推测的易错点，非学生实测" : null,
     }));
-    labels.push({
+    if(note.noPrerequisites||note.labels.some(t=>t.dimension==="prerequisite_knowledge"))labels.push({
       dimension: "prerequisite_check",
       tag: note.noPrerequisites ? "checked_none" : "checked_with_prerequisites",
       targetPart: null,
@@ -562,24 +555,17 @@ async function writeDetails(
       description: null,
     });
     for (const [i, img] of imageRefs.entries())
-      labels.push({
+      if(note.imageNotes[i]?.trim())labels.push({
         dimension: "image_semantics",
         tag: "verified_diagram",
         targetPart: img.assetId,
         evidence: null,
         description: note.imageNotes[i],
       });
-    await tx.questionAnnotation.createMany({
+    if(labels.length)await tx.questionAnnotation.createMany({
       data: labels.map((t) => ({ ...t, source: "teacher", questionId, questionVersionId: versionId })),
     });
   }
-  const gate = await verifyPinnedLessonActivities(
-    [{ questionId, versionId }],
-    { verificationMode: "teacher_only", excludedKnowledgeTags: [] },
-    tx,
-  );
-  if (gate.slotConflicts.length)
-    throw new ServiceError("题目未通过正式组卷核查，请核对先备、图意和公式", 409);
   if (exam) await tx.examAttribution.create({ data: { ...exam, appearanceId, versionId, revision: 1 } });
   if (note.relation && peer)
     await saveReviewedLink(tx, {
@@ -601,7 +587,7 @@ export async function publishReviewed(id: string, raw: unknown): Promise<IntakeR
   if (new Set(selected.map((item) => item.no)).size !== selected.length) throw conflict();
   const { material, meta } = await load(id, revision);
   const prior = await prisma.questionSourceAppearance.findMany({
-    where: { materialId: id },
+    where: { materialId: id,...recorded },
     select: { questionNo: true, questionId: true, question: { select: { currentVersionId: true } } },
   });
   const linked = new Map(
@@ -750,129 +736,4 @@ export function filterIntakeLabels(
   }
 
   return { labels, rejected, accepted, pending };
-}
-
-// This entry is for the on-device bank CLI only. The external MCP entry
-// above still requires explicit sharing. Neither path can publish a question.
-export async function annotateLocalIntake(
-  materialId: string,
-  limit: number,
-  apply: boolean,
-  infer: (text: string, parts: string[], plan: IntakePlan) => Promise<AnnotationValidationResult>,
-  { supplement = false, compare = false }: { supplement?: boolean; compare?: boolean } = {},
-) {
-  if (compare && (apply || supplement)) throw new ServiceError("对照仅可独立预览", 400);
-  const original = await prisma.sourceMaterial.findUnique({ where: { id: materialId } });
-  if (!original) throw new ServiceError("材料不存在", 404);
-  const meta = parseStoredMaterialMeta(original.pagesJson);
-  const taken = await prisma.questionSourceAppearance.findMany({
-    where: { materialId },
-    select: { questionNo: true },
-  });
-  const terms = (await teacherTerms()).filter((t) => permittedIntakeText(JSON.stringify(t)));
-  const aliases = intakeAliases(terms);
-  const sheet = await intakeSheet(
-    original,
-    meta,
-    taken.map((a) => a.questionNo),
-    terms,
-  );
-  const suggestions = { ...meta.intake?.suggestions };
-  const diagnostics: Record<string, number> = Object.create(null);
-  function count(reason: string, n = 1) {
-    if (n) diagnostics[reason] = (diagnostics[reason] ?? 0) + n;
-  }
-  // A comparison is an independent preview. Never merge the old answers
-  // into the prompt or the new suggestions. Do not emit source passages.
-  const compactMarks = (items: IntakeNote["labels"]) =>
-    items.map(({ part, dimension, tag }) => ({ part, dimension, tag }));
-  const comparison: IntakeComparison[] = [];
-  const counts = {
-    attempted: 0,
-    pending: 0,
-    labels: 0,
-    rejectedLabels: 0,
-    ungrounded: 0,
-    unavailable: 0,
-    skipped: 0,
-    unchanged: 0,
-  };
-  for (const row of sheet.rows) {
-    if (counts.attempted >= limit) break;
-    const q = meta.questions.find((it) => it.questionNo === row.no)!;
-    if (intakeBlock(q, row) || (row.suggested && !supplement && !compare)    ) {
-      counts.skipped++;
-      continue;
-    }
-    // Earlier analyses may contain a previous assistant's interpretation.
-    // Keep the answer as context, and ground tags only in the actual question.
-    const text = formatQuestionPromptSections({ ...q, analysisText: null });
-    const tasks = intakeTasks(q);
-    if (!tasks.length) {
-      count("no_task");
-      counts.skipped++;
-      continue;
-    }
-    const vocabulary = vocabularyFor([q.sharedStemText, q.stemText, ...q.options].join("\n"), terms, aliases);
-    counts.attempted++;
-    let output: AnnotationValidationResult;
-    try {
-      output = await infer(text, row.parts, { tasks, vocabulary });
-    } catch {
-      counts.unavailable++;
-      count("model_unavailable");
-      break;
-    }
-    for (const reason of output.rejectedReasons)
-      count(/^[a-z_]{1,36}$/.test(reason) ? reason : "invalid_output");
-    count("unresolved_task", output.uncertainFields.length);
-    count("missing_task", output.evidenceGaps.length);
-    counts.rejectedLabels += output.rejectedReasons.length;
-    const {labels,rejected} = filterIntakeLabels(q,row,output,aliases,count,compare?undefined:row.suggested);
-    counts.rejectedLabels+=rejected;
-    if (compare)
-      comparison.push({
-        no: row.no,
-        positions: [...new Set(tasks.map((t) => t.part))],
-        before: compactMarks(row.suggested?.labels ?? []),
-        after: compactMarks(labels),
-        rules: compactMarks(row.note.labels),
-      });
-    if (!labels.length) {
-      if (output.ok) counts.unchanged++;
-      else counts.ungrounded++;
-      continue;
-    }
-    suggestions[row.no] = {
-      ...row.suggested,
-      labels: [...(row.suggested?.labels ?? []), ...labels],
-    };
-    counts.pending++;
-    counts.labels += labels.length;
-  }
-  if (apply && counts.pending) {
-    // The teacher could have captured an item while the local model was busy.
-    // Save only if both the reviewed text and publication state are unchanged.
-    meta.intake = { ...meta.intake, suggestions };
-    if (meta.review) {
-      meta.review.shared = false;
-      if (meta.review.proposal) meta.review.proposal.outdated = true;
-    }
-    const changed = await prisma.sourceMaterial.updateMany({
-      where: {
-        id: materialId,
-        pagesJson: original.pagesJson,
-        appearances: { none: { questionNo: { in: Object.keys(suggestions) } } },
-      },
-      data: { pagesJson: JSON.stringify(meta) },
-    });
-    if (!changed.count) throw conflict();
-  }
-  return {
-    mode: compare ? "compare" : apply ? "pending" : "preview",
-    ...counts,
-    diagnostics,
-    formalWrites: 0,
-    ...(compare ? { comparison, summary: summarizeComparison(comparison) } : {}),
-  };
 }

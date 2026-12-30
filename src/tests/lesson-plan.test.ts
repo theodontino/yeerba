@@ -1,5 +1,5 @@
+import {pdfText} from "./inspect-pdf";
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { AgentOperationSchema } from "@/lib/agent-operations";
@@ -204,17 +204,7 @@ it("plans two classes, locks and revises slots, exports pinned versions, then co
     await expect(
       run({ operation: "get_checkpoint", jobId: "lesson:" + sessions[0] }),
     ).rejects.toThrow();
-    const xml = execFileSync(
-      "python3",
-      [
-        "-c",
-        "import io,sys,zipfile;sys.stdout.buffer.write(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('word/document.xml'))",
-      ],
-      {
-        input: await exportLesson(sessions[0], "teacher", 3),
-        encoding: "utf8",
-      },
-    );
+    const xml = pdfText(await exportLesson(sessions[0], "teacher", 3));
     expect(xml).toContain("答案" + other[0].slice(-1));
     expect(xml).not.toContain(
       "答案" + a.lesson.activities[2].questionId.slice(-1),
@@ -1007,17 +997,7 @@ it("enforces sync prerequisite confirmation, preserves locked slots across quest
     ]);
     expect(adjusted.lesson.origin).toEqual(savedWithOrigin.lesson.origin);
     expect(adjusted.lesson.evidenceIds).toContain(originRespId);
-    const exportedXml = execFileSync(
-      "python3",
-      [
-        "-c",
-        "import io,sys,zipfile;sys.stdout.buffer.write(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('word/document.xml'))",
-      ],
-      {
-        input: await exportLesson(confirmedSyncSession.id, "teacher", 3),
-        encoding: "utf8",
-      },
-    );
+    const exportedXml = pdfText(await exportLesson(confirmedSyncSession.id, "teacher", 3));
     expect(exportedXml).toContain("旧版答案");
     expect(exportedXml).not.toContain("新版答案");
 

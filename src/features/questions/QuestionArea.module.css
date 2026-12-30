@@ -61,7 +61,6 @@
 .metric[data-tone="gold"] .metricValue, .metric[data-tone="gold"] svg { color: var(--question-gold); }
 .workspace { display: grid; gap: 12px; grid-template-columns: minmax(139px, 21fr) minmax(0, 57fr) minmax(184px, 25fr); align-items: start; }
 .workspace[data-basket="closed"] { grid-template-columns: minmax(139px, 21fr) minmax(0, 82fr); }
-.workspace[data-basket="closed"] .basketColumn { display: none; }
 .tree, .basket, .assetSection, .editor { min-width: 0; border: 1px solid var(--question-line); border-radius: 8px; background: var(--question-panel); }
 .tree, .basket { overflow: clip; }
 .tree { padding: 10px 8px 8px; }
@@ -144,8 +143,6 @@
 .basketItem > div { min-width: 0; }
 .basketItem p { margin: 0 0 3px; overflow-wrap: anywhere; }
 .basketStem { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.basketItemActions { display: flex; justify-content: end; gap: 2px; }
-.basketItemActions .iconButton { min-height: 22px; width: 21px; }
 .ordinal { color: var(--question-accent); font-size: 11px; font-variant-numeric: tabular-nums; }
 .basketMeta { color: var(--question-muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 .basketMessage { border: 1px solid var(--question-line); border-radius: 5px; margin: 5px 10px 10px; padding: 7px; font-size: 11px; color: var(--question-gold); overflow-wrap: anywhere; }
@@ -216,7 +213,8 @@
 .reparse summary { cursor: pointer; font-size: 14px; }
 .intakeWordText { margin: 12px; padding: 20px; background: white; color: #273347; border-radius: 6px; }
 .intakeWordText small { color: #526178; }
-.intakeWordText pre { margin: 16px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
+.intakeWordText img { display:block; max-width:100%; height:auto; margin:16px auto; }
+.intakeWordText pre, .wordPrompt { margin: 16px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
 .intakePage img { display: block; width: 100%; height: auto; }
 .intakeCropOutline { position: absolute; pointer-events: none; border: 2px solid #127bd5; background: rgb(18 123 213 / 12%); box-sizing: border-box; }
 .intakeReviewBody { min-width: 0; max-height: 75vh; overflow-y: auto; padding: 14px; border: 1px solid var(--question-line); border-radius: 8px; background: var(--question-raised); }
@@ -256,7 +254,6 @@
   .assetLayouts { grid-template-columns: minmax(0, 1fr); }
 }
 @container question-area (max-width: 700px) {
-  .workspace[data-basket="auto"] .basketColumn { display: none; }
 }
 .area [data-ir="options"] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 13px; line-height: 1.65; font-variant-numeric: lining-nums tabular-nums; }
 .area [data-ir="options"] li { overflow-wrap: anywhere; }
@@ -440,7 +437,6 @@
   box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
 }
 .intakeReader button:disabled { cursor: wait; opacity: .65; }
-.trayAccess{position:fixed;bottom:22px;right:26px;z-index:22;display:flex;flex-direction:column;align-items:flex-end;max-width:300px}
+.trayAccess{position:fixed;bottom:calc(54px + env(safe-area-inset-bottom));right:26px;z-index:22;display:flex;flex-direction:column;align-items:flex-end;max-width:300px}
 .trayAccess>button{box-shadow:0 6px 20px #092a3840;padding:11px 16px;border-radius:25px;font-size:14px}
 .trayAccess>span{padding:6px 10px;background:white;border-radius:7px}
-.trayLink{border:1px solid #b9dad1;color:#146454;background:#effaf6;cursor:pointer;font-size:13px;font-weight:650;border-radius:9px;width:100%;margin-bottom:8px;padding:10px}

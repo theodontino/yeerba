@@ -75,3 +75,14 @@ it("requires explicit opt-in and a valid token and respects a process-level opt-
   expect(enabled.stdout).toContain("agent primary");
   expect(enabled.stdout + enabled.stderr).not.toContain(token);
 });
+
+it("rejects an old restricted installation before activating any service", () => {
+  for (const options of [
+    launch("open", "STUDENT_TRACK_EDITION=core"),
+    launch("start", "", { NEXT_PUBLIC_STUDENT_TRACK_EDITION: "core" }),
+  ]) {
+    expect(options.status).toBe(1);
+    expect(options.stdout).toBe("");
+    expect(options.stderr).toContain("旧版发行配置");
+  }
+});

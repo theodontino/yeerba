@@ -277,14 +277,7 @@ export async function restoreDatabaseBackup(options: {
 
   try {
     await copyFile(/* turbopackIgnore: true */ backupPath, temporaryPath);
-    if (process.platform === "win32") {
-      // The native SQLite client can retain a delete lock briefly after close
-      // on Windows, while replacing the file contents remains available.
-      await copyFile(/* turbopackIgnore: true */ temporaryPath, databasePath);
-      await rm(/* turbopackIgnore: true */ temporaryPath, { force: true });
-    } else {
-      await rename(/* turbopackIgnore: true */ temporaryPath, databasePath);
-    }
+    await rename(/* turbopackIgnore: true */ temporaryPath, databasePath);
     await rm(/* turbopackIgnore: true */ `${databasePath}-wal`, { force: true });
     await rm(/* turbopackIgnore: true */ `${databasePath}-shm`, { force: true });
     if (restoredManifest.media) {

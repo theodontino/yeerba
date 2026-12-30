@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  defaultStudentTrackRuntimeRoot,
   resolveStudentTrackArchiveRoot,
   resolveStudentTrackDataPath,
   resolveStudentTrackRuntimePath,
@@ -23,9 +22,7 @@ afterEach(() => {
 
 describe("Yeerba data paths", () => {
   it("uses the platform data directory by default", () => {
-    const expectedRoot = process.platform === "win32"
-      ? path.join(defaultStudentTrackRuntimeRoot(), "data")
-      : path.join(process.cwd(), "data");
+    const expectedRoot = path.join(process.cwd(), "data");
     expect(resolveStudentTrackDataPath("llm-cache", "LLM_CACHE_ROOT"))
       .toBe(path.join(expectedRoot, "llm-cache"));
   });
@@ -47,14 +44,6 @@ describe("Yeerba data paths", () => {
     vi.stubEnv(STUDENT_TRACK_DATA_ROOT_ENV, "portable-data");
     expect(resolveStudentTrackDataPath("llm-cache", "TEST_COMPONENT_DATA_ROOT"))
       .toBe(path.join(process.cwd(), "portable-data", "llm-cache"));
-  });
-
-  it("places the Windows runtime under LocalAppData", () => {
-    expect(defaultStudentTrackRuntimeRoot({
-      platform: "win32",
-      localAppData: "C:\\Users\\Example\\AppData\\Local",
-      homeDir: "C:\\Users\\Example",
-    })).toBe(path.join("C:\\Users\\Example\\AppData\\Local", "Yeerba"));
   });
 
   it("uses the shared runtime root for private sibling directories", () => {

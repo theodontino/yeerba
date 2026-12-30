@@ -1,5 +1,4 @@
 import {
-  AssessmentImportItemSchema,
   LessonFeedbackMaterialSchema,
   StudentAssessmentEvidenceSchema,
 } from "@/lib/contracts/feedback";
@@ -56,56 +55,6 @@ export interface StudentAssessmentEvidence {
   knowledgePoints: AssessmentKnowledgePoint[];
   wrongItems: AssessmentWrongItem[];
   similarPracticeCount: number;
-}
-
-export type AssessmentImportStatus =
-  | "parsing"
-  | "matched"
-  | "needs_match"
-  | "confirmed"
-  | "error";
-
-export interface AssessmentImportItem {
-  id: string;
-  fileName: string;
-  status: AssessmentImportStatus;
-  reportStudentName: string;
-  reportStudentId: string;
-  matchedStudentId: string;
-  matchedStudentName: string;
-  evidence: StudentAssessmentEvidence | null;
-  error: string;
-}
-
-export interface AssessmentPdfParseResponse {
-  fileName: string;
-  reportStudentName: string;
-  reportStudentId: string;
-  matchedStudentId: string;
-  matchedStudentName: string;
-  matchStatus: "matched" | "needs_match";
-  evidence: StudentAssessmentEvidence;
-  warning?: string;
-}
-
-export interface AssessmentRosterIdentity {
-  id: string;
-  name: string;
-  studentId?: string;
-}
-
-export interface AssessmentFolderPlan {
-  totalPdfCount: number;
-  matched: Array<{
-    fileIndex: number;
-    fileName: string;
-    studentId: string;
-    studentName: string;
-  }>;
-  missingStudents: Array<{ id: string; name: string }>;
-  ignoredFileCount: number;
-  duplicateStudents: string[];
-  folderName: string;
 }
 
 const EMPTY_MATERIAL: LessonFeedbackMaterial = {
@@ -289,87 +238,6 @@ export function isLessonFeedbackMaterial(value: unknown): value is LessonFeedbac
 
 export function isStudentAssessmentEvidence(value: unknown): value is StudentAssessmentEvidence {
   return StudentAssessmentEvidenceSchema.safeParse(value).success;
-}
-
-export function isAssessmentImportItem(value: unknown): value is AssessmentImportItem {
-  return AssessmentImportItemSchema.safeParse(value).success;
-}
-
-export function assessmentEvidenceByStudent(
-  items: AssessmentImportItem[],
-): Record<string, StudentAssessmentEvidence> {
-  return Object.fromEntries(items
-    .filter((item) => (
-      item.status === "confirmed"
-      && Boolean(item.matchedStudentId)
-      && item.evidence !== null
-    ))
-    .map((item) => [item.matchedStudentId, item.evidence as StudentAssessmentEvidence]));
-}
-
-function comparableIdentity(value: string) {
-  return value.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, "");
-}
-
-function folderNameFrom(files: Array<{ name: string; webkitRelativePath?: string }>) {
-  const relativePath = files.find((file) => file.webkitRelativePath)?.webkitRelativePath ?? "";
-  return relativePath.split("/").filter(Boolean)[0] ?? "";
-}
-
-export function planAssessmentFolderImport(
-  files: Array<{ name: string; webkitRelativePath?: string }>,
-  roster: AssessmentRosterIdentity[],
-): AssessmentFolderPlan {
-  const pdfs = files
-    .map((file, fileIndex) => ({ file, fileIndex }))
-    .filter(({ file }) => file.name.toLocaleLowerCase().endsWith(".pdf"));
-  const matchedStudentIds = new Set<string>();
-  const duplicateStudentIds = new Set<string>();
-  const matched: AssessmentFolderPlan["matched"] = [];
-
-  for (const { file, fileIndex } of pdfs) {
-    const fileIdentity = comparableIdentity(file.name);
-    const idMatches = roster.filter((student) => (
-      Boolean(student.studentId)
-      && fileIdentity.includes(comparableIdentity(student.studentId ?? ""))
-    ));
-    const nameMatches = roster.filter((student) => (
-      Boolean(student.name)
-      && fileIdentity.includes(comparableIdentity(student.name))
-    ));
-    const candidates = idMatches.length === 1
-      ? idMatches
-      : nameMatches.sort((left, right) => right.name.length - left.name.length);
-    if (!candidates.length) continue;
-    const longestNameLength = candidates[0].name.length;
-    const equallySpecific = candidates.filter((student) => student.name.length === longestNameLength);
-    if (idMatches.length !== 1 && equallySpecific.length !== 1) continue;
-    const student = idMatches.length === 1 ? idMatches[0] : equallySpecific[0];
-    if (matchedStudentIds.has(student.id)) {
-      duplicateStudentIds.add(student.id);
-      continue;
-    }
-    matchedStudentIds.add(student.id);
-    matched.push({
-      fileIndex,
-      fileName: file.name,
-      studentId: student.id,
-      studentName: student.name,
-    });
-  }
-
-  return {
-    totalPdfCount: pdfs.length,
-    matched,
-    missingStudents: roster
-      .filter((student) => !matchedStudentIds.has(student.id))
-      .map((student) => ({ id: student.id, name: student.name })),
-    ignoredFileCount: pdfs.length - matched.length,
-    duplicateStudents: roster
-      .filter((student) => duplicateStudentIds.has(student.id))
-      .map((student) => student.name),
-    folderName: folderNameFrom(files),
-  };
 }
 
 export function lessonMaterialHasContent(material: LessonFeedbackMaterial) {

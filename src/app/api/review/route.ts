@@ -4,7 +4,6 @@ import { processDraftReview } from "@/services/review-service";
 import { ServiceError } from "@/services/service-error";
 import { assertClassInSemester, requireSemesterId } from "@/services/student-enrollment-service";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
-import { hasProductCapability } from "@/lib/product-edition";
 
 // GET /api/review - list all drafts
 export async function GET(request: NextRequest) {
@@ -47,7 +46,6 @@ export async function GET(request: NextRequest) {
         // Transcript drafts have their own editor and must never enter score review.
         kind: { not: "classroom_transcript" },
         ...(draftId ? { id: draftId } : {}),
-        ...(!hasProductCapability("wecomIntegration") ? { NOT: { id: { startsWith: "wcc-" } } } : {}),
       },
       orderBy: { createdAt: "desc" },
     });

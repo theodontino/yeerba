@@ -204,10 +204,15 @@ sym = {
 }
 
 
-def decode(b):
+def decode(b, *, preview=False):
     if any(op in (0x213, 0x324) for op, _ in records(b)):
         return None
-    return linear(glyphs(b))
+    chars = glyphs(b)
+    if preview and chars:
+        indices = left_indices(chars)
+        if indices:
+            return "".join(indices)
+    return linear(chars)
 
 
 def glyphs(b):
@@ -414,21 +419,24 @@ def extended(obj, z, cv):
         return v.strip().replace("_x", "ₓ")
     # Stacked indices at the left of an element. Compare each row independently.
     match = re.fullmatch(r"([₀-₉]+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)([A-Z][a-z]?)?", s)
-    if match:
-        small = [c for c in chars if c[2] in (222, 224)]
-        base = [c for c in chars if c[2] >= 300]
-        rows = sorted({c[1] for c in small})
-        if len(small) + len(base) != len(chars) or rows not in ([244, 515], [276, 568]):
-            return
-        if base and min(c[0] for c in base) <= max(c[0] for c in small):
-            return
-        top, bottom = ["".join(c[3] for c in sorted(small) if c[1] == y) for y in rows]
-        if (
-            bottom.translate(sub),
-            top.translate(sup),
-            linear(base) if base else "",
-        ) == (match[1], match[2], match[3] or ""):
-            return s
+    if match and left_indices(chars) == (match[1], match[2], match[3] or ""):
+        return s
+
+
+def left_indices(chars):
+    # Keep each row together even if lower and upper digits share x coordinates.
+    small = [c for c in chars if c[2] in (222, 224)]
+    base = [c for c in chars if c[2] >= 300]
+    rows = sorted({c[1] for c in small})
+    if len(small) + len(base) != len(chars) or rows not in ([244, 515], [276, 568]):
+        return
+    if base and min(c[0] for c in base) <= max(c[0] for c in small):
+        return
+    top, bottom = ["".join(c[3] for c in sorted(small) if c[1] == y) for y in rows]
+    if top.isdigit() and bottom.isdigit():
+        label = linear(base) if base else ""
+        if not base or (label and re.fullmatch(r"[A-Z][a-z]?", label)):
+            return bottom.translate(sub), top.translate(sup), label
 
 
 def plan(db, media, docs, cv):
@@ -466,7 +474,11 @@ def candidates(db, media, docs, cv, upgrade):
                 for o in objs
             ]
         for id, raw, issues, revision, draft in db.execute(
-            "select id,originalJson,issues,revision,draft from BankIntake where materialId=? and issues like '%FORMULA%' and questionId is null and ((draft is null and revision=0) or (revision=1 and draft like '%[FORMULA]%'))",
+            """select a.importId,a.originalJson,a.issues,a.revision,
+                case when a.revision>0 then json_object('stem',v.stemText,'options',json(v.optionsJson),'answer',coalesce(v.answerText,''),'analysis',coalesce(v.analysisText,'')) end
+                from QuestionSourceAppearance a join Question q on q.id=a.questionId join QuestionVersion v on v.id=q.currentVersionId
+                where a.materialId=? and a.importId is not null and a.issues like '%FORMULA%' and q.reviewState='unreviewed' and
+                (a.revision=0 or (a.revision=1 and instr(v.stemText||v.optionsJson||coalesce(v.answerText,'')||coalesce(v.analysisText,''),'[FORMULA]')>0))""",
             (mid,),
         ):
             row = json.loads(raw)
@@ -556,7 +568,9 @@ def main():
     allobj = {}
     docs = {}
     for mid, sha, loc in db.execute(
-        "select distinct s.id,s.sha256,a.relativeLocator from BankIntake b join SourceMaterial s on b.materialId=s.id join QuestionAsset a on a.id=s.fileAssetId where b.questionId IS NULL AND ((b.draft IS NULL AND b.revision=0) OR (b.revision=1 AND b.draft LIKE '%[FORMULA]%')) AND b.issues like '%FORMULA%'"
+        """select distinct s.id,s.sha256,a.relativeLocator from QuestionSourceAppearance b
+        join Question q on q.id=b.questionId join SourceMaterial s on b.materialId=s.id
+        join QuestionAsset a on a.id=s.fileAssetId where b.importId is not null and q.reviewState='unreviewed' and b.revision<=1 and b.issues like '%FORMULA%'""",
     ):
         p = media / loc
         if media not in p.resolve().parents or sha256_file(p) != sha:
@@ -589,5 +603,19 @@ def main():
     )
 
 
+def read_previews(previews):
+    """Text hints only. No OLE execution, material paths, or database access."""
+    import base64
+
+    for value in previews:
+        try:
+            yield decode(base64.b64decode(value, validate=True), preview=True)
+        except (ValueError, IndexError, struct.error):
+            yield None
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--read-previews"]:
+        print(json.dumps(list(read_previews(json.load(sys.stdin)))))
+    else:
+        main()

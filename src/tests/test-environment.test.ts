@@ -45,22 +45,4 @@ describe("isolated test environment safety", () => {
     }
   });
 
-  it("propagates the selected build edition to code running inside isolated tests", () => {
-    const previousEdition = process.env.STUDENT_TRACK_EDITION;
-    const previousPublicEdition = process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION;
-    process.env.STUDENT_TRACK_EDITION = "core";
-    process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION = "full";
-
-    const environment = createIsolatedTestEnvironment();
-    try {
-      expect(environment.env.STUDENT_TRACK_EDITION).toBe("core");
-      expect(environment.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION).toBe("core");
-    } finally {
-      removeIsolatedTestEnvironment(environment.rootDir);
-      if (previousEdition === undefined) delete process.env.STUDENT_TRACK_EDITION;
-      else process.env.STUDENT_TRACK_EDITION = previousEdition;
-      if (previousPublicEdition === undefined) delete process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION;
-      else process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION = previousPublicEdition;
-    }
-  });
 });

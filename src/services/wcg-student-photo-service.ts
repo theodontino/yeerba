@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import { ServiceError } from "@/services/service-error";
 import { createStudentPhotoCandidate } from "@/services/student-media-service";
 
@@ -58,7 +57,6 @@ async function wcgJson(pathname: string) {
 }
 
 export async function listWcgStudentPhotoCandidates() {
-  assertProductCapability("wecomIntegration");
   return ListSchema.parse(await wcgJson("/api/v1/student-photo-handoffs"));
 }
 
@@ -67,7 +65,6 @@ export async function importWcgStudentPhotoCandidate(input: {
   studentId: string;
   expectedSha256: string;
 }) {
-  assertProductCapability("wecomIntegration");
   const expectedSha256 = z.string().regex(/^[a-f0-9]{64}$/).parse(input.expectedSha256);
   const content = ContentSchema.parse(await wcgJson(
     `/api/v1/student-photo-handoffs/${encodeURIComponent(input.handoffId)}/content`,

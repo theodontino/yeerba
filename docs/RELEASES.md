@@ -6,7 +6,7 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Yeerba | 1.0.0-beta.5 | **助教自主录卷与按设问选题**。保留题源与教师修订，支持共享题篮接续和直接关联的旧逐字稿查证。沿用数据库结构、STEP 和 WCG 的交换约定。 |
+| Yeerba | 1.0.0-beta.6 | 私有源码测试版，仅支持 macOS。助教自主收题和交回反馈草稿，出卷只提供 PDF。延续 beta.5 数据及 STEP、WCG 契约。 |
 | WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 叶儿粑 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
 | STEP | 0.3.2 | 当前对接版本（build 5）。iPhone 版可与 叶儿粑 进行实验性附近直连；Android 0.1.0-alpha.1 通过 STEP V1/V2 文件与 叶儿粑 协作，尚不支持附近直连。 |
 
@@ -16,7 +16,7 @@ Yeerba 与 WCG 的正式业务交付仍以本地文件为主；在线耦合包�
 
 ## 当前联合验证边界
 
-- **支持范围**　叶儿粑只面向 Mac，交付 macOS Full。保留的 Core 能力开关仅供内部兼容检查。
+- **支持范围**　叶儿粑只面向 Mac，交付 macOS Full。安装器保留固定的 full 构建标识，旧 Core 配置无法启动。
 - **Yeerba Full**：保持 WCG handoff、教师批准和 no-send 草稿边界；受限 Writer 只读取服务端披露输入，legacy 历史计划只读其生成记录且不再继续调用模型。
 - **离线交付**：macOS Full 离线包不携带教学数据，卸载后保留数据库和运行目录。macOS ZIP 在签名与公证完成前不称为 `.app` 正式安装包。
 - **WCG**：联合验证聚焦 handoff 谱系、已批准反馈草稿不发送填入、会话定位、输入框安全复核和协议兼容性；WCG 自身 SwiftUI / FastAPI / Accessibility 内部接口不属于 叶儿粑 协议快照。

@@ -1,3 +1,4 @@
+import {openReturnedFeedback} from "./feedback-handoff";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import * as XLSX from "xlsx";
@@ -104,7 +105,6 @@ test.describe("教师纯页面课后验收", () => {
     });
 
     await test.step("规划：设置默认计划并在刷新后留在第二步", async () => {
-      await page.getByLabel("生成方式").selectOption("free");
       await page.getByLabel("详略").selectOption("detailed");
       await page.getByLabel("语气").selectOption("professional");
       await page.getByLabel("总体要求").first().fill(outputRequirement);
@@ -118,16 +118,15 @@ test.describe("教师纯页面课后验收", () => {
       await page.reload();
       await expect(page.getByRole("navigation", { name: "反馈计划阶段" })).toContainText("规划");
       await expect(page.getByText("计划草稿 · 自动保存", { exact: true })).toBeVisible();
-      await expect(page.getByLabel("生成方式")).toHaveValue("free");
       await expect(page.getByLabel("总体要求").first()).toHaveValue(outputRequirement);
     });
 
-    await test.step("生成与恢复：保存计划后单独启动，并可回看三步", async () => {
-      await page.getByRole("button", { name: "保存并开始生成" }).click();
+    await test.step("助教交稿与恢复：保存计划后接收草稿，并可回看三步", async () => {
+      await openReturnedFeedback(page);
       await expect(page).toHaveURL(/view=studio/);
-      await expect(page.getByRole("heading", { name: "生成与复核" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "反馈复核" })).toBeVisible();
       await page.reload();
-      await expect(page.getByRole("heading", { name: "生成与复核" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "反馈复核" })).toBeVisible();
       await expect(page.getByLabel("反馈队列")).toBeVisible();
       await expect(page.getByRole("button", { name: "导出全部反馈" })).toBeDisabled();
 
@@ -138,9 +137,9 @@ test.describe("教师纯页面课后验收", () => {
       await expect(page).toHaveURL(/view=plan/);
       await expect(page.getByText("计划总览 · 源计划已冻结", { exact: true })).toBeVisible();
       await expect(page.getByLabel("总体要求")).toBeEnabled();
-      await page.getByRole("button", { name: /生成 生成、复核与批准/ }).click();
+      await page.getByRole("button", { name: /复核 助教交稿、核对与批准/ }).click();
       await expect(page).toHaveURL(/view=studio/);
-      await expect(page.getByRole("heading", { name: "生成与复核" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "反馈复核" })).toBeVisible();
     });
 
     await test.step("逐学生复核：未保存时不批准，批量批准保留选择", async () => {

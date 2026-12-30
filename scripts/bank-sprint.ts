@@ -1,3 +1,4 @@
+import {importQuestion} from "../src/services/import-question";
 import "dotenv/config";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
@@ -60,7 +61,7 @@ async function main() {
         ),
       ].join("\n"),
     });
-    const existing = await prisma.bankIntake.findUnique({ where: { id } });
+    const existing = await prisma.questionSourceAppearance.findUnique({where:{importId:id}});
     if (existing && existing.originalJson !== originalJson)
       throw Error("source changed");
     if (existing || process.argv[3] !== "--apply") continue;
@@ -85,15 +86,13 @@ async function main() {
           throw Error("unsafe image");
         images.push({ ref: assets[i].expectedRelPath, id: a.id });
       }
-      await tx.bankIntake.create({
-        data: {
+      await importQuestion(tx,{
           id,
           materialId: material.id,
           fingerprint: id,
           originalJson,
           imagesJson: JSON.stringify(images),
           issues: '["MISSING_ANSWER"]',
-        },
       });
     });
     count++;

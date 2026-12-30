@@ -1,8 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { TEST_TEACHER_CONFIRMATION } from "../scripts/test-fixture-data";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { assertSafeTestDatabaseUrl } from "../scripts/test-environment";
 import { buildTestPdf } from "../src/tests/synthetic-paper";
+
+async function openDelivery(page:Page,title:string,pdf:Buffer,rows:Array<{
+  stem:string;top:number;bottom:number;printed?:string;printedAnalysis?:string;
+}>){
+  assertSafeTestDatabaseUrl();
+  const id=execFileSync(process.execPath,["--import","tsx","e2e/fixtures/import-agent-paper.ts"],{
+    encoding:"utf8",input:JSON.stringify({title,pdf:pdf.toString("base64"),rows}),timeout:25_000,
+  }).trim();
+  await page.goto("/questions/library?view=maintenance&tab=materials&material="+encodeURIComponent(id));
+}
 
 // Each call starts a fresh stdio client with no history from the browser.
 function mcp(base: string, name: string, args: object) {
@@ -52,22 +62,10 @@ test("选用原卷中的一道小问，保存顺序后从空白窗口搜回并�
     "合成理由乙",
   ].map((text, i) => ({ x: 60, y: 740 - i * 30, text }));
   const start = "/questions/library?view=maintenance&tab=materials";
-  await page.goto(start);
-  const qwen = page.getByRole("button", { name: "千问自主录卷", exact: true });
-  if (process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION !== "core") {
-    await expect(qwen).toHaveAttribute("aria-pressed", "true");
-    const basic = page.getByRole("button", { name: "基础识别", exact: true });
-    await basic.click();
-    await expect(basic).toHaveAttribute("aria-pressed", "true");
-  }
-  await page
-    .locator('input[type="file"][accept*=".pdf"]')
-    .first()
-    .setInputFiles([
-      { name: label + "-题目版.pdf", mimeType: "application/pdf", buffer: buildTestPdf([prompt]) },
-      { name: label + "-解析版.pdf", mimeType: "application/pdf", buffer: buildTestPdf([prompt, key]) },
-    ]);
-  await page.getByRole("button", { name: "匹配解析并拆题" }).click({ timeout: 20000 });
+  await openDelivery(page,label+"-题目版.pdf",buildTestPdf([prompt,key]),[
+    {stem:prompt.slice(1,4).map(p=>p.text).join("\n"),top:32,bottom:199,printed:"合成甲解",printedAnalysis:"合成理由甲"},
+    {stem:"合成乙",top:202,bottom:290,printed:"合成乙解",printedAnalysis:"合成理由乙"},
+  ]);
   await expect(page.locator('textarea[name="answer"]')).toHaveValue("合成甲解");
   await page.getByText("备课选题与助教共享", { exact: false }).first().click();
   const two = page.getByRole("navigation", { name: "题目候选" }).getByRole("button").nth(1);
@@ -102,7 +100,7 @@ test("选用原卷中的一道小问，保存顺序后从空白窗口搜回并�
     await expect(next.locator('textarea[name="analysis"]')).toHaveValue("合成解析修订");
     await expect(next.getByText("0 道已收题", { exact: false })).toBeVisible();
     await next.getByText("备课选题与助教共享", { exact: false }).first().click();
-    await next.getByText("仅本机 · 共享给助教").click();
+    await next.getByText(/仅本机 · 共享给助教|助教可查题 · 管理共享/).click();
     await next.getByLabel("共享确认凭据").fill(TEST_TEACHER_CONFIRMATION);
     await next.getByRole("button", { name: "确认共享选题" }).click();
     await expect(next.getByRole("button", { name: "查收助教建议" })).toBeVisible();
@@ -137,32 +135,15 @@ test("选用原卷中的一道小问，保存顺序后从空白窗口搜回并�
   }
 });
 
-test("教师只收选定的一题，重开后继续放入现有题篮", async ({ page, request }, info) => {
+test("教师只收选定的一题，重开后继续放入现有题篮", async ({ page }, info) => {
   assertSafeTestDatabaseUrl();
-  const { default: sharp } = await import("sharp");
   const label = "合成题篮衔接" + info.project.name;
   const rows = ["1 填空题", label + "甲", "2 解答题", label + "乙，请补全缺项并配平离子方程式。"];
   const buffer = buildTestPdf([rows.map((text, i) => ({ x: 60, y: 740 - 32 * i, text }))]);
-  const raster = await sharp(
-    Buffer.from(
-      '<svg width="612" height="792" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/>' +
-        rows
-          .map((line, i) => '<text x="60" y="' + (52 + 32 * i) + '" font-size="12">' + line + "</text>")
-          .join("") +
-        "</svg>",
-    ),
-  )
-    .png()
-    .toBuffer();
-  const src = await request.post("/api/questions/materials", {
-    multipart: {
-      file: { name: label + ".pdf", mimeType: "application/pdf", buffer },
-      pageImages: { name: "page.png", mimeType: "image/png", buffer: raster },
-    },
-  });
-  expect(src.ok()).toBe(true);
-  const { material } = await src.json();
-  await page.goto("/questions/library?view=maintenance&tab=materials&material=" + material.id);
+  await openDelivery(page,label+".pdf",buffer,[
+    {stem:rows[1],top:33,bottom:127},
+    {stem:rows[3],top:129,bottom:210},
+  ]);
   await page.getByRole("navigation", { name: "题目候选" }).getByRole("button").nth(1).click();
   await page.locator('textarea[name="answer"]').fill("合成答案乙");
   await page.locator('textarea[name="analysis"]').fill("合成解释");
@@ -206,20 +187,14 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
     "解析",
     "合成说明。",
   ];
-  await page.goto("/questions/library?view=maintenance&tab=materials");
-  if (process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION !== "core")
-    await page.getByRole("button", { name: "基础识别", exact: true }).click();
-  await page
-    .locator('input[type="file"][accept*=".pdf"]')
-    .first()
-    .setInputFiles({
-      name: name + ".pdf",
-      mimeType: "application/pdf",
-      buffer: buildTestPdf([lines.map((text, i) => ({ x: 60, y: 758 - i * 35, text }))]),
-    });
+  const pages=[lines.slice(0,4),lines.slice(4)].map(part=>part.map((text,i)=>({x:60,y:758-i*35,text})));
+  await openDelivery(page,name+".pdf",buildTestPdf(pages),[
+    {stem:lines[1],top:16,bottom:104,printed:lines[7],printedAnalysis:lines[9]},
+    {stem:lines[3],top:109,bottom:212,printed:lines[12],printedAnalysis:lines[14]},
+  ]);
   await expect(page.getByText("标注与入库", { exact: true })).toBeVisible({ timeout: 12000 });
   await page.getByText("备课选题与助教共享", { exact: false }).first().click();
-  await page.getByText("仅本机 · 共享给助教").click();
+  await page.getByText(/仅本机 · 共享给助教|助教可查题 · 管理共享/).click();
   await page.getByLabel("共享确认凭据").fill(TEST_TEACHER_CONFIRMATION);
   await page.getByRole("button", { name: "确认共享选题" }).click();
   await expect(page.getByRole("button", { name: "查收助教建议" })).toBeVisible();
@@ -292,11 +267,10 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
   }
 });
 
-test("默认千问自主录卷，服务离线时只保留原件，选择基础识别后再处理", async ({page},info) => {
-  test.skip(process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION === "core");
+test("千问离线时保留原件，不回退到规则拆题", async ({page},info) => {
   assertSafeTestDatabaseUrl();
   await page.goto("/questions/library?view=maintenance&tab=materials");
-  await expect(page.getByRole("button",{name:"千问自主录卷",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(page.getByText("千问自主录卷",{exact:true})).toBeVisible();
   let local = 0;
   await page.route("**/api/questions/materials/*", route => {
     const req = route.request();
@@ -310,10 +284,9 @@ test("默认千问自主录卷，服务离线时只保留原件，选择基础�
     name:"合成读卷暂停.pdf", mimeType:"application/pdf",
     buffer:buildTestPdf([[{text:"1. 合成材料，写出产物。"+info.project.name, x:45,y:730}]]),
   });
-  await expect(page.getByText("等待本机 Qwen 读取原件",{exact:true})).toBeVisible();
+  await expect(page.getByText(/材料已保存.*合成测试 · 模型离线/)).toBeVisible();
+  await expect(page.getByText("已保留原页，等待助教整理材料。",{exact:true})).toBeVisible();
   await expect(page.getByText("标注与入库",{exact:true})).toHaveCount(0);
-  await page.getByRole("group",{name:"试卷录入方式"}).getByRole("button",{name:"基础识别"}).click();
-  await page.getByRole("button",{name:"用基础识别重新拆题"}).click();
-  await expect(page.getByText("标注与入库",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:/基础识别|重新拆题/})).toHaveCount(0);
   expect(local).toBe(1);
 });

@@ -1,3 +1,4 @@
+import {readMaterialMeta, recorded} from "@/services/source-questions";
 import { blockProgramIntake } from "@/services/intake-policy";
 import { agentCanFindMaterial } from "@/services/bank-search-entries";
 import { docx, intakeSheet, changeIntake, publishReviewed } from "@/services/question-intake";
@@ -41,10 +42,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     });
     if (!material) return NextResponse.json({ error: "来源材料不存在" }, { status: 404 });
     const appearances = await prisma.questionSourceAppearance.findMany({
-      where: { materialId: id },
+      where: { materialId: id,...recorded },
       select: { questionNo: true, questionId: true, question: { select: { currentVersionId: true } } },
     });
-    const parsed = parseStoredMaterialMeta(material.pagesJson);
+    const parsed = await readMaterialMeta(material.pagesJson);
     const ids = appearances.flatMap((a) => (a.question.currentVersionId ? [a.question.currentVersionId] : []));
     const versions = ids.length
       ? await prisma.questionVersion.findMany({
@@ -107,6 +108,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
           material.mimeType === "application/pdf" && !parsed.review?.companion
             ? await companions(material.title, material.id)
             : [],
+        groups: parsed.groups,
         questions: parsed.questions,
         pages: parsed.pages.map((page) => ({
           pageNumber: page.pageNumber,
@@ -139,7 +141,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
           return NextResponse.json({error:"请从本机 叶儿粑 题库发起整理"},{status:403});
         const input=localWorkAction.parse(body);
         if(input.action==="pauseWork")pauseIntakeWork(id);
-        else after(await startIntakeWork(id,input.revision,input.limit??500,undefined,{ coordinator:true, batch:input.batch }));
+        else after(await startIntakeWork(id,input.revision,{ coordinator:true, batch:input.batch }));
         return NextResponse.json(intakeActivity(id),{headers:{"Cache-Control":"no-store"}});
       }
       if (body?.action === "publish") {

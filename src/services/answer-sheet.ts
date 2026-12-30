@@ -1,7 +1,7 @@
 import QR from "qrcode-generator";
 import {paperCode,type DraftItem} from "@/lib/contracts/editable-paper";
 import type {Box,Card,Layout} from "@/lib/contracts/grading";
-import {renderDocumentFile} from "./bank-word";
+import {renderDocumentFile} from "./bank-pdf";
 import {ServiceError} from "./service-error";
 
 // Five drawing units per mm. The four registration marks are the entire scan coordinate system.
@@ -86,5 +86,5 @@ export function drawCard(batch:{paperId?:string;code:string;title:string;classNa
 export function renderCards(batch:{code:string;title:string;className:string},cards:Card[],layout:Layout){
   if(!cards.length||cards.length*layout.length>400)throw new ServiceError("一次最多生成 400 页，请分组下载",400);
   const sheets=cards.flatMap(card=>layout.map((boxes,i)=>drawCard(batch,card,boxes,i+1,layout.length)));
-  return renderDocumentFile("pdf",{mode:"sheets",sheets});
+  return renderDocumentFile({mode:"sheets",sheets});
 }

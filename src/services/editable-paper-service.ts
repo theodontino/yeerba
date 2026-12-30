@@ -1,11 +1,10 @@
-import {changeTray,readTray,pickItem,materializePick,unavailablePositions,pickRevision} from "./live-basket";
-import {parseStoredMaterialMeta} from "./question-capture-service";
+import {changeTray,readTray,materializePick,unavailablePositions,pickRevision} from "./live-basket";
 import {readPin} from "./picked-candidates";
 import {trayAction,type Tray,type PickRow} from "@/lib/contracts/live-basket";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import type {Prisma,PrismaClient} from "@/generated/prisma/client";
-import {paperDraftOp,paperBody,savePaperDraft,approvePaperDraft,paperItem,
+import {pickItem,paperDraftOp,paperBody,savePaperDraft,approvePaperDraft,paperItem,
   type DraftView,type DraftBody,type DraftItem,type PaperDraftOp} from "@/lib/contracts/editable-paper";
 import {composePaper,digest} from "./paper-composition";
 import {ServiceError} from "./service-error";
@@ -83,8 +82,19 @@ export async function readDraft(db:DB,id:string,actor:Author,revision?:number){
   const row=revision===undefined?last:visible(await db.questionBasketRevision.findFirst({
     where:{ownerKey,basketKey:last.basketKey,revision},include:{items:pins},
   }),actor);
-  if(actor==="agent")for(const i of snap(row).body.items)if(i.candidateRef)await readPin(db,i.candidateRef,"agent");
+  if(actor==="agent")await checkDraftAccess(db,snap(row).body);
   return {...await display(db,row),latestRevision:last.revision};
+}
+// A shared draft does not make an unshared question public. A pending
+// version needs its own live permission check, including after a hand-off.
+async function checkDraftAccess(db:DB,body:z.infer<typeof paperBody>){
+  const direct=new Set<string>();
+  for(const item of body.items){
+    const pin=item.candidateRef?await readPin(db,item.candidateRef,"agent"):null;
+    for(const s of item.sources)if(pin?.questionId!==s.questionId||pin.versionId!==s.versionId)direct.add(s.questionId);
+  }
+  if(direct.size&&await db.question.count({where:{id:{in:[...direct]},reviewState:{not:"recorded"}}}))
+    throw new ServiceError("请从检索结果的 target 推荐待核题，避免使用已撤回的原件",403);
 }
 function changeItems(body:DraftBody,p:PaperDraftOp){
   const items=body.items.slice();
@@ -123,6 +133,7 @@ async function writeInTx(tx:Prisma.TransactionClient,p:Save|PaperDraftOp,actor:A
       if(replay.ownerKey!==ownerKey||replay.requestHash!==requestHash)conflict("这个请求已用于不同的组卷内容");
       const id=replay.basketKey.slice("editable-".length);
       visible(await latest(tx,id),actor);
+      if(agent)await checkDraftAccess(tx,snap(visible(replay,actor)).body);
       return display(tx,visible(replay,actor));
     }
     const old=p.draftId?visible(await latest(tx,p.draftId),actor):null;
@@ -130,9 +141,10 @@ async function writeInTx(tx:Prisma.TransactionClient,p:Save|PaperDraftOp,actor:A
     const prev=old?snap(old):null;
     const body=agent?(prev?changeItems(prev.body,p):paperBody.parse({title:p.title,minutes:p.minutes,
       instructions:p.instructions,selection:p.selection,items:p.items})):p.body;
+    if(agent)await checkDraftAccess(tx,body);
     for(const i of body.items)if(i.candidateRef){
       if(agent&&!prev?.body.items.some(v=>v.candidateRef===i.candidateRef))throw new ServiceError("请先通过试题篮推荐候选",403);
-      await readPin(tx,i.candidateRef,agent?"agent":"publish");
+      if(!agent)await readPin(tx,i.candidateRef,"publish");
     }
     const composed=await composePaper(tx,body,prev?.body);
     const before=new Map(prev?.body.items.map(i=>[i.itemId,i]));
@@ -154,8 +166,8 @@ export async function teacherBasket(db:PrismaClient,raw:unknown){
       if(i.kind==="bank"&&i.sources[0])restored.push(await materializePick(db,i.sources[0],"teacher"));
       else if(i.candidateRef){
         const pin=await readPin(db,i.candidateRef,"publish");
-        restored.push({key:JSON.stringify([pin.target.materialId,pin.target.recordId??pin.target.no,pin.part]),
-          questionId:"candidate-"+i.candidateRef,versionId:i.candidateRef,candidateRef:i.candidateRef,author:"teacher",
+        restored.push({key:JSON.stringify([pin.questionId,pin.part]),
+          questionId:pin.questionId??"candidate-"+i.candidateRef,versionId:pin.versionId??i.candidateRef,candidateRef:i.candidateRef,author:"teacher",
           target:pin.target,part:pin.part,reason:"",title:pin.description,type:pin.type,topic:pin.topic,difficulty:pin.difficulty,
           warning:pin.warning,href:pin.href,location:pin.location,...pin.source});
       }
@@ -166,6 +178,26 @@ export async function teacherBasket(db:PrismaClient,raw:unknown){
     body:paperBody.parse({title:b.title,items:b.items.map(pickItem)})},"teacher",b),restored);
 
 }
+// Inserting a pending item from the catalog needs the same version and
+// source checks as picking it from the tray, without changing the tray.
+export async function prepareTeacherDraft(db:PrismaClient,raw:unknown){
+  const body=paperBody.parse(raw);
+  const refs=body.items.filter(i=>i.kind==="bank"&&i.sources.length===1&&!i.sources[0].part&&
+    !i.stem&&!i.options.length&&!i.answer&&!i.analysis&&!i.candidateRef);
+  if(refs.length){
+    const pending=new Set((await db.question.findMany({
+      where:{id:{in:refs.map(i=>i.sources[0].questionId)},reviewState:{not:"recorded"}},select:{id:true}
+    })).map(q=>q.id));
+    for(const item of refs)if(pending.has(item.sources[0].questionId)){
+      const {questionId,versionId}=item.sources[0];
+      const picked=pickItem(await materializePick(db,{questionId,versionId},"teacher"));
+      Object.assign(item,{kind:picked.kind,sources:picked.sources,candidateRef:picked.candidateRef,
+        stem:picked.stem,options:picked.options,answer:picked.answer,analysis:picked.analysis});
+    }
+  }
+  return composePaper(db,body);
+}
+
 export async function saveTeacherDraft(db:PrismaClient,raw:unknown){
   return write(db,savePaperDraft.parse(raw),"teacher");
 }
@@ -182,7 +214,6 @@ export async function agentPaperWorkflow(db:PrismaClient,raw:unknown){
 export async function agentPaperDraft(db:PrismaClient,raw:unknown){
   const p=paperDraftOp.parse(raw);
   if(p.action==="basket"||p.action==="recommend")throw new ServiceError("请从常驻题篮入口操作",400);
-  if(p.items?.some(i=>i.webRef))throw new ServiceError("网页题集由教师在题库中导入后共享",403);
   if(p.action==="list")return listDrafts(db,"agent",p.search,p.offset,p.limit);
   if(p.action==="read"){
     if(!p.draftId)throw new ServiceError("read 需要 draftId",400);
@@ -213,23 +244,22 @@ async function collectItem(db:DB,draftId:string,i:DraftItem,subject:string){
   const id=collectedQuestionId(draftId,i);
   if(await db.question.findUnique({where:{id}}))return id;
   const pin=i.candidateRef?await readPin(db,i.candidateRef,"publish"):undefined;
+  if(i.kind==="candidate" && pin?.questionId && !pin.part){
+    const q=await db.question.findUniqueOrThrow({where:{id:pin.questionId}});
+    if(q.reviewState!=="recorded"){
+      if(q.currentVersionId!==pin.versionId)conflict("原题已变更，请重新选题");
+      await db.question.update({where:{id:q.id,reviewState:"unreviewed",currentVersionId:pin.versionId},data:{reviewState:"recorded"}});
+    }
+    return q.id;
+  }
   const versionId=id+"-1",status=i.answer.trim()?"complete":"pending_supplement";
   const diagrams=[...new Set(imageRefs([i.stem,...i.options,i.answer,i.analysis].join("\n")))];
   await db.question.create({data:{id,currentVersionId:versionId,subject,analysisStatus:status,
-    parentQuestionId:i.sources[0]?.questionId??null,
+    parentQuestionId:i.sources[0]?.questionId??pin?.questionId??null,
     versions:{create:{id:versionId,versionNumber:1,stemText:i.stem,optionsJson:JSON.stringify(i.options),
       diagramAssetIdsJson:JSON.stringify(diagrams),answerText:i.answer||null,analysisText:i.analysis||null,analysisStatus:status,
       changeKind:i.sources.length?"adaptation":"initial_capture",createdBy:"teacher",
-      changeNote:JSON.stringify({kind:i.kind,sources:i.sources,candidateRef:i.candidateRef,candidatePart:i.candidatePart,webRef:i.webRef,draftId,itemId:i.itemId})}}}});
-  if(pin&&!pin.target.origin&&i.kind==="candidate"&&!pin.part){
-    const src=await db.sourceMaterial.findUniqueOrThrow({where:{id:pin.target.materialId},select:{pagesJson:true}});
-    const q=parseStoredMaterialMeta(src.pagesJson).questions.find(q=>q.questionNo===pin.target.no);
-    if(!q)conflict("原件已更新，请重新选题");
-    await db.questionSourceAppearance.create({data:{materialId:pin.target.materialId,questionId:id,questionNo:pin.target.no,
-      locatorFingerprint:digest(["candidate",pin.target.materialId,pin.target.no,pin.originalHash]),
-      pageStart:q?.pageStart,pageEnd:q?.pageEnd,hasCrossPage:q?.hasCrossPage,hasSharedStem:q?.hasSharedStem,
-      regionsJson:JSON.stringify(q?.regions??[])}});
-  }
+      changeNote:JSON.stringify({kind:i.kind,sources:i.sources,candidateRef:i.candidateRef,candidatePart:i.candidatePart,draftId,itemId:i.itemId})}}}});
   return id;
 }
 export async function approveDraft(db:PrismaClient,raw:unknown,actor:{role:string;actorId:string}){

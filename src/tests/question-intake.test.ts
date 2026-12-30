@@ -1,6 +1,6 @@
-import {findLocalIntake,readIntakeProgress,startIntakeWork,workQuestionIntake} from "@/services/intake-work";
+import {readIntakeProgress,startIntakeWork,workQuestionIntake} from "@/services/intake-work";
 import {acceptDelivery} from "@/services/intake-delivery";
-import { IntakeTimeout, readLocalResult, readIntakePage } from "@/services/qwen-intake-runner";
+import { readIntakePage } from "@/services/qwen-intake-runner";
 import { it, expect, beforeEach, afterEach, vi } from "vitest";
 import { scryptSync, createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -15,10 +15,8 @@ import { ingestSourceMaterial } from "@/services/question-capture-service";
 import { cleanText, partsOf } from "@/lib/question-bank/intake-analysis";
 import { wcgQuestions } from "@/services/wcg-question-import";
 import { editNetwork, network, researchBank } from "@/services/question-network";
-import { annotateLocalIntake, submitIntakeAnnotations } from "@/services/question-intake";
-import { intakeReasoning, parseAnnotateArgs } from "../../scripts/bank-annotate";
+import { submitIntakeAnnotations } from "@/services/question-intake";
 import { parseAndValidateAnnotationOutput } from "@/lib/question-bank/annotation-validator";
-import { parseTaskAnnotations } from "@/lib/question-bank/intake-tasks";
 import { readCollection } from "@/services/material-review";
 import type { IntakeSheet } from "@/lib/contracts/question-intake";
 
@@ -83,6 +81,16 @@ async function fixture(name = "base") {
     mimeType: "application/pdf",
     pageImages: [raster],
   });
+  const m = await prisma.sourceMaterial.findUniqueOrThrow({where:{id:doc.material.id}});
+  const meta=JSON.parse(m.pagesJson);
+  expect(meta.questions).toEqual([]);
+  delete meta.layoutPending;
+  meta.questions=["（5分）合成氧化还原反应，补全缺项并配平离子方程式。","合成第二题\n（1）配平离子方程式。\n（2）说明理由。","根据缺失图推断产物。"].map((stemText,i)=>({
+    stemText,questionNo:String(i+1),rawLabel:String(i+1),qSeq:i+1,sectionIdx:0,sectionTitle:null,
+    hasSharedStem:false,sharedStemText:null,options:[],answerText:"合成答案"+(i+1),analysisText:["合成解析1","合成解析2","说明"][i],analysisStatus:"complete",
+    pageStart:1,pageEnd:1,hasCrossPage:false,regions:[{page:1,x:45,y:63+i*60,w:430,h:i===1?83:34}],diagramRefs:[],visualCount:0,hasLeakMarkers:false,
+  }));
+  await prisma.sourceMaterial.update({where:{id:m.id},data:{pagesJson:JSON.stringify(meta)}});
   documents.push(doc.material.id);
   return doc.material.id;
 }
@@ -240,7 +248,7 @@ it("外部助教引用另一小问的真实片段也会被拒绝", async () => {
   await expect(suggest("（1）")).rejects.toThrow("对应的作答位置");
   await expect(suggest("（2）")).resolves.toMatchObject({ formalWrites: 0 });
 });
-it("WCG 交接只返回白名单元数据，校验失败不入库，Core 不调用本机程序", async () => {
+it("WCG 交接只返回白名单元数据，校验失败不入库", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "test-wcg-source-"));
   try {
     const bytes = make("wcg");
@@ -260,10 +268,6 @@ it("WCG 交接只返回白名单元数据，校验失败不入库，Core 不调�
         : { fileId: selection.id, title: selection.title, sizeBytes: selection.sizeBytes, stagedPath },
     );
     const input = { action: "wcgFind", query: "合成", extension: "pdf", offset: 0 };
-    vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "core");
-    await expect(wcgQuestions(input, command)).rejects.toThrow();
-    expect(command).not.toHaveBeenCalled();
-    vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
     expect(await wcgQuestions(input, command)).toEqual({ files: [selection], more: false });
     const receive = { ...input, action: "wcgReceive", selection };
     await writeFile(stagedPath, Buffer.alloc(bytes.length));
@@ -275,173 +279,11 @@ it("WCG 交接只返回白名单元数据，校验失败不入库，Core 不调�
     documents.push(received.material.id);
     expect(received).toMatchObject({ count: 0, deduplicated: false });
     expect((await fetchView(received.material.id)).questions).toEqual([]);
-    await expect(wcgQuestions({...receive,reader:"basic"},command)).rejects.toMatchObject({status:403});
+    await expect(wcgQuestions({...receive,reader:"basic"},command)).rejects.toMatchObject({name:"ZodError"});
     expect(await wcgQuestions(receive, command)).toMatchObject({ deduplicated: true });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
-
-it("本机材料初标只追加有原文依据的待核建议，预览和重跑不改正式库或共享状态", async () => {
-  const id = await fixture("local");
-  const before = await fetchView(id);
-  const infer = vi.fn(async (text: string) => ({
-    ok: true,
-    uncertainFields: [],
-    evidenceGaps: [],
-    rejectedReasons: [],
-    annotations: [
-      {
-        dimension: "solution_method",
-        tag: "合成守恒配平",
-        targetPart: null,
-        description: null,
-        evidence: text.includes("缺项") ? "缺项" : "原文未出现的依据",
-      },
-    ],
-  }));
-  await expect(annotateLocalIntake(id, 10, false, infer)).resolves.toMatchObject({
-    pending: 1,
-    labels: 1,
-    skipped: 0,
-    formalWrites: 0,
-  });
-  expect((await fetchView(id)).revision).toEqual(before.revision);
-  await expect(annotateLocalIntake(id, 10, true, infer)).resolves.toMatchObject({
-    pending: 1,
-    formalWrites: 0,
-  });
-  const saved = await fetchView(id);
-  expect(saved.intake.rows[0].suggested?.labels[0].tag).toBe("合成守恒配平");
-  expect(saved.intake.rows[1].suggested).toBeUndefined();
-  await expect(annotateLocalIntake(id, 10, true, infer)).resolves.toMatchObject({
-    pending: 0,
-    skipped: 1,
-    formalWrites: 0,
-  });
-  expect((await fetchView(id)).revision).toEqual(saved.revision);
-  await expect(readCollection({ operation: "get_question_collection", materialId: id })).rejects.toThrow();
-  expect(await prisma.questionSourceAppearance.count({ where: { materialId: id } })).toBe(0);
-});
-
-it("本机补标保留原建议、只加对应小问的依据，重复提交不增加标签", async () => {
-  const id = await fixture("extra");
-  const base = { ok: true, uncertainFields: [], evidenceGaps: [], rejectedReasons: [] };
-  const first = {
-    dimension: "capability",
-    tag: "合成能力",
-    evidence: "说明理由",
-    targetPart: "（2）",
-    description: null,
-  };
-  const more = { ...first, dimension: "exam_pattern", tag: "合成理由辨析" };
-  const infer = async (text: string) => ({
-    ...base,
-    annotations: text.includes("说明理由") ? [first] : [],
-  });
-  await annotateLocalIntake(id, 10, true, infer);
-  const prev = await fetchView(id);
-  const next = async (text: string) => ({
-    ...base,
-    annotations: text.includes("说明理由")
-      ? [
-          first,
-          more,
-          { ...more, tag: "错位", targetPart: "（1）" },
-          { ...more, tag: "引用答案", evidence: "合成答案2" },
-        ]
-      : [],
-  });
-  const options = { supplement: true };
-  await expect(annotateLocalIntake(id, 10, false, next, options)).resolves.toMatchObject({
-    pending: 1,
-    labels: 1,
-    rejectedLabels: 2,
-  });
-  expect((await fetchView(id)).revision).toEqual(prev.revision);
-  await annotateLocalIntake(id, 10, true, next, options);
-  const updated = await fetchView(id);
-  expect(updated.intake.rows[1].suggested?.labels.map((l) => l.tag)).toEqual(["合成能力", "合成理由辨析"]);
-  await expect(annotateLocalIntake(id, 10, true, next, options)).resolves.toMatchObject({
-    pending: 0,
-    labels: 0,
-    formalWrites: 0,
-  });
-  expect((await fetchView(id)).revision).toEqual(updated.revision);
-});
-
-it("材料补标限材料入口，最高思考参数只传给对应的本机 Qwen 模型", () => {
-  expect(() => parseAnnotateArgs(["--supplement"])).toThrow();
-  expect(parseAnnotateArgs(["--material-id", "test-material", "--supplement"])).toMatchObject({
-    supplement: true,
-    apply: false,
-  });
-  expect(intakeReasoning("other-model")).toBeUndefined();
-  const config = intakeReasoning("Qwen4-35B-A3B-oQ6e-mtp")!;
-  expect(JSON.parse(config.env.CLAUDE_CODE_EXTRA_BODY)).toMatchObject({
-    thinking: { type: "enabled" },
-    chat_template_kwargs: { enable_thinking: true, reasoning_effort: "xhigh" },
-  });
-  expect(Number(config.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS)).toBeGreaterThan(
-    Number(config.env.MAX_THINKING_TOKENS),
-  );
-});
-
-it("独立对照不带入旧建议、不改变材料版本，按小问追踪新考法与拒绝原因", async () => {
-  const id = await fixture("compare");
-  for (const forbidden of [["--apply"], ["--supplement"]]) {
-    expect(() => parseAnnotateArgs(["--material-id", id, "--compare", ...forbidden])).toThrow();
-  }
-  expect(() => parseAnnotateArgs(["--compare"])).toThrow();
-  expect(parseAnnotateArgs(["--material-id", id, "--compare"])).toMatchObject({
-    compare: true,
-    apply: false,
-  });
-  await annotateLocalIntake(id, 10, true, async (_, _parts, { tasks }) =>
-    parseTaskAnnotations(
-      JSON.stringify({ items: [{ ref: "T1", labels: { exam_pattern: ["合成旧考法"] } }] }),
-      tasks,
-    ),
-  );
-  const before = await fetchView(id);
-  const infer = vi.fn(async () => {
-    throw new Error("不允许写入");
-  });
-  await expect(annotateLocalIntake(id, 10, true, infer, { compare: true })).rejects.toThrow();
-  expect(infer).not.toHaveBeenCalled();
-  const result = await annotateLocalIntake(
-    id,
-    10,
-    false,
-    async (text, _parts, plan) => {
-      expect(text).not.toContain("合成旧考法");
-      return parseTaskAnnotations(
-        JSON.stringify({
-          items: [
-            { ref: "T1", labels: { exam_pattern: ["合成新考法"] } },
-            { ref: "T2", labels: { exam_pattern: ["合成理由推断"] } },
-            { ref: "T3", labels: { prerequisite_check: ["checked_none"] } },
-          ],
-        }),
-        plan.tasks,
-      );
-    },
-    { compare: true },
-  );
-  expect(result).toMatchObject({
-    mode: "compare",
-    attempted: 3,
-    formalWrites: 0,
-    diagnostics: { unknown_task: 5 },
-  });
-  const row = result.comparison?.[1];
-  expect(row?.before.map((l) => l.tag)).toEqual(["合成旧考法"]);
-  expect(row?.after.map((l) => [l.tag, l.part])).toEqual([
-    ["合成新考法", "（1）"],
-    ["合成理由推断", "（2）"],
-  ]);
-  expect(JSON.stringify(result)).not.toContain("合成答案");
-  expect((await fetchView(id)).revision).toEqual(before.revision);
 });
 
 it("教师定义方法后另一卷能复用别名，只有经教师收题的小问能被正式检索", async () => {
@@ -466,22 +308,17 @@ it("教师定义方法后另一卷能复用别名，只有经教师收题的小�
       revision: 0,
     });
     const b = await fixture("terms-next");
-    const prompts: string[] = [];
-    const run = await annotateLocalIntake(b, 10, true, async (_, _parts, plan) => {
-      prompts.push(JSON.stringify(plan.vocabulary.teacher));
-      return parseTaskAnnotations(
-        JSON.stringify({
-          items: [
-            { ref: "T1", labels: { solution_method: [alias], knowledge_point:["合成知识"], exam_pattern:["合成考法"], prerequisite_knowledge:["合成先备"] } },
-            { ref: "T2", labels: { capability: ["合成解释能力"] } },
-          ],
-        }),
-        plan.tasks,
-      );
-    });
-    expect(run.pending).toBe(2);
-    expect(prompts).toHaveLength(2);
-    expect(prompts[0]).toContain(tag);
+    await post(b,(await fetchView(b)).revision,{action:"share",shared:true},teacher);
+    const op={operation:"work_question_intake" as const,materialId:b};
+    const task=await workQuestionIntake({...op,action:"take"});
+    if(!("ticket" in task))throw Error("未领取");
+    expect(JSON.stringify(task.questions)).toContain(tag);
+    await workQuestionIntake({...op,action:"submit",ticket:task.ticket,results:[{
+      no:"2",items:[
+        {ref:"T1",labels:{solution_method:[alias],knowledge_point:["合成知识"],exam_pattern:["合成考法"],prerequisite_knowledge:["合成先备"]}},
+        {ref:"T2",labels:{capability:["合成解释能力"]}},
+      ],
+    }]});
     const pending = await fetchView(b);
     expect(pending.intake.rows[1].suggested?.labels).toContainEqual(
       expect.objectContaining({ tag, part: "（1）", evidence: expect.stringContaining("配平离子方程式") }),
@@ -502,11 +339,6 @@ it("教师定义方法后另一卷能复用别名，只有经教师收题的小�
 });
 
 it("材料模式与正式题库分开，证据不符或代签先备时只能保留可定位的候选", () => {
-  expect(parseAnnotateArgs(["--material-id", "test-intake-1"]).apply).toBe(false);
-  expect(() => parseAnnotateArgs(["--material-id", "test-intake-1", "--question-id", "test-q"])).toThrow();
-  expect(() =>
-    parseAnnotateArgs(["--material-id", "test-intake-1", "--material-id", "test-intake-2"]),
-  ).toThrow();
   const source = "写出离子方程式";
   const raw = JSON.stringify({
     annotations: [
@@ -519,184 +351,6 @@ it("材料模式与正式题库分开，证据不符或代签先备时只能保�
   const partial = parseAndValidateAnnotationOutput(raw, source, { allowValidSubset: true });
   expect(partial.ok).toBe(false);
   expect(partial.annotations.map((t) => t.tag)).toEqual(["离子方程式书写"]);
-});
-
-it("本机保留不同于规则推断的考法，并能在对应小问中检索", async () => {
-  const id = await fixture("pattern-handoff");
-  const view = await fetchView(id);
-  const execute = await startIntakeWork(id, view.revision, 2, async (_, plan) => {
-    const items = plan.tasks.map((task) => ({
-      ref: task.ref,
-      labels:
-        task.part === "（1）"
-          ? { exam_pattern: ["缺项配平"], solution_method: ["合成配平方法"] }
-          : { capability: ["合成作答"] },
-    }));
-    return parseTaskAnnotations(JSON.stringify({ items }), plan.tasks);
-  });
-  await execute();
-  const saved = await fetchView(id);
-  expect(saved.intake.rows[1].suggested?.labels.map((t) => t.tag)).toContain("合成配平方法");
-  expect(saved.intake.rows[1].suggested?.labels.map((t) => t.tag)).toContain("缺项配平");
-  expect(saved.intake.rows[1].note.labels).toEqual([]);
-  expect(saved.capturedQuestionNos).toEqual([]);
-  const hit = await findLocalIntake(id, "缺项配平");
-  expect(hit.items).toContainEqual(expect.objectContaining({ no:"2", part:"（1）", proposedTerms:expect.arrayContaining(["缺项配平"]) }));
-});
-
-it("没附答案才求解，候选重读可见且不替代原卷、核验或教师修订", async () => {
-  const name = prefix + "solution";
-  const buffer = buildTestPdf([[name, "1. 合成样品由固液混合物组成，分离操作是____。"]
-    .map((text, i) => ({text, x:45, y:758 - 30*i}))]);
-  const raster = await sharp({create:{width:612,height:792,channels:3,background:"white"}}).png().toBuffer();
-  const { material: { id } } = await ingestSourceMaterial({
-    title: name+".pdf", buffer, mimeType:"application/pdf", pageImages:[raster],
-  });
-  documents.push(id);
-  const draft = {answer:"合成参考解答", explanation:"合成依据"};
-  for (const [source,solve] of [[id,true],[await fixture("preserved-key"),false]] as const) {
-    let calls = 0;
-    const run = await startIntakeWork(source,(await fetchView(source)).revision,1,async (_,plan)=>{
-      calls++;
-      expect(!!plan.solve?.length).toBe(solve);
-      const items=plan.tasks.map(t=>({ref:t.ref,labels:{exam_pattern:["合成操作选择"]},
-        answer:draft.answer,reason:draft.explanation}));
-      return readLocalResult(JSON.stringify({items}),plan);
-    });
-    await run();
-    expect(calls).toBe(1);
-    const view=await fetchView(source);
-    expect(view.intake.rows[0].solution).toEqual(solve?draft:undefined);
-    expect(view.questions[0]).toMatchObject({answerText:solve?null:"合成答案1"});
-    expect(view.capturedQuestionNos).toEqual([]);
-    if (solve) {
-      expect(view.intake.rows[0].gaps).toContain("答案待补");
-      expect((await readIntakeProgress(id)).review.drafts).toEqual(["1"]);
-      expect((await post(id,view.revision,{action:"edit",items:[{questionNo:"1",stemText:"合成改题",options:[],answerText:null,analysisText:null}]})).ok).toBe(true);
-      expect((await fetchView(id)).intake.rows[0].solution).toBeUndefined();
-    }
-  }
-});
-
-it("不完整回复只补试解，保留原有标签和题面，不重做有依据的部分", async () => {
-  const name = prefix + "missing-reply";
-  const bytes = buildTestPdf([[{ text: "1. 合成题，求甲。", x: 40, y: 710 }]]);
-  const raster = await sharp({create:{width:612,height:792,channels:3,background:"white"}}).png().toBuffer();
-  const {material:{id}}=await ingestSourceMaterial({title:name+".pdf",buffer:bytes,mimeType:"application/pdf",pageImages:[raster]});
-  documents.push(id);
-  const run = async (answer: boolean) => {
-    const view = await readIntakeProgress(id);
-    const execute = await startIntakeWork(id, view.revision, 1, async (_, plan) => {
-      expect(plan.solve?.map(t => t.ref)).toEqual(["T1"]);
-      expect(plan.tasks).toHaveLength(answer ? 0 : 1);
-      return readLocalResult(JSON.stringify({ items: [{
-        ref:"T1", labels:{exam_pattern:[answer ? "不要重标" : "合成推断"]},
-        ...(answer && {answer:"甲",reason:"合成依据"}),
-      }] }),plan);
-    });
-    await execute();
-  };
-  await run(false);
-  const before = await fetchView(id);
-  expect((await readIntakeProgress(id)).review.pendingSolutions).toEqual(["1"]);
-  await run(true);
-  const after = await fetchView(id);
-  expect(after.intake.rows[0].suggested).toEqual(before.intake.rows[0].suggested);
-  expect(after.questions).toEqual(before.questions);
-  expect(after.intake.rows[0].solution?.answer).toBe("甲");
-  expect((await readIntakeProgress(id)).review.pendingSolutions).toBeUndefined();
-});
-
-it("带图题全部交给本机判断，某问主动留空仍能找到，其他小问保留试解", async () => {
-  const name = prefix + "partial";
-  const buffer = buildTestPdf([[name,"1. 合成材料，结合图示回答下列问题。",
-    "（1）计算给定常数的二倍。","（2）根据图甲写出晶胞的占位。"]
-    .map((text, i) => ({text, x:45, y:758 - 30*i}))]);
-  const raster = await sharp({create:{width:612,height:792,channels:3,background:"white"}}).png().toBuffer();
-  const {material:{id}}=await ingestSourceMaterial({title:name+".pdf",buffer,mimeType:"application/pdf",pageImages:[raster]});
-  documents.push(id);
-  let refs: string[] = [];
-  const run=await startIntakeWork(id,(await fetchView(id)).revision,1,async(_,plan)=>{
-    refs=plan.solve!.map(t=>t.ref);
-    const items=plan.tasks.map(t=>({ref:t.ref,labels:{exam_pattern:["合成标注"]},
-      answer:t.ref==="T1"?"合成结果":null,reason:"合成依据"}));
-    return readLocalResult(JSON.stringify({items}),plan);
-  });
-  await run();
-  expect(refs).toEqual(["T1","T2"]);
-  const view=await fetchView(id);
-  expect(view.intake.rows[0].answerHolds).toMatchObject([{ref:"T2",part:"（2）"}]);
-  expect(view.intake.rows[0].solution?.answer).toBe("（1） 合成结果");
-  expect(view.questions[0]).toMatchObject({answerText:null});
-  await post(id,view.revision,{action:"share",shared:true},teacher);
-  const hit=await readCollection({operation:"get_question_collection",query:"晶胞",materialId:id});
-  expect(hit).toMatchObject({matches:1,items:[{answerState:"missing",qualityFlags:expect.arrayContaining(["答案暂缺","目前仍不可靠","需要复核"])}]});
-  if (!("matches" in hit)) throw Error("没有返回检索结果");
-  const detail=await readCollection({operation:"get_question_collection",target:hit.items[0].target});
-  expect(detail).toMatchObject({original:{answer:null},task:{part:"（2）",answer:null}});
-  expect(JSON.stringify(detail)).not.toContain("合成结果");
-});
-
-it("慢题留待下轮，不中断同卷后续题目，含联系方式的解答不落库", async () => {
-  const buffer = buildTestPdf([Array.from({length:5}, (_,i)=>({
-    text: (i+1)+". 合成练习第"+(i+1)+"组的分离操作为____。", x:40, y:740-i*80,
-  }))]);
-  const raster = await sharp({create:{width:612,height:792,channels:3,background:"white"}}).png().toBuffer();
-  const { material: { id } } = await ingestSourceMaterial({
-    title: prefix+"timeout.pdf", buffer, mimeType:"application/pdf", pageImages:[raster],
-  });
-  documents.push(id);
-  const run = await startIntakeWork(id,(await fetchView(id)).revision,5,async (text,plan)=>{
-    if (text.includes("第1组")) throw new IntakeTimeout();
-    const items=plan.tasks.map(t=>({ref:t.ref,labels:{exam_pattern:["合成标签"]}}));
-    return {...parseTaskAnnotations(JSON.stringify({items}),plan.tasks),
-      solution:{draft:{answer:"合成答案",explanation:"test@example.net"}}};
-  });
-  await run();
-  const progress=await readIntakeProgress(id);
-  expect(progress.remaining).toEqual(["1"]);
-  expect(progress.completed).toEqual(["2","3","4","5"]);
-  expect(progress.message).toContain("超时");
-  expect(JSON.stringify(await fetchView(id))).not.toContain("test@example.net");
-});
-
-it("本机与 Agent 交接同一任务，跳过完成题，缺图可标注，未完成的引用交给下一位", async()=>{
- const id=await fixture("work");
- const before=await fetchView(id);
- const run=await startIntakeWork(id,before.revision,1,async (_,plan)=>parseTaskAnnotations(JSON.stringify({items:[{ref:plan.tasks[0].ref,labels:{exam_pattern:["合成核对"]}}]}),plan.tasks));
- await run();
- expect((await readIntakeProgress(id))).toMatchObject({completed:["1"],remaining:["2","3"],held:[]});
- const op={operation:"work_question_intake" as const,materialId:id};
- await expect(workQuestionIntake({...op,action:"take"})).rejects.toMatchObject({status:403});
- const current=await fetchView(id);
- await post(id,current.revision,{action:"share",shared:true},teacher);
- const review=await workQuestionIntake({...op,action:"find",query:"缺失图"});
- expect(review).toMatchObject({matches:1,items:[{no:"3",qualityFlags:expect.arrayContaining(["目前仍不可靠","需要复核"])}]});
- const take=await workQuestionIntake({...op,action:"take",limit:1});
- if(!("questions" in take))throw Error("未领取");
- expect(take.questions.map(q=>q.no)).toEqual(["2"]);
- expect(take.questions[0].tasks.map(t=>t.ref)).toEqual(["T1","T2"]);
- const second=await workQuestionIntake({...op,action:"take"});
- expect(second).toMatchObject({busy:true});
- expect(second).not.toHaveProperty("questions");
- const submit={...op,action:"submit" as const,ticket:take.ticket,results:[{no:"2",items:[
- {ref:"T1",labels:{exam_pattern:["合成第一问"]}},
- {ref:"T500",labels:{exam_pattern:["不在题中"]}},
- ],unresolved:["T2"]}]};
- await expect(workQuestionIntake(submit)).resolves.toMatchObject({formalWrites:0,receipts:[{no:"2",added:1,rejected:1,remaining:["T2"]}]});
- await expect(workQuestionIntake(submit)).resolves.toMatchObject({deduplicated:true});
- const saved=await fetchView(id);
- const final=await startIntakeWork(id,saved.revision,10,async (text,plan)=>{
-   if (text.includes("缺失图")) return parseTaskAnnotations(JSON.stringify({items:[{ref:"T1",labels:{knowledge_point:["合成已知"]}}]}),plan.tasks);
-   expect(plan.tasks.map(t=>t.ref)).toEqual(["T2"]);
-   return parseTaskAnnotations(JSON.stringify({items:[{ref:"T2",labels:{solution_method:["合成第二问"]}}]}),plan.tasks);
- });
- await final();
- const after=await fetchView(id);
- expect(after.intake.rows[1].suggested?.labels.map(t=>[t.part,t.tag])).toEqual([["（1）","合成第一问"],["（2）","合成第二问"]]);
- expect((await readIntakeProgress(id))).toMatchObject({completed:["1","2","3"],remaining:[]});
- await expect(workQuestionIntake({...op,action:"status"})).rejects.toMatchObject({status:403});
- expect(after.capturedQuestionNos).toEqual([]);
 });
 
 it("共享题序限定领取，归还后旧回执无效，教师修改受保护",async()=>{
@@ -724,27 +378,6 @@ it("共享题序限定领取，归还后旧回执无效，教师修改受保护"
  expect(edited.intake.rows[1].hasEdits).toBe(true);
 });
 
-it("模型失败后保留已完成题，重开后可继续。迟到的结果不能覆盖教师修改",async()=>{
- const id=await fixture("resume");
- const view=await fetchView(id);
- const run=await startIntakeWork(id,view.revision,10,async(_,plan)=>{
-   if(plan.tasks.length>1)throw Error("synthetic failure");
-   return parseTaskAnnotations(JSON.stringify({items:[{ref:"T1",labels:{exam_pattern:["合成持久化"]}}]}),plan.tasks);
- });
- await run();
- const next=await readIntakeProgress(id);
- expect(next.completed).toEqual(["1","3"]);expect(next.remaining).toEqual(["2"]);
- const resume=await startIntakeWork(id,next.revision,1,async(_,plan)=>{
-  const prior=await fetchView(id);
-  await post(id,prior.revision,{action:"annotate",no:"2",note:prior.intake.rows[1].note});
-  return parseTaskAnnotations(JSON.stringify({items:[{ref:"T1",labels:{exam_pattern:["合成迟到"]}}]}),plan.tasks);
- });
- await resume();
- const current=await fetchView(id);
- expect(current.intake.rows[1].hasEdits).toBe(true);
- expect(current.intake.rows[1].suggested).toBeUndefined();
- expect(current.capturedQuestionNos).toEqual([]);
-});
 it("基础和旧本地派工在收文件前拒绝，不能用一次同意打开下一次", async()=>{
   for (const mode of ["basic","local","basic"]) {
     const f=new FormData();
@@ -753,7 +386,7 @@ it("基础和旧本地派工在收文件前拒绝，不能用一次同意打开�
     await expect(acceptDelivery(f,{client:"owner"})).rejects.toMatchObject({status:403});
   }
   expect(await prisma.sourceMaterial.count({where:{title:"合成禁用.pdf"}})).toBe(0);
-  await expect(startIntakeWork("never", "stale", 1, undefined, {coordinator:false})).rejects.toMatchObject({status:403});
+  await expect(startIntakeWork("never", "stale", {coordinator:false})).rejects.toMatchObject({status:403});
 });
 
 it("外部助教通读后可把分节重号拆成独立条目，跨页保持同一条，禁止越权和旧版本覆盖",async()=>{
@@ -831,7 +464,6 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
   const runner = await import("@/services/local-paper-agent");
   const bin = vi.spyOn(model, "intakeModelPath").mockReturnValue("local");
   const run = vi.spyOn(runner, "runPaperAgent");
-  const infer = vi.spyOn(model, "runLocalIntakeModel");
   const form = new FormData();
   const file = (text: string) => new File([new Uint8Array(buildTestPdf([[{text,x:42,y:704}]]))],
     prefix + text + ".pdf", { type: "application/pdf" });
@@ -850,7 +482,7 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
     const stored=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
     documents.push(JSON.parse(stored.pagesJson).review.companion.id);
     await scheduled.shift()!();
-    expect(run.mock.calls[0][0].coordinator).toBe(true);
+    expect(run.mock.calls[0][0].tools.map(t=>t.name)).not.toContain("catalog");
     expect((await readIntakeProgress(id)).layout).toBeTruthy();
     expect((await fetchView(id)).questions).toEqual([]);
     const first={no:1,regions:[{page:1,top:50,bottom:200}],stem:"合成甲？",solution:{answer:"甲",explanation:"试解依据"}};
@@ -867,7 +499,7 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
       results.push(await desk.call("deliver",{items:[{no:1,printed:"A",answerPage:1,labels}]}));
       throw Error("中断");
     });
-    await (await startIntakeWork(id,initial.revision,2,undefined,{coordinator:true}))();
+    await (await startIntakeWork(id,initial.revision,{coordinator:true}))();
     expect(results).toMatchObject([{isError:true},{content:expect.any(Array)},{content:expect.any(Array)},{isError:true},{isError:true}]);
     const partial=await fetchView(id);
     expect(partial.questions).toMatchObject([{stemText:"合成甲？",answerText:null}]);
@@ -879,23 +511,22 @@ it("本机收卷直接读图并联读只有答案的卷子，失败保留原件�
       await desk.call("draft",second);
       await desk.call("deliver",{items:[{no:1,printed:"A",answerPage:1,labels},{no:2,printed:"B",answerPage:1,labels}]});
     });
-    await (await startIntakeWork(id,partial.revision,2,undefined,{coordinator:true}))();
+    await (await startIntakeWork(id,partial.revision,{coordinator:true}))();
     const saved=await fetchView(id);
     expect(saved.questions).toMatchObject([{answerText:"A",answerPages:[1,1]},{answerText:"B",answerPages:[1,1]}]);
     expect(saved.intake.rows[0].solution).toBeUndefined();
     expect((await readIntakeProgress(id)).completed).toEqual(["1","2"]);
-    expect(infer).not.toHaveBeenCalled();
     expect(saved.capturedQuestionNos).toEqual([]);
     await expect(workQuestionIntake({operation:"work_question_intake",materialId:id,action:"find",query:"合成概念判断"},context)).resolves.toMatchObject({matches:2});
   } finally {
-    bin.mockRestore(); run.mockRestore(); infer.mockRestore();
+    bin.mockRestore(); run.mockRestore();
   }
 });
 
 it("单张图片复用原件时可以直接读图，不依赖文字层", async () => {
   const raster = await sharp({create:{width:413,height:521,channels:3,background:"#fafaf9"}}).png().toBuffer();
   const { material, pageRasterAssetIds } = await ingestSourceMaterial({
-    title: prefix + "single.png", buffer: raster, mimeType:"image/png", ensureRasters:true, readWithQwen:true,
+    title: prefix + "single.png", buffer: raster, mimeType:"image/png",
   });
   documents.push(material.id);
   expect(pageRasterAssetIds).toEqual([material.fileAssetId]);

@@ -125,22 +125,3 @@ export function feedbackGenerationExecutionPublicView(
   void _lastAgentSubmission;
   return publicSnapshot;
 }
-
-export function withExplicitFreeFeedbackFallback(
-  value: FeedbackGenerationExecutionSnapshotV1,
-  confirmedAt = new Date(),
-): FeedbackGenerationExecutionSnapshotV1 {
-  if (value.requestedApproach !== "restricted" || value.nextApproach !== "restricted") {
-    throw new Error("只有尚未降级的受限反馈可以改用自由反馈");
-  }
-  return {
-    ...value,
-    nextApproach: "free",
-    restrictedCheckpoint: undefined,
-    explicitFallback: {
-      from: "restricted",
-      to: "free",
-      confirmedAt: confirmedAt.toISOString(),
-    },
-  };
-}

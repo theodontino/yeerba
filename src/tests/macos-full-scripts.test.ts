@@ -32,7 +32,7 @@ describe("macOS Full offline bundle scripts", () => {
     expect(common).toContain('node_architecture="$("$node_executable" -p \'process.arch\')"');
     expect(common).toContain('npm_cli="$node_root/lib/node_modules/npm/bin/npm-cli.js"');
     expect(common).toContain('npm_version="$("$node_executable" "$npm_cli" --version)"');
-    expect(common).toContain('export STUDENT_TRACK_EDITION="full"');
+    expect(common).not.toContain("STUDENT_TRACK_EDITION");
     expect(common).toContain('$HOME/Library/Application Support/Yeerba');
     for (const directory of ["database", "data", "feedback-attachments", "feedback-inbox", "archives"]) {
       expect(common).toContain(directory);
@@ -78,7 +78,7 @@ describe("macOS Full offline bundle scripts", () => {
   it("builds from a clean committed, architecture-specific Full workspace", () => {
     expect(bundle).toContain("status --porcelain");
     expect(bundle).toContain("干净的已提交工作区");
-    expect(bundle).toContain('STUDENT_TRACK_EDITION:-}" != "full"');
+    expect(bundle).toContain("metadata.config?.env?.NEXT_PUBLIC_STUDENT_TRACK_EDITION");
     expect(bundle).toContain("node_modules");
     expect(bundle).toContain("src/generated/prisma");
     expect(bundle).toContain("native/step-bridge-host/*.swift");

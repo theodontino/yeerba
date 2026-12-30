@@ -1,4 +1,3 @@
-import { blockProgramIntake } from "@/services/intake-policy";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -6,7 +5,6 @@ import { open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import { ingestSourceMaterial } from "./question-capture-service";
 import { ServiceError } from "./service-error";
 
@@ -34,7 +32,7 @@ const file = z.object({
 });
 const request = z.discriminatedUnion("action", [
   search.extend({ action: z.literal("wcgFind") }),
-  search.extend({ action: z.literal("wcgReceive"), selection: file.strict(), reader: z.enum(["qwen","basic"]).optional() }),
+  search.extend({ action: z.literal("wcgReceive"), selection: file.strict(), reader: z.literal("qwen").optional() }),
 ]);
 const fail = () => new ServiceError("WCG 文件不可用或已变化，请重新搜索后选择", 409);
 const maxSize = 64 * 1024 * 1024;
@@ -79,9 +77,7 @@ async function call(args: string[]) {
   }
 }
 export async function wcgQuestions(raw: unknown, command: WcgCommand = call) {
-  assertProductCapability("wecomIntegration");
   const input = request.parse(raw);
-  if (input.action==="wcgReceive" && input.reader==="basic") blockProgramIntake();
   const listed = z
     .object({
       items: z.array(z.object({ file: z.unknown() })).max(250),
@@ -177,8 +173,6 @@ export async function wcgQuestions(raw: unknown, command: WcgCommand = call) {
     title: chosen.title,
     mimeType,
     buffer,
-    ensureRasters: true,
-    readWithQwen: true,
     originNote: "WCG 本机实验桥 · 教师选取",
   });
   return {

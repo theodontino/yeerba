@@ -51,13 +51,14 @@ async function request(method, body, timeoutMs = 60_000) {
 // Optional task filters only narrow the current server/profile intersection.
 const taskRoutes={
   grading:["grade_papers"],
-  papers:["paper_draft","get_question_collection","query_questions","research_question_bank","get_question_detail","compare_question_budget","submit_question_selection"],
-  intake:["work_question_intake","get_question_collection","get_annotation_guide","find_annotation_terms","read_annotation_batch","submit_intake_annotations","submit_annotation_candidates","submit_question_relations"],
+  papers:["get_question_collection","paper_draft","get_question_detail"],
+  intake:["work_question_intake","get_question_collection","submit_intake_annotations"],
+  annotations:["get_annotation_guide","find_annotation_terms","read_annotation_batch","submit_annotation_candidates","submit_question_relations"],
   feedback:["list_plans","get_plan","get_feedback_items","submit_feedback_drafts","get_plan_item","create_plan","get_intake","prepare_intake","list_work"],
   classroom:["list_session_recordings","get_session_recording","process_session_recording","read_recording_chunk","submit_recording_analysis","get_transcript_workspace","parse_classroom_text","analyze_transcript","get_teaching_summary","list_session_facts"],
-  research:["get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank"],
+  research:["get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank","query_questions","compare_question_budget","submit_question_selection"],
 };
-async function catalog(name,task) {
+async function catalog(name,task,compact=false) {
   const found = await request("GET");
   if (!found.ok) return found;
   if (synthetic) {
@@ -85,9 +86,12 @@ async function catalog(name,task) {
   const schema = found.data.requestSchema.oneOf.find((item) => item.properties?.operation?.const === name);
   if(synthetic && name==="plan_lesson" && schema?.properties?.action)
     schema.properties.action={type:"string",enum:["read","preview"]};
-  return operation && schema
-    ? { ok: true, status: 200, data: { ...operation, requestSchema: schema } }
-    : { ok: false, status: 404, data: { error: { code: "not_found", message: "未找到该 Agent 操作" } } };
+  if(!operation||!schema)return {ok:false,status:404,data:{error:{code:"not_found",message:"未找到该 Agent 操作"}}};
+  const data={...operation,requestSchema:schema};
+  // Some operations already derive the entire input from the same schema.
+  // Keep distinct short hints and the CLI contract; avoid sending the schema twice to a model.
+  if(compact&&JSON.stringify(data.input)===JSON.stringify(schema.properties))delete data.input;
+  return {ok:true,status:200,data};
 }
 
 function mcpResult(value) {
@@ -122,7 +126,7 @@ async function mcp() {
   const tools = [
     researchTool,
     intakeTool,
-    { name: "student_track_catalog", description: "按任务查可用操作，传 task 缩小范围，已知操作名直接传 name 查详细参数。省略两者查完整目录。",
+    { name: "student_track_catalog", description: "找题组卷用 task=papers，收题用 intake，精标用 annotations。已知操作名传 name 查参数，省略两者查完整目录。",
       inputSchema: { type: "object", properties: { name: { type: "string" },task:{type:"string",enum:Object.keys(taskRoutes)} } } },
     { name: "student_track_call", description: "调用教师已授权的业务操作。按教学任务查 student_track_catalog。批改 grade_papers、组卷 paper_draft、录音 read_recording_chunk。录卷和作答扫描件走 student_track_intake；反馈优先用专用读写工具。交回候选后保留教师审批。",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
@@ -225,7 +229,7 @@ async function mcp() {
               components:[{id:"root",component:"Text",text:summary}]}};
             respond({structuredContent:{surface,link},content:[{type:"text",text:[summary,link,task].join("\n")}]});
           }
-        }else if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name,args.task)));
+        }else if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name,args.task,true)));
         else if (name === "student_track_call" && isPlainObject(args.request)) {
           respond(mcpResult(await request("POST", args.request)));
         } else if (

@@ -23,8 +23,8 @@ afterEach(async () => {
   await prisma.semester.deleteMany({ where: { id: { startsWith: P } } });
 });
 
-describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> verify -> export docx)", () => {
-  it("saves locked lesson revision as teacher, blocks Agent save, verifies pinned versions, and exports student & teacher Word docs", async () => {
+describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> verify -> export pdf)", () => {
+  it("saves locked lesson revision as teacher, blocks Agent save, verifies pinned versions, and exports student & teacher PDFs", async () => {
     const sem = await prisma.semester.create({
       data: { id: `${P}sem`, name: "B5 Prep Sem", startDate: "2026-09-01", endDate: "2027-01-31" },
     });
@@ -174,20 +174,20 @@ describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> ver
     expect(verified.deliverable).toBe(true);
     expect(verified.slotConflicts).toHaveLength(0);
 
-    // 6. Export student & teacher Word documents (.docx ZIP magic header PK)
+    // Both editions must be printable PDFs.
     const studentDoc = await exportB4LessonDocument(
       { targetSessionId: session.id, mode: "student", revision: 2 },
       auth,
       TEACHER,
     );
-    expect(studentDoc.fileName).toContain(".docx");
-    expect(studentDoc.buffer.subarray(0, 2).toString("utf8")).toBe("PK");
+    expect(studentDoc.fileName).toContain(".pdf");
+    expect(studentDoc.buffer.subarray(0, 5).toString("utf8")).toBe("%PDF-");
 
     const teacherDoc = await exportB4LessonDocument(
       { targetSessionId: session.id, mode: "teacher", revision: 2 },
       auth,
       TEACHER,
     );
-    expect(teacherDoc.buffer.subarray(0, 2).toString("utf8")).toBe("PK");
+    expect(teacherDoc.buffer.subarray(0, 5).toString("utf8")).toBe("%PDF-");
   });
 });

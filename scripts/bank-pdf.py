@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from PIL import Image
-from bank_word_formula import write_formatted_text
+from bank_pdf_formula import write_formatted_text
 
 STYLE = """
 @page { size:A4; margin:17mm 18mm 19mm;
@@ -69,7 +69,7 @@ def math_text(text):
     def emit(value, sub, sup):
         tag = "sub" if sub else "sup" if sup else None
         parts.append(f"<{tag}>{escape(value)}</{tag}>" if tag else plain(value))
-    write_formatted_text(emit, text, 11, stats=stats)
+    write_formatted_text(emit, text, stats=stats)
     # Preserve unfamiliar notation verbatim rather than losing the rest of the line.
     return plain(text) if stats.get("unrendered_formulas") else "".join(parts)
 
@@ -123,7 +123,9 @@ body>svg:last-child {break-after:auto}</style><body>"""
         return
     teacher = data["mode"] == "teacher"
     label = "教师版" if teacher else "学生版"
-    title = escape(data["paperTitle"])
+    lesson = data.get("lesson") or {}
+    title = escape(lesson.get("title") or data.get("paperTitle") or "化学练习")
+    activities = lesson.get("activities", []) if teacher else []
     yield """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">"""
     composed = "total" in data
@@ -132,6 +134,12 @@ body>svg:last-child {break-after:auto}</style><body>"""
     if data.get("minutes"):
         info += f'　{data["minutes"]} 分钟'
     yield f'<title>{title} · {label}</title><style>{STYLE}</style><body class="{style}"><header><h1>{title}</h1>'
+    if activities:
+        times = [(f"第{i}题", a["minutes"]) for i, a in enumerate(activities, 1)]
+        times += [(label, lesson[k]) for k, label in (("walkMinutes","巡堂"),("carryMinutes","处理遗留")) if k in lesson]
+        total = sum(n for _, n in times)
+        yield "<p>【教学目标】" + plain(lesson["goal"]) + "</p>"
+        yield f"<p>【课堂安排 · {total} 分钟】" + "　".join(f"{label} {n} 分" for label, n in times) + "</p>"
     if data.get("instructions"):
         yield "<p>" + math_text(data["instructions"]) + "</p>"
     yield f'<div class="meta"><span>{label}　共 {len(data["items"])} 题{info}</span>'
@@ -145,7 +153,9 @@ body>svg:last-child {break-after:auto}</style><body>"""
             yield "<h3>" + escape(item["section"]) + "</h3>"
         scores = " + ".join(map(str,item.get("partPoints",[])))
         points = f'<span class="points">{item["points"]} 分' + ("（"+scores+"）" if scores else "") + "</span>" if composed else ""
-        yield f'<h2>{points}{number}．{escape(str(item["q_type"]))}</h2>'
+        activity = activities[number-1] if activities else None
+        tag = f'　{escape(activity["role"])} · {activity["minutes"]} 分钟' if activity else ""
+        yield f'<h2>{points}{number}．{escape(str(item["q_type"]))}{tag}</h2>'
         if teacher and item.get("topNote"):
             yield '<p class="source">教法备注　' + rich(item["topNote"],images) + "</p>"
         yield from body(stem, images)
@@ -160,6 +170,8 @@ body>svg:last-child {break-after:auto}</style><body>"""
         if composed and options:
             yield "</div>"
         if teacher:
+            if activity and activity.get("instruction"):
+                yield "<p>【教学提示】" + plain(activity["instruction"]) + "</p>"
             yield '<div class="key"><b>参考答案</b>'
             yield from body((item.get("answer") or "").strip() or "（答案待补）", images)
             if (item.get("analysis") or "").strip():
@@ -184,10 +196,6 @@ def print_pdf(data):
     candidates = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                   "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
                   "google-chrome", "chromium", "chromium-browser", "msedge"]
-    if sys.platform == "win32":
-        candidates[:0] = [str(Path(os.environ[key]) / suffix)
-                          for key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if key in os.environ
-                          for suffix in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe")]
     browser = next((p for name in candidates if (p := shutil.which(name))), None)
     if not browser:
         raise ValueError("本机未找到可用于保存 PDF 的 Chrome、Edge 或 Chromium")

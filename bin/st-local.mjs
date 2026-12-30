@@ -73,7 +73,6 @@ async function ensureServer(token) {
               STUDENT_TRACK_AGENT_ENABLED:token?"1":"0", STUDENT_TRACK_AGENT_TOKEN:token,
               YEERBA_AGENT_BANK_READ:token?"1":"0",
               STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER:verifier,
-              STUDENT_TRACK_EDITION:"full",NEXT_PUBLIC_STUDENT_TRACK_EDITION:"full",
               ...(existsSync(join(root,"录卷","当前批次.jsonl"))
                 ? {STUDENT_TRACK_INTAKE_RECEIPT:join(root,"录卷","当前批次.jsonl")} : {}),
               STUDENT_TRACK_MEDIA_ROOT:join(root,"student-media"),ST_PADDLE_HOME:join(root,"Tools/paddle-vl-1.8"),
@@ -100,6 +99,9 @@ async function ensureServer(token) {
 async function main(){
   if(process.platform!=="darwin" || !["start","open","student-track"].includes(command)) throw Error("usage");
   const cfg=parseEnv(readFileSync(join(project,".env"),"utf8"));
+  for(const key of ["STUDENT_TRACK_EDITION","NEXT_PUBLIC_STUDENT_TRACK_EDITION"]){
+    if([cfg[key],process.env[key]].some(value=>value!==undefined&&value!=="full"))throw Error("legacy_edition");
+  }
   const enabled=cfg.STUDENT_TRACK_AGENT_ENABLED==="1" && process.env.STUDENT_TRACK_AGENT_ENABLED!=="0";
   if(command==="student-track" && !enabled) throw Error("agent_disabled");
   const token=enabled ? cfg.STUDENT_TRACK_AGENT_TOKEN : "";
@@ -123,7 +125,8 @@ async function main(){
   console.log("叶儿粑 · "+origin+route);
 }
 main().catch(error=>{
-  if(error.message==="agent_disabled") console.error("叶儿粑 助教入口已停用。");
+  if(error.message==="legacy_edition") console.error("叶儿粑仅支持 Mac 完整版。请检查旧版发行配置。");
+  else if(error.message==="agent_disabled") console.error("叶儿粑 助教入口已停用。");
   else console.error(error.message==="port"?"叶儿粑 启动中止。3000 端口由其他实例占用，未停止该实例。":"叶儿粑 未能连接本机教学库。请检查统一启动入口、构建及本机设置。");
   process.exitCode=1;
 });

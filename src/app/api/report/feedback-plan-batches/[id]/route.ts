@@ -54,7 +54,6 @@ export async function POST(request: NextRequest, context: Context) {
     const parsed = FeedbackPlanBatchActionSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) throw new ApiError("反馈批次操作无效", 400, "invalid_request", false);
     const input = parsed.data;
-    if (["start", "pause", "continue", "force_stop", "retry", "retry_with_free"].includes(input.action)) throw new ApiError("历史批次只读，请复制为学生计划", 409, "conflict", false);
     if (input.action === "archive") return NextResponse.json(await archiveFeedbackPlanBatch(id));
     if (input.action === "unarchive") return NextResponse.json({ batch: await unarchiveFeedbackPlanBatch(id) });
     if (input.action === "clone_draft" || input.action === "save_as") {

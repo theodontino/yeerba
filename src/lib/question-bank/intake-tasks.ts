@@ -2,10 +2,8 @@ import { answerSections } from "./intake-analysis";
 import { dimensions } from "../contracts/question-network";
 import { stripMarkdownJsonFence, type AnnotationValidationResult } from "./annotation-validator";
 import type { ParsedQuestionCandidate } from "./paper-parser";
-import type { vocabularyFor } from "./annotation-terms";
 
 export type IntakeTask = { ref: string; part: string; text: string };
-export type IntakePlan = { tasks: IntakeTask[]; solve?: IntakeTask[]; vocabulary: ReturnType<typeof vocabularyFor> };
 
 // References live only for this request. Two outputs of the same numbered
 // part retain that number; each gets its own original passage as evidence.
@@ -43,26 +41,6 @@ export function intakeTasks(
     }
   }
   return tasks;
-}
-
-export function taskPrompt(text: string, plan: IntakePlan) {
-  const solve = plan.solve?.length;
-  const tasks = plan.solve ?? plan.tasks;
-  return [
-    "按引用号每项交回一次。标签按维度列短名，无法标注的引用放 unresolved。只返回 JSON。",
-    solve
-      ? '格式 {"items":[{"ref":"T1","answer":"试解","reason":"关键依据或留空原因","caution":null,"labels":{"knowledge_point":["短名"],"exam_pattern":["短名"],"solution_method":["短名"]}}],"unresolved":[]}。按原题先确定答案和依据，再标注。没有疑点时 caution 为 null，有疑点时用短句说明。无法作答时 answer 为 null。'
-      : '格式 {"items":[{"ref":"T1","labels":{"exam_pattern":["短名"]}}],"unresolved":[]}。仅标注，不输出答案。',
-    plan.tasks.length === tasks.length
-      ? ""
-      : plan.tasks.length
-        ? "只补这些位置的标签 " + JSON.stringify(plan.tasks.map(t => t.ref))
-        : "标注已保存，本次只补试解，labels 留空。",
-    plan.tasks.length && "维度 " + JSON.stringify(dimensions),
-    plan.tasks.length && plan.vocabulary.teacher.length && "教师词条（维度、标准词、别名、定义） " + JSON.stringify(plan.vocabulary.teacher),
-    "完整题目与原卷资料 " + JSON.stringify(text),
-    "原文定位（共同条件及选项见完整题目，引用号只用于回传） " + JSON.stringify(tasks),
-  ].filter(Boolean).join("\n");
 }
 
 function record(v: unknown): v is Record<string, unknown> {

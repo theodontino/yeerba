@@ -51,12 +51,11 @@ export type FeedbackTaskOpenTarget = {
   view?: "intake" | "plan" | "studio";
 };
 
-const runningPlanStatuses = new Set(["queued", "generating", "pause_requested"]);
 const runningBatchStatuses = new Set(["queued", "running", "pause_requested"]);
 
 export type FeedbackPlanDisplayState = "saved" | "active" | "completed";
 const displayStateLabels: Record<FeedbackPlanDisplayState, string> = { saved: "已保存", active: "活动中", completed: "已完成" };
-const actionBucketLabels: Record<FeedbackPlanActionBucket, string> = { generating: "正在生成", needs_continue: "需要继续", completed: "最近完成" };
+const actionBucketLabels: Record<FeedbackPlanActionBucket, string> = { generating: "已停用的旧任务", needs_continue: "需要继续", completed: "最近完成" };
 
 export function feedbackPlanDisplayState(plan: FeedbackPlanSummary): FeedbackPlanDisplayState {
   const progress = plan.itemStatusCounts;
@@ -70,18 +69,6 @@ export function feedbackPlanBatchDisplayState(batch: FeedbackPlanBatchSummary): 
   const progress = batch.progress;
   if (progress.total > 0 && progress.generated === progress.total && progress.failed === 0 && !runningBatchStatuses.has(batch.status)) return "completed";
   return ["draft", "ready"].includes(batch.status) && progress.generated === 0 ? "saved" : "active";
-}
-
-export function shouldPollFeedbackPlanTask(task: FeedbackPlanTaskRow) {
-  if (task.kind === "batch") return runningBatchStatuses.has(task.batch.status);
-  if (["paused", "generation_failed"].includes(task.plan.status)) return false;
-  return runningPlanStatuses.has(task.plan.status)
-    || task.plan.itemStatusCounts.queued > 0
-    || task.plan.itemStatusCounts.running > 0;
-}
-
-export function shouldPollFeedbackPlanTasks(tasks: FeedbackPlanTaskRow[]) {
-  return tasks.some(shouldPollFeedbackPlanTask);
 }
 
 export function feedbackPlanManagerStatusText(
@@ -164,7 +151,7 @@ export function feedbackPlanTaskPrimaryActionLabel(task: FeedbackPlanTaskRow) {
   const record = task.kind === "batch" ? task.batch : task.plan;
   if (record.legacyReadonly === true) return "复核已有正文";
   const bucket = feedbackPlanTaskActionBucket(task);
-  if (bucket === "generating") return "查看生成";
+  if (bucket === "generating") return "查看历史";
   if (bucket === "completed") return "查看结果";
   if (["draft", "ready", "evidence_ready"].includes(record.status)) return "继续规划";
   return "继续复核";
@@ -212,16 +199,6 @@ function taskHref(target: FeedbackTaskOpenTarget) {
   if (target.className) params.set("class", target.className);
   if (target.sessionCode) params.set("sessionCode", target.sessionCode);
   return `/feedback?${params.toString()}`;
-}
-
-async function waitUntilStopped(kind: "plan" | "batch", id: string, running: Set<string>) {
-  const path = kind === "batch" ? "feedback-plan-batches" : "feedback-plans";
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    await new Promise((resolve) => window.setTimeout(resolve, 250));
-    const current = await requestJson<Record<string, { status: string }>>(`/api/report/${path}/${encodeURIComponent(id)}`);
-    if (!running.has(current[kind].status)) return;
-  }
-  throw new Error("计划仍在停止中，请稍后再归档");
 }
 
 export default function FeedbackPlanManager({ semesterId, currentPlanId, currentBatchId, refreshKey = 0, onOpen, onArchived }: {
@@ -283,13 +260,6 @@ export default function FeedbackPlanManager({ semesterId, currentPlanId, current
   const groupedTasks = useMemo(() => groupFeedbackPlanTasks(semesterTasks, currentPlanId, currentBatchId), [currentBatchId, currentPlanId, semesterTasks]);
   const currentTask = groupedTasks.current;
   const currentState = currentTask ? (currentTask.kind === "batch" ? feedbackPlanBatchDisplayState(currentTask.batch) : feedbackPlanDisplayState(currentTask.plan)) : null;
-  const shouldPollTasks = shouldPollFeedbackPlanTasks(semesterTasks);
-
-  useEffect(() => {
-    if (!shouldPollTasks || loading) return;
-    const timer = window.setInterval(() => void load({ silent: true }), 1000);
-    return () => window.clearInterval(timer);
-  }, [load, loading, shouldPollTasks]);
 
   async function archiveTask(task: FeedbackPlanTaskRow) {
     const label = task.kind === "batch" ? task.batch.displayName ?? `班级组反馈（${task.batch.plans.length} 个班级）` : task.plan.displayName ?? `${typeLabel(task.plan.type)} · ${task.plan.class?.name ?? task.plan.class?.code ?? "当前班级"}`;
@@ -297,16 +267,8 @@ export default function FeedbackPlanManager({ semesterId, currentPlanId, current
     setBusyId(task.id); setError(""); setNotice("");
     try {
       if (task.kind === "batch") {
-        if (runningBatchStatuses.has(task.batch.status)) {
-          await requestJson(`/api/report/feedback-plan-batches/${encodeURIComponent(task.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "pause" }) });
-          await waitUntilStopped("batch", task.id, runningBatchStatuses);
-        }
         await requestJson(`/api/report/feedback-plan-batches/${encodeURIComponent(task.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "archive" }) });
       } else {
-        if (runningPlanStatuses.has(task.plan.status)) {
-          await requestJson(`/api/report/feedback-plans/${encodeURIComponent(task.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "pause_generation" }) });
-          await waitUntilStopped("plan", task.id, runningPlanStatuses);
-        }
         await requestJson(`/api/report/feedback-plans/${encodeURIComponent(task.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "archive" }) });
       }
       onArchived?.({
@@ -354,10 +316,10 @@ export default function FeedbackPlanManager({ semesterId, currentPlanId, current
       const awaitingReview = counts?.needsReview ?? Math.max(0, task.batch.progress.generated - task.batch.progress.approved);
       const approved = counts?.approved ?? Math.max(0, task.batch.progress.approved - task.batch.progress.exported);
       const exported = counts?.exported ?? task.batch.progress.exported;
-      return `${typeLabel(task.batch.type)} · ${feedbackPlanTaskGenerationApproachLabel(task)} · 生成 ${task.batch.progress.generated}/${task.batch.progress.total} · 待复核 ${awaitingReview} · 已批准 ${approved} · 已导出 ${exported}`;
+      return `${typeLabel(task.batch.type)} · 有稿 ${task.batch.progress.generated}/${task.batch.progress.total} · 待复核 ${awaitingReview} · 已批准 ${approved} · 已导出 ${exported}`;
     }
     const counts = task.plan.itemStatusCounts;
-    return `${typeLabel(task.plan.type)} · ${feedbackPlanTaskGenerationApproachLabel(task)} · 生成 ${counts.completed}/${counts.total} · 排队/生成 ${counts.queued + counts.running} · 失败 ${counts.failed} · 待复核 ${counts.needsReview ?? Math.max(0, counts.completed - (counts.approved ?? 0) - (counts.exported ?? 0))} · 已批准 ${counts.approved ?? 0} · 已导出 ${counts.exported ?? 0}`;
+    return `${typeLabel(task.plan.type)} · 有稿 ${counts.completed}/${counts.total}${counts.queued+counts.running ? " · 旧任务已停止 "+(counts.queued+counts.running) : ""} · 失败 ${counts.failed} · 待复核 ${counts.needsReview ?? Math.max(0, counts.completed - (counts.approved ?? 0) - (counts.exported ?? 0))} · 已批准 ${counts.approved ?? 0} · 已导出 ${counts.exported ?? 0}`;
   }
 
   function openTask(task: FeedbackPlanTaskRow) {

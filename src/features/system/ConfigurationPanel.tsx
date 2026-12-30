@@ -6,7 +6,6 @@ import { LLMProfileEditor } from "./LLMProfileEditor";
 import { LLMProfileList } from "./LLMProfileList";
 import { LLMRoleAssignmentsPanel } from "./LLMRoleAssignmentsPanel";
 import { useLLMConfiguration } from "./useLLMConfiguration";
-import { getProductCapabilities } from "@/lib/product-edition";
 
 export default function ConfigurationPanel() {
   const workspace = useLLMConfiguration();
@@ -16,7 +15,7 @@ export default function ConfigurationPanel() {
       <PageHeader title="LLM 配置" description="兼容旧流程的备用连接。试卷录入保持独立。" />
       <FallbackControl/>
       <div className="system-configuration-grid"><LLMProfileList workspace={workspace} /><LLMProfileEditor workspace={workspace} /></div>
-      <LLMRoleAssignmentsPanel workspace={workspace} showWecom={getProductCapabilities().wecomExtraction} />
+      <LLMRoleAssignmentsPanel workspace={workspace} />
       <ConfirmDialog
         open={Boolean(workspace.deleteMode)}
         title={deletingAll ? "清除全部 Web 配置" : "删除当前配置"}

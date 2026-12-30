@@ -1,5 +1,5 @@
+import {pdfText as text,pdfImages} from "./inspect-pdf";
 import { afterEach,describe,expect,it } from "vitest";
-import { execFileSync } from "node:child_process";
 import sharp from "sharp";
 import { prisma } from "@/lib/prisma";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
@@ -19,10 +19,6 @@ async function question(n:number,prereq?:string) {
     ...(prereq?[{questionId:q.id,questionVersionId:v.id,dimension:"prerequisite_knowledge",tag:prereq,source:"teacher",isActive:true}]:[]),
   ]});
   return {questionId:q.id,versionId:v.id};
-}
-function text(buffer:Buffer){
-  return execFileSync("python3",["-c","from docx import Document\nimport io,sys\nd=Document(io.BytesIO(sys.stdin.buffer.read()))\nprint('\\n'.join(p.text for p in d.paragraphs))"],
-    {input:buffer,encoding:"utf8"});
 }
 afterEach(async()=>{
   await prisma.paperSetRevision.deleteMany({where:{paperKey:{startsWith:P}}});
@@ -47,8 +43,9 @@ describe("RC A independent question assets",()=>{
       await prisma.questionVersion.update({where:{id:b.versionId},data:{
         stemText:"看图作答 ![反应](prompt.png)",analysisText:"核对 ![提示](key.png)",
         diagramAssetIdsJson:JSON.stringify([key.id,prompt.id])}});
-      await prisma.bankIntake.create({data:{id:P+"import",questionId:b.questionId,materialId:P+"src",issues:"[]",
-        fingerprint:P+"one",originalJson:"{}",imagesJson:JSON.stringify([{id:key.id,ref:"key.png"},{id:prompt.id,ref:"prompt.png"}])}});
+      await prisma.sourceMaterial.create({data:{id:P+"src",sourceKind:"image",fileAssetId:prompt.id,title:P,sha256:P,mimeType:"image/png"}});
+      await prisma.questionSourceAppearance.create({data:{origin:"import",questionNo:"1",importId:P+"import",questionId:b.questionId,materialId:P+"src",issues:"[]",
+        locatorFingerprint:P+"one",originalJson:"{}",imagesJson:JSON.stringify([{id:key.id,ref:"key.png"},{id:prompt.id,ref:"prompt.png"}])}});
       const selected={items:[a,b],selection:{capabilityTags:["价态判断"]}};
       const review=await previewIndependentPaper(prisma,selected);
       expect(review.items[0].warnings).toEqual(expect.arrayContaining(["missing_prerequisite_check","missing_answer","missing_answer_image"]));
@@ -66,20 +63,16 @@ describe("RC A independent question assets",()=>{
       const paper=await publishIndependentPaper(prisma,confirmed,teacher);
       expect(await prisma.questionAnnotation.count({where:{questionId:{in:ids},source:"teacher"}})).toBe(0);
       const args={paperRevisionId:paper.id,expectedContentHash:paper.basketContentHash};
-      const media=(doc:Buffer)=>execFileSync("python3",["-c",[
-        "import io,sys,zipfile,hashlib","z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))",
-        "print(' '.join(hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.startswith('word/media/')))",
-      ].join("\n")],{input:doc,encoding:"utf8"}).trim().split(" ").sort();
       const student=await exportIndependentPaper({...args,mode:"student"},teacher);
-      expect(media(student)).toEqual([prompt.sha256]);
+      expect(pdfImages(student)).toHaveLength(1);
       expect(text(student)).not.toMatch(/参考答案|答案配图|解析/);
       await prisma.questionAnnotation.create({data:{questionId:b.questionId,questionVersionId:b.versionId,
         dimension:"prerequisite_check",tag:"checked_none",source:"teacher"}});
       const keyDoc=await exportIndependentPaper({...args,mode:"teacher"},teacher);
-      expect(media(keyDoc)).toEqual([prompt.sha256,key.sha256].sort());
+      expect(pdfImages(keyDoc)).toHaveLength(2);
       expect(text(keyDoc)).toContain("答案配图待补");
     } finally{
-      await prisma.bankIntake.deleteMany({where:{id:P+"import"}});
+      await prisma.sourceMaterial.deleteMany({where:{id:P+"src"}});
       await prisma.questionAsset.deleteMany({where:{id:{in:[prompt.id,key.id]}}});
     }
   });
@@ -124,11 +117,11 @@ describe("RC A independent question assets",()=>{
     const student=text(await exportIndependentPaper({...args,mode:"student"},teacher));
     const teacherText=text(await exportIndependentPaper({...args,mode:"teacher"},teacher));
     expect(student).toContain("合成固定试卷");
-    expect(student.indexOf("合成题干 2")).toBeLessThan(student.indexOf("合成题干 1"));
+    expect(student.indexOf("合成题干2")).toBeLessThan(student.indexOf("合成题干1"));
     expect(student).not.toContain("合成参考答案");
     expect(student).not.toContain("新版不应进入旧卷");
-    expect(teacherText).toContain("合成参考答案 1");
-    expect(teacherText).toContain("合成解析 2");
+    expect(teacherText).toContain("合成参考答案1");
+    expect(teacherText).toContain("合成解析2");
     expect(await Promise.all([prisma.classSession.count(),prisma.questionUsageRecord.count()])).toEqual(counts);
     expect((await listIndependentPapers(prisma)).papers.filter(p=>p.paperKey===P+"paper")).toHaveLength(2);
     await expect(prisma.questionBasketItem.updateMany({where:{basketRevisionId:r1.id},data:{position:3}})).rejects.toThrow();

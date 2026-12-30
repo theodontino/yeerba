@@ -1,12 +1,16 @@
 import type { NextConfig } from "next";
-import { parseProductEdition } from "./src/lib/product-edition";
-
-const productEdition = parseProductEdition(process.env.STUDENT_TRACK_EDITION);
+// Do not start a previously restricted installation with broader access.
+for (const value of [process.env.STUDENT_TRACK_EDITION, process.env.NEXT_PUBLIC_STUDENT_TRACK_EDITION]) {
+  if (value !== undefined && value !== "full") {
+    throw new Error("叶儿粑仅支持 Mac 完整版。请检查旧版发行配置。");
+  }
+}
 
 const nextConfig: NextConfig = {
   ...(process.env.ST_NEXT_DIST_DIR ? { distDir: process.env.ST_NEXT_DIST_DIR } : {}),
   env: {
-    NEXT_PUBLIC_STUDENT_TRACK_EDITION: productEdition,
+    // Fixed marker read by the Mac offline installer.
+    NEXT_PUBLIC_STUDENT_TRACK_EDITION: "full",
   },
   serverExternalPackages: ["@libsql/client"],
   experimental: {

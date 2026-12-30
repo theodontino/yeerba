@@ -430,10 +430,10 @@ export function B4LessonPrepSlice({
                     const url = URL.createObjectURL(blob);
                     const link = document.createElement("a");
                     link.href = url;
-                    link.download = `lesson-${selectedSessionId}-${mode}-r${savedRevision}.docx`;
+                    link.download = `lesson-${selectedSessionId}-${mode}-r${savedRevision}.pdf`;
                     link.click();
                     URL.revokeObjectURL(url);
-                    setStatusMessage(`已导出${mode === "student" ? "学生版（无答案）" : "教师版（含解析）"} Word 讲义`);
+                    setStatusMessage(`已导出${mode === "student" ? "学生版（无答案）" : "教师版（含解析）"} PDF 讲义`);
                   } catch (err) {
                     setError(err instanceof Error ? err.message : "导出失败");
                   } finally {
@@ -442,7 +442,7 @@ export function B4LessonPrepSlice({
                 }}
                 className="rounded border border-[var(--color-border)] px-2 py-1 text-xs disabled:opacity-50"
               >
-                {mode === "student" ? "导出学生版 .docx" : "导出教师版 .docx"}
+                {mode === "student" ? "导出学生版 .pdf" : "导出教师版 .pdf"}
               </button>
             ))}
           </div>

@@ -32,9 +32,7 @@ async function createTestDatabase(databasePath: string) {
 }
 
 afterEach(async () => {
-  // The Windows native SQLite handle is released when the Vitest child exits;
-  // its isolated parent directory is then removed by run-isolated-tests.
-  if (testRoot && process.platform !== "win32") {
+  if (testRoot) {
     await rm(testRoot, { recursive: true, force: true });
   }
   testRoot = "";

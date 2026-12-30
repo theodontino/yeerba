@@ -1,5 +1,5 @@
 import { NextRequest,NextResponse } from "next/server";
-import {teacherBasket} from "@/services/editable-paper-service";
+import {teacherBasket,prepareTeacherDraft} from "@/services/editable-paper-service";
 import {readTray} from "@/services/live-basket";
 import {searchSharedTasks} from "@/services/shared-candidate-search";
 import { z } from "zod";
@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import {approveDraft,exportComposedPaper,listDrafts,readDraft,saveTeacherDraft} from "@/services/editable-paper-service";
-import {composeArchive,composePaper} from "@/services/paper-composition";
+import {composeArchive} from "@/services/paper-composition";
 import { saveIndependentBasket,publishIndependentPaper,readIndependentBasket,readIndependentPaper,listIndependentPapers,exportIndependentPaper,previewIndependentPaper } from "@/services/independent-paper-service";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -35,7 +35,7 @@ export async function GET(req:NextRequest){
 }
 export async function POST(req:NextRequest){
   try{
-    const p=z.strictObject({action:z.enum(["preview_paper","save_basket","publish_paper","export_paper","export_pdf",
+    const p=z.strictObject({action:z.enum(["preview_paper","save_basket","publish_paper","export_pdf",
       "tray","save_draft","prepare_draft","from_archive","approve_draft","export_draft_pdf"]),payload:z.unknown()}).parse(await req.json());
     if(p.action==="tray"||p.action==="save_draft"||p.action==="prepare_draft"||p.action==="from_archive"){
       const origin=req.headers.get("origin");
@@ -47,7 +47,7 @@ export async function POST(req:NextRequest){
       if(p.action==="save_draft")return NextResponse.json(await saveTeacherDraft(prisma,p.payload),{headers});
       const {body,sources,issues}=p.action==="from_archive"
         ?await composeArchive(prisma,z.object({materialId:z.string().min(1)}).parse(p.payload).materialId)
-        :await composePaper(prisma,p.payload);
+        :await prepareTeacherDraft(prisma,p.payload);
       return NextResponse.json({body,sources,issues},{headers});
     }
     if(p.action==="preview_paper")return NextResponse.json(await previewIndependentPaper(prisma,p.payload),{headers});
@@ -56,12 +56,11 @@ export async function POST(req:NextRequest){
     if(p.action==="export_draft_pdf")return new Response(new Uint8Array(await exportComposedPaper(prisma,p.payload,actor)),{headers:{
       ...headers,"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=paper.pdf",
     }});
-    if(p.action==="export_pdf"||p.action==="export_paper"){
-      const format=p.action==="export_pdf"?"pdf":"docx";
-      const data=await exportIndependentPaper(p.payload,actor,format);
+    if(p.action==="export_pdf"){
+      const data=await exportIndependentPaper(p.payload,actor);
       return new Response(new Uint8Array(data),{headers:{
-        ...headers,"Content-Type":format==="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "Content-Disposition":"attachment; filename=paper."+format,
+        ...headers,"Content-Type":"application/pdf",
+        "Content-Disposition":"attachment; filename=paper.pdf",
       }});
     }
     const result=p.action==="save_basket"?await saveIndependentBasket(prisma,p.payload,actor):await publishIndependentPaper(prisma,p.payload,actor);

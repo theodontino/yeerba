@@ -1,3 +1,4 @@
+import {handoffFeedback, openReturnedFeedback} from "./feedback-handoff";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import * as XLSX from "xlsx";
 import { COURSE_CYCLE_FIXTURE } from "../scripts/course-cycle-test-fixture-data";
@@ -153,12 +154,6 @@ async function createRangePlan(request: APIRequestContext, input: {
   } });
   await expectOk(response);
   return (await response.json()).plan as PlanView;
-}
-
-async function startPlan(request: APIRequestContext, planId: string) {
-  await expectOk(await request.post(`/api/report/feedback-plans/${planId}`, {
-    data: { action: "start_generation", assessmentEvidence: {} },
-  }));
 }
 
 async function uploadClassMaterials(page: Page, classIndex: 0 | 1) {
@@ -402,20 +397,11 @@ test.describe("完整课程反馈周期", () => {
       expect(runId).not.toBe("");
     });
 
-    await test.step("计划另行保存并启动，再验证暂停、恢复、刷新和全过程回看", async () => {
+    await test.step("保存计划后由助教交稿，再验证刷新和全过程回看", async () => {
       await page.getByRole("textbox", { name: "计划名称" }).fill("第六讲日常反馈");
-      await page.getByRole("button", { name: "保存并开始生成" }).click();
-      await expect(page).toHaveURL(/view=studio/);
-      await expect(page.getByRole("heading", { name: "生成与复核" })).toBeVisible();
-
-      const pause = page.getByRole("button", { name: "暂停生成" });
-      await expect(pause).toBeVisible({ timeout: 15_000 });
-      await pause.click();
-      await expect.poll(async () => (await getPlan(request, dailyPlanId)).status, { timeout: 30_000 }).toBe("paused");
-      await expect(page.getByRole("button", { name: "继续生成" })).toBeVisible();
-      await page.reload();
-      await expect(page.getByRole("button", { name: "继续生成" })).toBeVisible();
-      await page.getByRole("button", { name: "继续生成" }).click();
+      await page.keyboard.press("Meta+s");
+      await expect.poll(async () => (await getPlan(request, dailyPlanId)).displayName).toBe("第六讲日常反馈");
+      await openReturnedFeedback(page);
       const generated = await waitForPlan(request, dailyPlanId, "in_review");
       expect(generated.displayName).toBe("第六讲日常反馈");
 
@@ -433,9 +419,9 @@ test.describe("完整课程反馈周期", () => {
       await expect(page.getByRole("textbox", { name: "总体要求", exact: true })).toBeEnabled();
       await expect(page.getByText(/只能另存为新计划；原计划和结果不会被覆盖/)).toBeVisible();
 
-      await page.getByRole("button", { name: /生成 生成、复核与批准/ }).click();
+      await page.getByRole("button", { name: /复核 助教交稿、核对与批准/ }).click();
       await expect(page).toHaveURL(/view=studio/);
-      await expect(page.getByRole("heading", { name: "生成与复核" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "反馈复核" })).toBeVisible();
     });
 
     await test.step("单班手动保存、批准、Excel 和 no-send 草稿导出", async () => {
@@ -481,7 +467,7 @@ test.describe("完整课程反馈周期", () => {
         studentIds: classStudents(0).map((student) => student.id),
       });
       stagePlanId = plan.id;
-      await startPlan(request, plan.id);
+      await handoffFeedback(request, plan.id);
       const generated = await waitForPlan(request, plan.id, "in_review");
       expect(generated.rangeStartSessionId).toBe(fixture.lessons[0].sessions[0].id);
       expect(generated.rangeEndSessionId).toBe(fixture.lessons[2].sessions[0].id);
@@ -491,7 +477,7 @@ test.describe("完整课程反馈周期", () => {
     });
 
     let coursePlanId = "";
-    await test.step("六讲结课反馈覆盖模型失败、保留计划和原地重试", async () => {
+    await test.step("六讲结课反馈由助教提交后教师复核", async () => {
       const plan = await createRangePlan(request, {
         type: "course_end",
         outputRequirement: "总结完整六讲课程中的变化、稳定能力和后续学习方向",
@@ -501,13 +487,7 @@ test.describe("完整课程反馈周期", () => {
         endSession: leadSession,
       });
       coursePlanId = plan.id;
-      const stubUrl = process.env.E2E_LLM_STUB_URL!;
-      await expectOk(await request.post(`${stubUrl}/control`, { data: { mode: "fail" } }));
-      await startPlan(request, plan.id);
-      const failed = await waitForPlan(request, plan.id, "generation_failed");
-      expect(failed.items[0].status).toBe("generation_failed");
-      await expectOk(await request.post(`${stubUrl}/control`, { data: { mode: "normal" } }));
-      await expectOk(await request.post(`/api/report/feedback-plans/${plan.id}`, { data: { action: "retry_generation" } }));
+      await handoffFeedback(request, plan.id);
       const recovered = await waitForPlan(request, plan.id, "in_review");
       expect(recovered.rangeEndSessionId).toBe(leadSession.id);
       await approveAll(request, plan.id);
@@ -554,7 +534,7 @@ test.describe("完整课程反馈周期", () => {
       await expectOk(rebuiltResponse);
       const rebuilt = (await rebuiltResponse.json()).result.plan as { id: string };
       expect(rebuilt.id).not.toBe(dailyPlanId);
-      await startPlan(request, rebuilt.id);
+      await handoffFeedback(request, rebuilt.id);
       await waitForPlan(request, rebuilt.id, "in_review");
       await expectOk(await request.post(`/api/report/feedback-plans/${rebuilt.id}`, { data: { action: "archive" } }));
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArrowDown, ArrowUp, ChevronRight, Download, FileCheck2, History, Save, ShoppingBasket, Trash2, X } from "lucide-react";
+import { Archive, ChevronRight, Download, FileCheck2, History, Save, ShoppingBasket, X } from "lucide-react";
 import { QuestionAssetImage } from "./QuestionContent";
 import { catalogReasons, sourceScopeLabel } from "./PaperCatalogControls";
 import styles from "./QuestionArea.module.css";
@@ -16,7 +16,7 @@ type BasketRow={id:string;basketKey:string;revision:number;title:string;contentH
 type Paper={id:string;paperKey:string;revision:number;title:string;basketRevisionId:string;basketContentHash:string};
 type List={baskets:BasketRow[];papers:Paper[]};
 type Edition="student"|"teacher";
-type ExportChoice={mode:Edition;format:"pdf"|"docx"};
+type ExportChoice={mode:Edition};
 const editions=["student","teacher"] as const;
 const editionLabel=(mode:Edition)=>mode==="student"?"学生版":"教师版";
 const api="/api/questions/paper-assets";
@@ -36,9 +36,9 @@ function referenceRevision(key: "basketRevisionId" | "paperRevisionId", id: stri
   if (url.href !== window.location.href) window.history.replaceState(null, "", url);
 }
 
-export default function IndependentPaperPanel({ items, setItems, catalogScope, initialBasket, initialPaper, onClose }: {
+export default function IndependentPaperPanel({ items: current, mixed, catalogScope, initialBasket, initialPaper, onClose }: {
   items: PickedPaperQuestion[];
-  setItems: (items: PickedPaperQuestion[]) => void;
+  mixed:boolean;
   catalogScope: PaperCatalogFilter;
   initialBasket: string;
   initialPaper: string;
@@ -47,6 +47,7 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
   const [section, setSection] = useState<"basket" | "papers">(initialPaper ? "papers" : "basket");
   const [list,setList]=useState<List>({baskets:[],papers:[]});
   const [saved,setSaved]=useState<Basket|null>(null);
+  const items=saved?.items??current;
   const [draftEpoch,setDraftEpoch]=useState(0);
   const [title,setTitle]=useState("化学专项练习");
   const [selection,setSelection]=useState<Selection>(blank);
@@ -83,11 +84,11 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
     catch { /* The acknowledged revision remains available even if the list refresh fails. */ }
   }
   const applyBasket = useCallback((b: Basket) => {
-    setPreview(null);setDraftEpoch(n=>n+1);setSaved(b);basketKey.current=b.basketKey;setTitle(b.title);setSelection(currentSelection(b.selection));setItems(b.items);
+    setPreview(null);setDraftEpoch(n=>n+1);setSaved(b);basketKey.current=b.basketKey;setTitle(b.title);setSelection(currentSelection(b.selection));
     setReviewed(false);setSelectedBasket(b.id);setPaperTitle(b.title);
     setConfirmation(null);
     referenceRevision("basketRevisionId", b.id);
-  }, [setItems]);
+  }, []);
   const [restorePending, setRestorePending] = useState(Boolean(initialBasket || initialPaper));
   useEffect(() => {
     const controller = new AbortController();
@@ -117,9 +118,9 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
     return () => controller.abort();
   }, [applyBasket, initialBasket, initialPaper]);
   const updateSelection=(change:Partial<Selection>)=>{setSelection(s=>({...s,...change}));setReviewed(false);};
-  function newBasket(){
-    setPreview(null);setDraftEpoch(n=>n+1);setSaved(null);basketKey.current="";setTitle("化学专项练习");setSelection(blank());setItems([]);setSelectedBasket("");
-    setReviewed(false);setPaperTitle("");setMessage("已开始新题篮");
+  function useCurrent(){
+    setPreview(null);setDraftEpoch(n=>n+1);setSaved(null);basketKey.current="";setTitle("化学专项练习");setSelection(blank());setSelectedBasket("");
+    setReviewed(false);setPaperTitle("");setMessage("已回到当前选题");
     referenceRevision("basketRevisionId", "");
     setConfirmation(null);
   }
@@ -155,7 +156,7 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
     setPaper({paper:p,basket});setSelectedPaper(p.id);setSection("papers");
     referenceRevision("paperRevisionId", p.id);
     setMessage("正式试卷已冻结，正在排版 PDF。");void refresh();
-    const results=await Promise.allSettled(editions.map(mode=>renderFile(p,{mode,format:"pdf"},auth)));
+    const results=await Promise.allSettled(editions.map(mode=>renderFile(p,{mode},auth)));
     const urls:Partial<Record<Edition,string>>={};
     const errors:string[]=[];
     results.forEach((result,index)=>{
@@ -167,38 +168,31 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
     setMessage(errors.length?"正式试卷已冻结。"+errors.join("。"):"正式试卷已冻结，两版 PDF 均可保存。");
   }
   async function downloadDraft(mode:"student"|"teacher"){
-    const res=await fetch("/api/questions/library/word",{method:"POST",headers:{"Content-Type":"application/json"},
+    const res=await fetch("/api/questions/library/pdf",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({ids:items.map(i=>i.questionId),mode})});
     if(!res.ok){const error=await res.json().catch(()=>({}));throw new Error(error.error??"临时导出失败");}
     const a=document.createElement("a");a.href=URL.createObjectURL(await res.blob());
-    a.download="临时当前版本-"+(mode==="student"?"学生版":"教师版")+".docx";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+    a.download="临时当前版本-"+(mode==="student"?"学生版":"教师版")+".pdf";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
     setMessage("临时导出使用题库当前版本，不属于冻结试卷；正式试卷请使用下方固定版本导出。");
   }
-  async function renderFile(target:Paper,{mode,format}:ExportChoice,auth:HeadersInit){
-    const res=await fetch(api,{method:"POST",headers:auth,body:JSON.stringify({action:format==="pdf"?"export_pdf":"export_paper",
+  async function renderFile(target:Paper,{mode}:ExportChoice,auth:HeadersInit){
+    const res=await fetch(api,{method:"POST",headers:auth,body:JSON.stringify({action:"export_pdf",
       payload:{paperRevisionId:target.id,expectedContentHash:target.basketContentHash,mode}})});
     if(!res.ok){const error=await res.json().catch(()=>({}));throw new Error(error.error??"试卷导出未通过核验");}
-    if(format==="pdf"&&!res.headers.get("content-type")?.startsWith("application/pdf"))throw new Error("未收到 PDF，请核对服务版本");
+    if(!res.headers.get("content-type")?.startsWith("application/pdf"))throw new Error("未收到 PDF，请核对服务版本");
     return res.blob();
   }
   async function download(choice:ExportChoice){
     if(!paper)throw new Error("请先打开正式试卷");
     const url=URL.createObjectURL(await renderFile(paper.paper,choice,headers()));
     const a=document.createElement("a");a.href=url;
-    a.download=paper.paper.title+"-r"+paper.paper.revision+"-"+editionLabel(choice.mode)+"."+choice.format;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
-    setMessage("已生成"+editionLabel(choice.mode)+(choice.format==="pdf"?" PDF":" Word")+"，未登记实际使用。");
-  }
-  function move(index: number, direction: -1 | 1) {
-    const next = [...items];
-    const target = index + direction;
-    [next[index], next[target]] = [next[target]!, next[index]!];
-    setItems(next);
-    setReviewed(false);
+    a.download=paper.paper.title+"-r"+paper.paper.revision+"-"+editionLabel(choice.mode)+".pdf";a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+    setMessage("已生成"+editionLabel(choice.mode)+" PDF"+"，未登记实际使用。");
   }
 
   const working = busy || restorePending;
   const confirmationLabel = confirmation === "save" ? "保存题篮修订" : confirmation === "publish" ? "冻结正式试卷" :
-    confirmation ? "导出"+editionLabel(confirmation.mode)+(confirmation.format==="pdf"?" PDF":" Word") : "";
+    confirmation ? "导出"+editionLabel(confirmation.mode)+" PDF" : "";
   const confirmForm = confirmation && <form className={styles.filterSettings} onSubmit={(event) => {
     event.preventDefault();
     void perform(async () => {
@@ -216,18 +210,18 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
   </form>;
   return <section className={styles.basket} id="independent-paper-basket">
     <div className={styles.basketHeading}>
-      <h2><ShoppingBasket size={16} aria-hidden="true" />组卷题篮</h2>
-      <span><span className={styles.tag} aria-label={`${items.length} 道已选题`}>{items.length}</span><button type="button" className={styles.iconButton} onClick={onClose} aria-label="收起题篮"><X size={14} aria-hidden="true" /></button></span>
+      <h2><ShoppingBasket size={16} aria-hidden="true" />固定卷存档</h2>
+      <span>{(!mixed||saved)&&<span className={styles.tag} aria-label={`${items.length} 道已选题`}>{items.length}</span>}<button type="button" className={styles.iconButton} onClick={onClose} aria-label="关闭固定卷存档"><X size={14} aria-hidden="true" /></button></span>
     </div>
     <nav className={styles.basketNav} aria-label="组卷功能">
-      <button type="button" aria-pressed={section === "basket"} onClick={() => { setSection("basket"); setConfirmation(null); }}>当前题篮</button>
+      <button type="button" aria-pressed={section === "basket"} onClick={() => { setSection("basket"); setConfirmation(null); }}>原题版本</button>
       <button type="button" aria-pressed={section === "papers"} onClick={() => { setSection("papers"); setConfirmation(null); }}>正式试卷</button>
     </nav>
     {section === "basket" ? <div className={styles.basketBody}>
       <div className={styles.basketStatus}>
-        <strong>当前题序</strong><span className={styles.tag}>{saved ? `修订 ${saved.revision}${dirty ? " · 已修改" : ""}` : "未保存"}</span>
+        <strong>{saved?"已保存的题序":"使用当前试题篮顺序"}</strong><span className={styles.tag}>{saved ? `修订 ${saved.revision}${dirty ? " · 已修改" : ""}` : "未保存"}</span>
       </div>
-      {items.length === 0 ? <div className={styles.empty}><ShoppingBasket size={25} strokeWidth={1.4} aria-hidden="true" /><strong>题篮暂空</strong><p>在题目下方点「加入题篮」</p></div> : <ol className={styles.basketItems}>
+      {items.length === 0 ? <div className={styles.empty}><ShoppingBasket size={25} strokeWidth={1.4} aria-hidden="true" /><strong>{mixed?"当前含摘问或待核题":"尚未选题"}</strong><p>{mixed?"请用试题篮生成可编辑试卷。这里可以查看过去保存的原题卷。":"选好整题后可固定版本，也可以打开历史存档。"}</p></div> : <ol className={styles.basketItems}>
         {items.map((item, index) => <li key={item.questionId} className={styles.basketItem}>
           <span className={styles.ordinal}>{String(index + 1).padStart(2, "0")}</span>
           <div>
@@ -236,11 +230,6 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
             {item.stale && <p className={styles.gold}>题库已有新版</p>}
             {item.scopeWarnings?.length ? <p className={styles.gold} title={item.scopeWarnings.join(" · ")}>{item.scopeWarnings[0]}{item.scopeWarnings.length > 1 ? ` 等 ${item.scopeWarnings.length} 项` : ""}</p> : null}
             {saved?.items.find((row) => row.questionId === item.questionId && row.versionId === item.versionId)?.sourceRefs.map((reference) => <p className={styles.basketMeta} key={`${reference.materialId}:${reference.questionNo}`}>{reference.material.title} · {reference.questionNo} · {sourceScopeLabel(reference.material.usageScope)}</p>)}
-            <div className={styles.basketItemActions}>
-              <button type="button" className={styles.iconButton} disabled={index === 0 || working} aria-label={`上移第${index + 1}题`} onClick={() => move(index, -1)}><ArrowUp size={13} aria-hidden="true" /></button>
-              <button type="button" className={styles.iconButton} disabled={index === items.length - 1 || working} aria-label={`下移第${index + 1}题`} onClick={() => move(index, 1)}><ArrowDown size={13} aria-hidden="true" /></button>
-              <button type="button" className={styles.iconButton} disabled={working} aria-label={`移除第${index + 1}题`} onClick={() => { setItems(items.filter((row) => row.questionId !== item.questionId)); setReviewed(false); }}><Trash2 size={13} aria-hidden="true" /></button>
-            </div>
           </div>
         </li>)}
       </ol>}
@@ -251,7 +240,7 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
             <option value="">选择题篮修订</option>{list.baskets.map((basket) => <option key={basket.id} value={basket.id}>{basket.title} · r{basket.revision} · {basket._count.items} 题</option>)}
           </select>
           <button type="button" className={styles.button} disabled={working || !selectedBasket} onClick={() => void perform(async () => { applyBasket(await requestJson<Basket>(`${api}?basketRevisionId=${encodeURIComponent(selectedBasket)}`)); })}>打开题篮</button>
-          <button type="button" className={styles.quiet} disabled={working} onClick={newBasket}>新建空题篮</button>
+          <button type="button" className={styles.quiet} disabled={working} onClick={useCurrent}>返回当前选题</button>
         </div>
       </details>
       {(items.length > 0 || saved) && <>
@@ -299,7 +288,7 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
         </>}
         {(confirmation === "save" || (confirmation === "publish" && showCheck && reviewed && !blocked)) && confirmForm}
         {items.length > 0 && <details><summary className={styles.quiet}><ChevronRight size={13} aria-hidden="true" />临时导出当前题面</summary>
-          <p className={styles.basketMeta}>临时 Word 取用题库当前题面。正式交付可冻结固定版本并导出。</p>
+          <p className={styles.basketMeta}>临时 PDF 取用题库当前题面。正式交付可冻结固定版本并导出。</p>
           <div className={styles.buttonRow}><button type="button" className={styles.button} disabled={working} onClick={() => void perform(() => downloadDraft("student"))}>临时学生版</button><button type="button" className={styles.button} disabled={working} onClick={() => void perform(() => downloadDraft("teacher"))}>临时教师版</button></div>
         </details>}
       </>}
@@ -322,15 +311,9 @@ export default function IndependentPaperPanel({ items, setItems, catalogScope, i
             const style=mode==="student"?styles.primary:styles.button;
             return url ? <a key={mode} className={style} href={url}
               download={paper.paper.title+"-r"+paper.paper.revision+"-"+label+".pdf"}><Download size={13}/>{label} PDF</a> :
-              <button key={mode} type="button" className={style} disabled={working} onClick={()=>setConfirmation({mode,format:"pdf"})}><Download size={13}/>{label} PDF</button>;
+              <button key={mode} type="button" className={style} disabled={working} onClick={()=>setConfirmation({mode})}><Download size={13}/>{label} PDF</button>;
           })}
         </div>
-        <details><summary className={styles.quiet}>其他格式</summary>
-          <div className={styles.buttonRow}>{editions.map(mode=>
-            <button key={mode} type="button" className={styles.button} disabled={working}
-              onClick={()=>setConfirmation({mode,format:"docx"})}>{editionLabel(mode)} Word</button>
-          )}</div>
-        </details>
         {confirmation && typeof confirmation==="object" && confirmForm}
         <button type="button" className={styles.quiet} disabled={working} onClick={() => { applyBasket(paper.basket); setRevisePaper(true); setReviewed(false); setSection("basket"); }}>按此固定题篮继续修订</button>
       </>}

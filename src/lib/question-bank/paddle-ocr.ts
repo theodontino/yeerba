@@ -2,7 +2,6 @@ import {spawn} from "node:child_process";
 import {existsSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {getProductEdition} from "@/lib/product-edition";
 import { z } from "zod";
 
 const lineSchema = z.object({
@@ -28,8 +27,7 @@ export type PaddleLayout = z.infer<typeof resultSchema>;
 
 
 export function paddleHome(){
-  if(process.platform!=="darwin"||process.arch!=="arm64"||process.env.NODE_ENV==="test"||
-    process.env.STUDENT_TRACK_EDITION==="core"||getProductEdition()!=="full")return null;
+  if(process.platform!=="darwin"||process.arch!=="arm64"||process.env.NODE_ENV==="test")return null;
   const home=process.env.ST_PADDLE_HOME||path.join(os.homedir(),"Library","Application Support","Yeerba","Tools","paddle-vl-1.8");
   return [".verified","venv/bin/python","model/model.safetensors","inference.onnx"].every(f=>existsSync(path.join(home,f)))?home:null;
 }

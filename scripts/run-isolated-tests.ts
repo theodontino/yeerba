@@ -31,7 +31,7 @@ function prepareE2EServerWorkspace(projectRoot: string, rootDir: string) {
   for (const script of [
     "purge-expired-recycle-bin.ts", "chem-qb-import-core.ts",
     "chem-qb-import-writer.ts", "preflight-from-chem-qb.ts",
-    "paddle-page-ocr.py", "webarchive-questions.py", "bank-word.py", "bank-pdf.py", "bank_word_formula.py",
+    "paddle-page-ocr.py", "webarchive-questions.py", "bank-pdf.py", "bank_pdf_formula.py", "bank-formulas.py",
   ]) {
     fs.copyFileSync(path.join(projectRoot, "scripts", script), path.join(serverRoot, "scripts", script));
   }
@@ -48,7 +48,7 @@ function prepareE2EServerWorkspace(projectRoot: string, rootDir: string) {
   fs.symlinkSync(
     path.join(projectRoot, "node_modules"),
     path.join(serverRoot, "node_modules"),
-    process.platform === "win32" ? "junction" : "dir",
+    "dir",
   );
   return serverRoot;
 }
@@ -58,7 +58,7 @@ async function main() {
   const testEnvironment = createIsolatedTestEnvironment();
   const fixtureArgument = process.argv.find((argument) => argument.startsWith("--fixture="));
   const fixtureProfile = fixtureArgument?.slice("--fixture=".length) ?? "default";
-  if (!new Set(["default", "course-cycle", "core"]).has(fixtureProfile)) {
+  if (!new Set(["default", "course-cycle"]).has(fixtureProfile)) {
     throw new Error(`Unknown test fixture profile: ${fixtureProfile}`);
   }
   const childArguments = process.argv.slice(3).filter((argument) => !argument.startsWith("--fixture="));
@@ -81,7 +81,7 @@ async function main() {
   // Only change python3 for subprocesses of this isolated run.
   if (process.platform === "darwin") {
     const hasExportDeps = (python: string) =>
-      spawnSync(python, ["-B", "-c", "import docx, PIL.Image"], { stdio: "ignore", timeout: 5000 }).status === 0;
+      spawnSync(python, ["-B", "-c", "import PIL.Image"], { stdio: "ignore", timeout: 5000 }).status === 0;
     if (!hasExportDeps("python3") && hasExportDeps("/usr/bin/python3")) {
       const bin = path.join(testEnvironment.rootDir, "bin");
       fs.mkdirSync(bin);
@@ -99,7 +99,7 @@ async function main() {
   }
   testEnvironment.env.E2E_FIXTURE_PROFILE = fixtureProfile;
   if (mode === "playwright") {
-    llmStub = await startE2ELlmStub({ delayMs: fixtureProfile === "course-cycle" || fixtureProfile === "core" ? 600 : 0 });
+    llmStub = await startE2ELlmStub({ delayMs: fixtureProfile === "course-cycle" ? 600 : 0 });
     testEnvironment.env.LLM_API_BASE_URL = `${llmStub.baseUrl}/v1`;
     testEnvironment.env.LLM_API_KEY = "test-course-cycle-key";
     testEnvironment.env.LLM_MODEL = "test-course-cycle-model";
@@ -155,20 +155,16 @@ async function main() {
     cwd: projectRoot,
     env: testEnvironment.env,
     stdio: "inherit",
-    detached: process.platform !== "win32",
+    detached: true,
   });
 
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (!child.killed && child.pid) {
-        if (process.platform === "win32") {
+        try {
+          process.kill(-child.pid, signal);
+        } catch {
           child.kill(signal);
-        } else {
-          try {
-            process.kill(-child.pid, signal);
-          } catch {
-            child.kill(signal);
-          }
         }
       }
       cleanup();

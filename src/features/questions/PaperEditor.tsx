@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from "react";
 import {BookOpen,ChevronLeft,ChevronRight,Copy,FilePlus2,Files,History,Plus,Redo2,Save,Search,ShoppingBasket,Undo2,X} from "lucide-react";
 import {type PickRow,type Tray} from "@/lib/contracts/live-basket";
 import {requestJson} from "@/lib/api-client";
-import {paperCode,itemRefs,paperItem,paperBody,paperAnswerLabel,type DraftItem,type DraftBody,type DraftView,type DraftSummary} from "@/lib/contracts/editable-paper";
+import {paperCode,pickItem,itemRefs,paperItem,paperBody,paperAnswerLabel,type DraftItem,type DraftBody,type DraftView,type DraftSummary} from "@/lib/contracts/editable-paper";
 import type {PickedPaperQuestion} from "./IndependentPaperPanel";
 import {ItemMenu,PaperBlock,PaperItemEditor,TextBlock} from "./PaperItemEditor";
 import src from "./WorkbookSource.module.css";
@@ -17,7 +17,7 @@ const uid=()=>crypto.randomUUID();
 const post=<T,>(action:string,payload:unknown,secret?:string)=>requestJson<T>(api,{method:"POST",headers:{
   "Content-Type":"application/json",...(secret?{"X-ST-Teacher-Confirmation":secret}:{})},body:JSON.stringify({action,payload})});
 type Paper=DraftView&{latestRevision?:number};
-type CatalogRow={id:string;version:string;stem:string;shared?:string;answer?:string;analysis?:string;title?:string;no?:string;options?:string[];
+type CatalogRow={selection?:PickRow;id:string;version:string;stem:string;shared?:string;answer?:string;analysis?:string;title?:string;no?:string;options?:string[];
   annotations?:{dimension:string;tag:string}[];catalog?:{submitted:number;graded:number;independentCorrect:number;actualUsage:number;promptImages:string[]}};
 type Drawer="题库"|"相似题"|"题源与作答"|"试题篮"|"我的题集"|"出卷"|"换题"|"插入";
 type Sources=DraftView["sources"];
@@ -38,15 +38,11 @@ function replaceURL(id?:string){
   window.history.replaceState(null,"",u);
 }
 function bySource(q:PickedPaperQuestion){
-  if("candidateRef" in q&&q.candidateRef){
-   const p=q as PickRow;
-   return {kind:p.part?"excerpt":"candidate",candidateRef:p.candidateRef,candidatePart:p.part||undefined,
-    stem:p.images.length&&!p.part?p.images.map(id=>"![]("+id+")").join("\n"):p.stem,options:p.images.length&&!p.part?[]:p.options,answer:p.answer,analysis:p.analysis};
-  }
+  if("key" in q)return pickItem(q as PickRow);
   return {kind:"bank",sources:[{questionId:q.questionId,versionId:q.versionId}]};
 }
 const total=(v:DraftBody)=>v.items.reduce((s,i)=>s+i.points,0);
-function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;current?:DraftItem;basket:PickedPaperQuestion[];
+function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;current?:DraftItem;basket:PickRow[];
   add:(refs:PickedPaperQuestion[],action:"add"|"insert"|"replace"|"combine")=>void;openDraft:(id:string)=>void;openCopy:(id:string)=>void}){
   const [keyword,search]=useState("");
   const [offset,page]=useState(0);
@@ -74,8 +70,9 @@ function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;cu
   },[keyword,source,similar,tab,offset,kind]);
   const next=tab==="我的题集"?50:30;
   const count=(tab==="我的题集"?drafts:res)?.total??0;
-  const rows=tab==="试题篮"?basket.map(v=>({id:v.questionId,version:v.versionId,stem:v.stem})):res?.items??[];
-  const pin=(q:CatalogRow)=>basket.find(x=>x.questionId===q.id&&x.versionId===q.version)??{questionId:q.id,versionId:q.version,stem:q.stem};
+  const rows:CatalogRow[]=tab==="试题篮"?basket.map(v=>({id:v.questionId,version:v.versionId,stem:v.stem,
+    selection:v,options:v.options,answer:v.answer,analysis:v.analysis,title:v.location})):res?.items??[];
+  const pin=(q:CatalogRow)=>q.selection??{questionId:q.id,versionId:q.version,stem:q.stem};
   return <div className="question-list">
     {!["试题篮","题源与作答"].includes(tab)&&<div className={css.row}>
       <label className={css.search}><Search size={14}/><input aria-label="检索卷题" value={keyword} placeholder={tab==="我的题集"?"查找卷名或题干":"题干、知识点、来源"} onChange={e=>{page(0);search(e.target.value);set(undefined);list(undefined)}}/></label>
@@ -96,15 +93,15 @@ function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;cu
       }}>原题放回篮中</button>
     </div>):<>
     {rows.length>0&&tab!=="题源与作答"&&<button onClick={()=>add(rows.map(pin),"add")}>加入本页全部题目（{rows.length}）</button>}
-    {(rows as CatalogRow[]).map(q=><section key={q.id}>
+    {rows.map(q=><section key={q.selection?.key??q.id}>
       <div className="question-header">
         <span>{q.title||"题库原题"} {q.no&&"· "+q.no}</span>
         {q.annotations?.filter(a=>a.dimension==="difficulty").slice(0,1).map(a=><small className="question-difficulty" key={a.tag}>{a.tag}</small>)}
       </div>
       <div className="question-content">
-        <TextBlock text={[q.shared,q.stem].filter(Boolean).join("\n")} allowed={q.catalog?.promptImages}/>
-        {q.options?.filter(v=>!q.stem.includes(v)).map((v,k)=><TextBlock key={k} text={v} allowed={q.catalog?.promptImages}/>)}
-        {q.catalog?.promptImages?.map(id=><QuestionAssetImage key={id} id={id} alt="配图"/>)}
+        <TextBlock text={[q.shared,q.stem].filter(Boolean).join("\n")} allowed={q.selection?.images??q.catalog?.promptImages}/>
+        {q.options?.filter(v=>!q.stem.includes(v)).map((v,k)=><TextBlock key={k} text={v} allowed={q.selection?.images??q.catalog?.promptImages}/>)}
+        {(q.selection?.images??q.catalog?.promptImages)?.filter(id=>![q.stem,...q.options??[]].some(s=>s.includes("("+id+")"))).map(id=><QuestionAssetImage key={id} id={id} alt="配图"/>)}
         {q.catalog&&<small>实际使用 {q.catalog.actualUsage} 次 · 已交 {q.catalog.submitted} · 独立正确 {q.catalog.independentCorrect}/{q.catalog.graded}（已评分）</small>}
         <details><summary>答案解析</summary><p>{q.answer||"待补"}</p><p>{q.analysis}</p></details>
         <div className="question-footer">
@@ -120,7 +117,7 @@ function SourcePicker({tab,current,basket,add,openDraft,openCopy}:{tab:Drawer;cu
   </div>
 }
 
-export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:PickedPaperQuestion[];onClose:()=>void}){
+export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:PickRow[];onClose:()=>void}){
   const modal=useRef<HTMLDialogElement>(null),code=useRef<HTMLInputElement>(null);
   const [grading,setGrading]=useState(false);
   const [saved,setSaved]=useState<Paper>();
@@ -202,7 +199,12 @@ export default function PaperEditor({entry,basket,onClose}:{entry:string;basket:
   }
   function add(picks:PickedPaperQuestion[],action:"add"|"replace"|"insert"|"combine"){
     void perform(async()=>{
-      const refs=action==="add"?picks.filter(p=>!body.items.some(i=>i.kind==="bank"&&i.sources[0]?.questionId===p.questionId)):picks;
+      const refs=action==="add"?picks.filter(p=>!body.items.some(i=>{
+        const selected="key" in p?p as PickRow:null;
+        if(selected?.candidateRef&&selected.candidateRef===i.candidateRef)return true;
+        return i.kind!=="adapted"&&i.sources[0]?.questionId===p.questionId&&
+          (i.sources[0]?.part??"")===(selected?.part??"");
+      })):picks;
       if(!refs.length)throw new Error("这些原题已在卷内，可选择改编或插入小问");
       const prepared=await prepare(refs);
       const rows=prepared.body.items,next=body.items.slice(),index=body.items.findIndex(i=>i.itemId===active);

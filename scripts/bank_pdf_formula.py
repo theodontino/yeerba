@@ -1,4 +1,4 @@
-"""LaTeX and mhchem formatting for a paragraph or a plain text run sink."""
+"""LaTeX and mhchem formatting for PDF text runs."""
 from __future__ import annotations
 import re
 
@@ -14,25 +14,12 @@ _SYM = dict(p.split(":") for p in (
 _TEXT_FUNCS = {"lg", "ln", "log", "sin", "cos", "tan", "cot", "sec", "csc", "max", "min", "lim", "exp", "pH"}
 _ARROW_CMDS = {"xrightarrow": "→", "xleftarrow": "←", "xrightleftharpoons": "⇌"}
 _CE_ARROWS = {"<=>": "⇌", "<->": "↔", "->": "→", "<-": "←", "=>": "⇒"}
-_TEXT_WRAPS = {"text", "mathrm", "textbf", "mathit", "mathsf", "operatorname", "mbox"}
+_TEXT_WRAPS = {"text", "textbf", "operatorname", "mbox"}
 _ESC = {"{": "{", "}": "}", "%": "%", "&": "&", "#": "#", "_": "_", "$": "$", ",": " ", ";": " ", ":": " ", " ": " ", "!": ""}
 
 
 class _FormulaError(Exception):
     pass
-
-
-def _emit(par, text: str, size: float, bold: bool, sub: bool = False, sup: bool = False) -> None:
-    if callable(par):
-        par(text, sub, sup)
-        return
-    from docx.shared import Pt
-    for i, seg in enumerate(text.split("\n")):
-        if i: par.add_run().add_break()
-        if seg:
-            r = par.add_run(seg); r.font.size, r.font.bold = Pt(size), bold
-            if sub: r.font.subscript = True
-            if sup: r.font.superscript = True
 
 
 def _ws(s: str, i: int) -> int:
@@ -65,110 +52,114 @@ def _read_script(s: str, i: int) -> tuple[str, int]:
     return (m.group(0), i + len(m.group(0))) if m else (s[i], i + 1)
 
 
-def _emit_arrow(par, arrow: str, up: str | None, down: str | None, size: float, bold: bool, sub: bool, sup: bool) -> None:
-    _emit(par, arrow, size, bold, sub, sup)
-    if up: _render_math(par, up, size, bold, sub, True)
-    if down: _render_math(par, down, size, bold, True, sup)
+def _emit_arrow(par, arrow: str, up: str | None, down: str | None, sub: bool, sup: bool) -> None:
+    par(arrow, sub, sup)
+    if up: _render_math(par, up, sub, True)
+    if down: _render_math(par, down, True, sup)
 
 
-def _render_cmd(par, s: str, i: int, size: float, bold: bool, sub: bool, sup: bool) -> int:
+def _render_cmd(par, s: str, i: int, sub: bool, sup: bool) -> int:
     if i + 1 >= len(s):
         raise _FormulaError("dangling backslash")
     nxt = s[i + 1]
     if nxt == "\\" or nxt in _ESC:
-        _emit(par, "\n" if nxt == "\\" else _ESC[nxt], size, bold, sub, sup)
+        par("\n" if nxt == "\\" else _ESC[nxt], sub, sup)
         return i + 2
     if not (m := re.match(r"[A-Za-z]+", s[i + 1:])):
         raise _FormulaError(f"unknown \\{nxt}")
     cmd, j = m.group(0), i + 1 + len(m.group(0))
     if cmd == "ce":
-        inner, j = _read_group(s, j); _render_math(par, inner, size, bold, sub, sup, ce=True)
+        inner, j = _read_group(s, j); _render_math(par, inner, sub, sup, ce=True)
     elif cmd in _ARROW_CMDS:
         down, j = _read_bracket(s, j); up, j = _read_group(s, j)
-        _emit_arrow(par, _ARROW_CMDS[cmd], up, down, size, bold, sub, sup)
+        _emit_arrow(par, _ARROW_CMDS[cmd], up, down, sub, sup)
+    elif cmd in ("mathrm", "mathit", "mathsf"):
+        # Font wrappers stay in math mode, including chemical subscripts.
+        inner, j = _read_group(s, j)
+        _render_math(par, inner, sub, sup)
     elif cmd in _TEXT_WRAPS:
         inner, j = _read_group(s, j)
         cleaned = re.sub(r"\\([{}%&#_$])", r"\1", inner)
         if re.search(r"[\\_{}^$]", cleaned):
             raise _FormulaError(f"unsupported nested syntax inside \\{cmd}")
-        _emit(par, cleaned, size, bold or cmd == "textbf", sub, sup)
+        par(cleaned, sub, sup)
     elif cmd in ("frac", "dfrac", "tfrac"):
         num, j = _read_group(s, j); den, j = _read_group(s, j)
         if re.search(r"\\(?:d|t)?frac\b", num) or re.search(r"\\(?:d|t)?frac\b", den):
             raise _FormulaError("nested frac unsupported")
-        # Linear Word runs lose the fraction bar's grouping before scripts or products.
-        _emit(par, "(", size, bold, sub, sup)
+        # Linear runs lose the fraction bar's grouping before scripts or products.
+        par("(", sub, sup)
         for idx, part in enumerate((num, den)):
             if idx:
-                _emit(par, "/", size, bold, sub, sup)
+                par("/", sub, sup)
             wrap = not re.fullmatch(r"\d+(?:\.\d+)?|[A-Za-z]", part.strip())
             if wrap:
-                _emit(par, "(", size, bold, sub, sup)
-            _render_math(par, part, size, bold, sub, sup)
+                par("(", sub, sup)
+            _render_math(par, part, sub, sup)
             if wrap:
-                _emit(par, ")", size, bold, sub, sup)
-        _emit(par, ")", size, bold, sub, sup)
+                par(")", sub, sup)
+        par(")", sub, sup)
     elif cmd == "sqrt":
         root, j = _read_bracket(s, j); body, j = _read_group(s, j)
         if root:
-            _render_math(par, root, size, bold, sub, True)
+            _render_math(par, root, sub, True)
         wrap = len(body.strip()) > 1
-        _emit(par, "√(" if wrap else "√", size, bold, sub, sup); _render_math(par, body, size, bold, sub, sup)
+        par("√(" if wrap else "√", sub, sup); _render_math(par, body, sub, sup)
         if wrap:
-            _emit(par, ")", size, bold, sub, sup)
+            par(")", sub, sup)
     elif cmd in ("overline", "bar", "hat"):
-        body, j = _read_group(s, j); _render_math(par, body, size, bold, sub, sup)
-        _emit(par, "\u0302" if cmd == "hat" else "\u0304", size, bold, sub, sup)
+        body, j = _read_group(s, j); _render_math(par, body, sub, sup)
+        par("\u0302" if cmd == "hat" else "\u0304", sub, sup)
     elif cmd in ("left", "right"):
         j += 1 if j < len(s) and s[j] == "." else 0
     elif cmd in _SYM or cmd in _TEXT_FUNCS:
-        _emit(par, _SYM.get(cmd, cmd), size, bold, sub, sup)
+        par(_SYM.get(cmd, cmd), sub, sup)
     else:
         raise _FormulaError(f"\\{cmd}")
     return j
 
 
-def _render_math(par, s: str, size: float, bold: bool, sub: bool, sup: bool, ce: bool = False) -> None:
+def _render_math(par, s: str, sub: bool, sup: bool, ce: bool = False) -> None:
     i, n = 0, len(s)
     while i < n:
         ch = s[i]
         if ch == "\\":
-            i = _render_cmd(par, s, i, size, bold, sub, sup)
+            i = _render_cmd(par, s, i, sub, sup)
         elif ch == "{":
-            inner, i = _read_delim(s, i, "{", "}"); _render_math(par, inner, size, bold, sub, sup, ce=ce)
+            inner, i = _read_delim(s, i, "{", "}"); _render_math(par, inner, sub, sup, ce=ce)
         elif ch == "}":
             raise _FormulaError("unmatched }")
         elif ce and (tok := next((a for a in _CE_ARROWS if s.startswith(a, i)), None)):
             i += len(tok); up, i = _read_bracket(s, i); down, i = _read_bracket(s, i)
-            _emit_arrow(par, _CE_ARROWS[tok], up, down, size, bold, sub, sup)
+            _emit_arrow(par, _CE_ARROWS[tok], up, down, sub, sup)
         elif ce and ch == "^" and (i == 0 or s[i - 1].isspace()) and (i + 1 >= n or s[i + 1] in " \t\r\n+-=),"):
-            _emit(par, "↑", size, bold, sub, sup); i += 1
+            par("↑", sub, sup); i += 1
         elif ce and ch == "^" and (i + 1 >= n or s[i + 1] != "{"):
             m = re.match(r"[0-9]+[+-]?|[+-]", s[i + 1:])
             arg = m.group(0) if m else s[i + 1:i + 2]
             if not arg:
                 raise _FormulaError("dangling ^")
-            _emit(par, arg, size, bold, sub, True); i += 1 + len(arg)
+            par(arg, sub, True); i += 1 + len(arg)
         elif ch in ("^", "_"):
             arg, i = _read_script(s, i + 1)
-            _render_math(par, arg, size, bold, ch == "_" or sub, ch == "^" or sup)
+            _render_math(par, arg, ch == "_" or sub, ch == "^" or sup)
         elif ce and ch == "v" and i > 0 and s[i - 1].isspace() and (i + 1 >= n or s[i + 1] in " \t\r\n+-=),"):
-            _emit(par, "↓", size, bold, sub, sup); i += 1
+            par("↓", sub, sup); i += 1
         elif ce and ch.isdigit():
             prev = s[i - 1] if i > 0 else ""
             is_sub = (prev.isascii() and prev.isalpha()) or prev in (")", "]")
             digits = re.match(r"\d+" if is_sub else r"\d+\.\d+|\d+", s[i:]).group(0)
-            _emit(par, digits, size, bold, is_sub or sub, sup); i += len(digits)
+            par(digits, is_sub or sub, sup); i += len(digits)
         elif ce and ch == "." and i > 0 and (s[i - 1].isalnum() or s[i - 1] == ")"):
-            _emit(par, "·", size, bold, sub, sup); i += 1
+            par("·", sub, sup); i += 1
         elif ce and ch in "+-" and i > 0 and (s[i - 1].isalnum() or s[i - 1] in ")}") and (i + 1 >= n or s[i + 1] in " \t\r\n)=,"):
-            _emit(par, ch, size, bold, sub, True); i += 1
+            par(ch, sub, True); i += 1
         elif ch in "\r\n":
-            _emit(par, " ", size, bold, sub, sup); i += 1
+            par(" ", sub, sup); i += 1
         else:
             stop = "\\{}_^\r\n" + ("v0123456789.+-<=>" if ce else "")
             j = next((k for k in range(i + 1, n) if s[k] in stop), n)
-            _emit(par, s[i:j], size, bold, sub, sup); i = j
+            par(s[i:j], sub, sup); i = j
 
 
 def _find_close(text: str, start: int, delim: str) -> int:
@@ -183,20 +174,20 @@ def _find_close(text: str, start: int, delim: str) -> int:
     return -1
 
 
-def write_formatted_text(par, text: str, size: float, bold: bool = False, stats: dict | None = None) -> None:
-    """Render prose with inline/display LaTeX and mhchem formulas into a docx paragraph."""
+def write_formatted_text(par, text: str, stats: dict | None = None) -> None:
+    """Render prose with inline/display LaTeX and mhchem formulas as printable runs."""
     stats = stats if stats is not None else {}
     s, i, n, buf = text or "", 0, len(text or ""), []
     while i < n:
         if (delim := next((d for d in ("$$", "\\[", "\\(", "$") if s.startswith(d, i)), None)):
             if buf:
-                _emit(par, "".join(buf), size, bold); buf.clear()
+                par("".join(buf), False, False); buf.clear()
             close = {"$$": "$$", "\\[": "\\]", "\\(": "\\)", "$": "$"}[delim]
             if (end := _find_close(s, i + len(delim), close)) < 0:
                 stats.setdefault("unrendered_formulas", []).append(s[i:i + 40]); return
             try:
-                _render_math(par, s[i + len(delim):end], size, bold, False, False)
-            except _FormulaError as exc:
+                _render_math(par, s[i + len(delim):end], False, False)
+            except (_FormulaError, RecursionError) as exc:
                 stats.setdefault("unrendered_formulas", []).append(str(exc)); return
             i = end + len(close)
         elif s.startswith(("\\$", "\\)", "\\]"), i):
@@ -208,4 +199,4 @@ def write_formatted_text(par, text: str, size: float, bold: bool = False, stats:
         else:
             buf.append(s[i]); i += 1
     if buf:
-        _emit(par, "".join(buf), size, bold)
+        par("".join(buf), False, False)

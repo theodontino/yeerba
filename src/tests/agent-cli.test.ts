@@ -239,16 +239,27 @@ test("research entry selects a compact read and rejects operation substitution",
 });
 
 test("grouped discovery offers small task-specific catalogs and preserves existing profile restrictions",async()=>{
-  const [grading,feedback,all]=await exchange([
+  const [grading,feedback,all,papers,intake,annotations]=await exchange([
     invoke("student_track_catalog",{task:"grading"}),
     invoke("student_track_catalog",{task:"feedback"}),
     invoke("student_track_catalog",{}),
+    invoke("student_track_catalog",{task:"papers"}),
+    invoke("student_track_catalog",{task:"intake"}),
+    invoke("student_track_catalog",{task:"annotations"}),
   ]);
   const names=(r:typeof grading)=>JSON.parse(r.result.content[0].text).operations.map((o:{name:string})=>o.name);
   expect(names(grading)).toEqual(["grade_papers"]);
+  expect(names(papers)).toEqual(["get_question_collection","paper_draft","get_question_detail"]);
+  expect(names(intake)).toEqual(["work_question_intake","get_question_collection","submit_intake_annotations"]);
+  expect(names(annotations)).toContain("find_annotation_terms");
+  expect(names(all)).toContain("submit_question_selection");
   expect(names(feedback)).toContain("get_feedback_items");
   expect(names(feedback)).not.toContain("start_generation");
   expect(names(all)).toContain("create_student");
+  const [detail]=await exchange([invoke("student_track_catalog",{name:"paper_draft"})]);
+  const contract=JSON.parse(detail.result.content[0].text);
+  expect(contract.requestSchema.properties.action.enum).toContain("recommend");
+  expect(contract).not.toHaveProperty("input");
   const [restricted]=await exchange([invoke("student_track_catalog",{task:"grading"})],true,"synthetic");
   expect(names(restricted)).not.toContain("grade_papers");
 });

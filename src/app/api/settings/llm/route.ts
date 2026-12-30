@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ApiError, apiErrorBody, safeApiError } from "@/lib/api-errors";
-import { assertProductCapability } from "@/lib/product-capability-guard";
-import { hasProductCapability } from "@/lib/product-edition";
 import {
   activateLLMProfile,
   clearLLMSettings,
@@ -15,20 +13,9 @@ import {
   type LLMSettingsStore,
 } from "@/lib/llm-settings";
 
-function visibleStore(store: LLMSettingsStore): LLMSettingsStore {
-  if (hasProductCapability("wecomExtraction")) return store;
-  return {
-    ...store,
-    roleAssignments: {
-      ...store.roleAssignments,
-      wecomExtractionProfileId: null,
-    },
-  };
-}
-
 function settingsResponse(store: LLMSettingsStore) {
   return NextResponse.json({
-    ...visibleStore(store),
+    ...store,
     effectiveSettings: getEffectiveLLMSettings(),
   });
 }
@@ -66,18 +53,7 @@ export async function PATCH(request: NextRequest) {
     };
     let store: LLMSettingsStore;
     if (body.roleAssignments) {
-      if (!hasProductCapability("wecomExtraction")) {
-        if (Object.prototype.hasOwnProperty.call(body.roleAssignments, "wecomExtractionProfileId")) {
-          assertProductCapability("wecomExtraction");
-        }
-        const current = getLLMSettingsStore();
-        store = saveLLMRoleAssignments({
-          ...body.roleAssignments,
-          wecomExtractionProfileId: current.roleAssignments.wecomExtractionProfileId,
-        });
-      } else {
-        store = saveLLMRoleAssignments(body.roleAssignments);
-      }
+      store = saveLLMRoleAssignments({ ...getLLMSettingsStore().roleAssignments, ...body.roleAssignments });
     } else {
       store = activateLLMProfile(body.activeProfileId as string);
     }

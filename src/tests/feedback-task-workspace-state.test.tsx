@@ -5,7 +5,6 @@ import { TaskPreparationStage, type TaskPreparationStageProps } from "@/features
 import {
   feedbackGenerationStageLabel,
   feedbackPlanAuditIssueGuidance,
-  feedbackPlanGenerationIsActive,
   feedbackPlanItemActualApproach,
   feedbackPlanItemCurrentStageLabel,
   feedbackPlanItemShouldAutoSave,
@@ -16,7 +15,6 @@ import {
 } from "@/features/feedback/FeedbackPlanPanel";
 import {
   defaultFeedbackQueueFilter,
-  feedbackBatchGenerationIsActive,
   feedbackQueueCategory,
   feedbackQueueExportReason,
   parseFeedbackQueueInitialState,
@@ -636,8 +634,8 @@ describe("feedback task group workspace state", () => {
     expect(markup).toContain("没有推荐时默认全班");
     expect(markup).toContain("教师已调整范围");
     expect(markup).toContain("建立可保存计划");
-    expect(markup).toContain("受限反馈");
-    expect(markup).toContain("自由反馈");
+    expect(markup).not.toContain("受限反馈");
+    expect(markup).not.toContain("自由反馈");
     expect(markup).not.toContain("标准反馈");
     expect(markup).not.toContain("快速草稿");
   });
@@ -654,7 +652,7 @@ describe("feedback task group workspace state", () => {
     expect(feedbackPlanItemActualApproach({ generationExecution: null })).toBeNull();
   });
 
-  it("shows the server-reported active generation stage in Chinese", () => {
+  it("does not present historical attempts as running", () => {
     expect(feedbackGenerationStageLabel("planner")).toBe("Planner 规划");
     expect(feedbackGenerationStageLabel("writer")).toBe("Writer 撰写");
     expect(feedbackGenerationStageLabel("free")).toBe("自由生成");
@@ -662,31 +660,12 @@ describe("feedback task group workspace state", () => {
       generationExecution: {
         attempts: [{ actualApproach: "restricted", status: "running", stage: "writer" }],
       },
-    })).toBe("Writer 撰写中");
+    })).toBe("已停止 · Writer 撰写");
     expect(feedbackPlanItemCurrentStageLabel({
       generationExecution: {
         attempts: [{ actualApproach: "restricted", status: "succeeded", stage: "writer" }],
       },
     })).toBeNull();
-  });
-
-  it("keeps generation controls active while either the plan or an item is running", () => {
-    expect(feedbackPlanGenerationIsActive({ status: "generating", items: [] })).toBe(true);
-    expect(feedbackPlanGenerationIsActive({
-      status: "generation_failed",
-      items: [{ status: "generation_failed" }, { status: "generating" }],
-    })).toBe(true);
-    expect(feedbackPlanGenerationIsActive({
-      status: "generation_failed",
-      items: [{
-        status: "generation_failed",
-        generationExecution: { attempts: [{ status: "running" }] },
-      }],
-    })).toBe(true);
-    expect(feedbackPlanGenerationIsActive({
-      status: "generation_failed",
-      items: [{ status: "generation_failed" }],
-    })).toBe(false);
   });
 
   it("excludes already planned classes from the confirmation page", () => {
@@ -820,17 +799,6 @@ describe("feedback task group workspace state", () => {
     expect(shouldRefreshFeedbackTaskBatch("paused")).toBe(true);
     expect(shouldRefreshFeedbackTaskBatch("failed")).toBe(true);
     expect(shouldRefreshFeedbackTaskBatch("archived")).toBe(false);
-  });
-
-  it("treats a safely paused batch as inactive even when child queues remain", () => {
-    expect(feedbackBatchGenerationIsActive({
-      status: "paused",
-      plans: [{ status: "paused", items: [{ status: "queued" }] }],
-    })).toBe(false);
-    expect(feedbackBatchGenerationIsActive({
-      status: "running",
-      plans: [{ status: "generating", items: [{ status: "generating" }] }],
-    })).toBe(true);
   });
 
   it("rejects feedback data from a previous class or session while context switches", () => {

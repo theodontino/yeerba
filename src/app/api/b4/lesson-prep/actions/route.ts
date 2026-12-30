@@ -87,7 +87,7 @@ export async function POST(request: NextRequest) {
         return new NextResponse(new Uint8Array(doc.buffer), {
           status: 200,
           headers: {
-            "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "Content-Type": "application/pdf",
             "Content-Disposition": `attachment; filename="${encodeURIComponent(doc.fileName)}"`,
             "Cache-Control": "no-store",
           },

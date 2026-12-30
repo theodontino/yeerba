@@ -1,8 +1,8 @@
+import {pdfText} from "./inspect-pdf";
 import { createHash, randomUUID, scryptSync } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { NextRequest } from "next/server";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import {
   GET as getQuestionAnnotations,
   POST as postQuestionAnnotation,
 } from "@/app/api/questions/[id]/annotations/route";
-import { POST as postShortlistWord } from "@/app/api/questions/shortlist/word/route";
+import { POST as postShortlistPdf } from "@/app/api/questions/shortlist/pdf/route";
 import { prisma } from "@/lib/prisma";
 import {
   formatQuestionPromptSections,
@@ -18,9 +18,9 @@ import {
 } from "@/lib/question-bank/annotation-validator";
 import { libraryList } from "@/services/bank-library";
 import {
-  bankWordForTargets,
-  exportSessionShortlistWord,
-} from "@/services/bank-word";
+  renderBankDocument,
+  exportSessionShortlistPdf,
+} from "@/services/bank-pdf";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
 import { reviseQuestionVersion } from "@/services/question-capture-service";
 import {
@@ -31,7 +31,6 @@ import {
 } from "@/services/question-response-service";
 import { ServiceError } from "@/services/service-error";
 import { studentMediaRoot } from "@/services/student-media-storage";
-import { assertLoopbackUrl, parseAnnotateArgs } from "../../scripts/bank-annotate";
 
 let runtimeRoot = "";
 const cleanup = {
@@ -40,53 +39,6 @@ const cleanup = {
   studentIds: [] as string[],
   semesterIds: [] as string[],
 };
-
-function readDocxXmlEntry(docxBuffer: Buffer, entryName = "word/document.xml"): string {
-  // Locate End of Central Directory (EOCD) signature 0x06054b50.
-  let eocdOffset = -1;
-  for (let i = docxBuffer.length - 22; i >= Math.max(0, docxBuffer.length - 65_557); i--) {
-    if (docxBuffer.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) {
-    throw new Error("Invalid ZIP buffer: missing EOCD");
-  }
-  const cdSize = docxBuffer.readUInt32LE(eocdOffset + 12);
-  const cdOffset = docxBuffer.readUInt32LE(eocdOffset + 16);
-  const cdEnd = cdOffset + cdSize;
-
-  let cursor = cdOffset;
-  while (cursor < cdEnd) {
-    if (docxBuffer.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error("Invalid ZIP central directory header");
-    }
-    const method = docxBuffer.readUInt16LE(cursor + 10);
-    const compressedSize = docxBuffer.readUInt32LE(cursor + 20);
-    const nameLen = docxBuffer.readUInt16LE(cursor + 28);
-    const extraLen = docxBuffer.readUInt16LE(cursor + 30);
-    const commentLen = docxBuffer.readUInt16LE(cursor + 32);
-    const localHeaderOffset = docxBuffer.readUInt32LE(cursor + 42);
-    const fileName = docxBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
-
-    if (fileName === entryName) {
-      if (docxBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
-        throw new Error("Invalid ZIP local file header");
-      }
-      const localNameLen = docxBuffer.readUInt16LE(localHeaderOffset + 26);
-      const localExtraLen = docxBuffer.readUInt16LE(localHeaderOffset + 28);
-      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-      const compressed = docxBuffer.subarray(dataStart, dataStart + compressedSize);
-      const raw = method === 0 ? compressed : zlib.inflateRawSync(compressed);
-      return raw.toString("utf8");
-    }
-
-    cursor += 46 + nameLen + extraLen + commentLen;
-  }
-
-  throw new Error(`Entry not found in DOCX: ${entryName}`);
-}
 
 beforeEach(async () => {
   cleanup.questionIds = [];
@@ -100,9 +52,6 @@ beforeEach(async () => {
 afterEach(async () => {
   try {
     if (cleanup.questionIds.length > 0) {
-      await prisma.bankIntake.deleteMany({
-        where: { questionId: { in: cleanup.questionIds } },
-      });
       await prisma.studentQuestionResponse.deleteMany({
         where: { questionId: { in: cleanup.questionIds } },
       });
@@ -184,7 +133,7 @@ async function seedQuestion(opts: {
   return updatedQuestion;
 }
 
-describe("M2.1 annotation validator and local CLI helpers", () => {
+describe("M2.1 annotation validator", () => {
   it("formats plain-text sections without escaping quotes and validates grounded fenced JSON", () => {
     const promptText = formatQuestionPromptSections({
       stemText: '阅读提示："不要随意改写原文"。\n第二行条件包含关键参数 X=2。',
@@ -279,30 +228,9 @@ describe("M2.1 annotation validator and local CLI helpers", () => {
     expect(typoRes.evidenceGaps).toContain("某溶夜含有 Fe2+");
   });
 
-  it("enforces loopback-only URLs and parses annotate CLI args", () => {
-    expect(assertLoopbackUrl("http://127.0.0.1:8000/")).toBe("http://127.0.0.1:8000");
-    expect(() => assertLoopbackUrl("https://api.openai.com/v1/chat/completions")).toThrow();
-    const args = parseAnnotateArgs([
-      "--limit",
-      "5",
-      "--question-id",
-      "q1,q2",
-      "--only-unannotated",
-      "--rubric",
-      "local-rubric.md",
-      "--apply",
-    ]);
-    expect(args).toEqual({
-      limit: 5,
-      questionIds: ["q1", "q2"],
-      onlyUnannotated: true,
-      rubricPath: "local-rubric.md",
-      apply: true,
-    });
-  });
 });
 
-describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word export", () => {
+describe("M2.1 annotations HTTP API, library listing, and shortlist dual PDF export", () => {
   it("handles annotation add/confirm lifecycle and surfaces active annotations in libraryList", async () => {
     const suffix = randomUUID().slice(0, 8);
     const bytes = Buffer.from(`%PDF-1.4 ann-${suffix}`);
@@ -356,7 +284,7 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
 
     const libBefore = await libraryList("ready", `标注联调唯一题干-${suffix}`, 0);
     expect(libBefore.items).toHaveLength(1);
-    expect(libBefore.items[0]?.annotations).toEqual([
+    expect("annotations" in libBefore.items[0] && libBefore.items[0].annotations).toEqual([
       expect.objectContaining({
         id: added.annotation.id,
         source: "ai",
@@ -416,7 +344,7 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
     expect(notFoundRes.status).toBe(404);
   });
 
-  it("exports reordered & replaced session shortlist to student and teacher DOCX without leaks", async () => {
+  it("exports reordered & replaced session shortlist to student and teacher PDF without leaks", async () => {
     const suffix = randomUUID().slice(0, 8);
     const sem = await prisma.semester.create({
       data: { name: `aw-sem-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
@@ -444,11 +372,11 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
     });
 
     // Empty shortlist rejects cleanly with 400.
-    await expect(exportSessionShortlistWord(session.id, "student")).rejects.toMatchObject({
+    await expect(exportSessionShortlistPdf(session.id, "student")).rejects.toMatchObject({
       status: 400,
     });
-    const emptyRes = await postShortlistWord(
-      new Request("http://localhost/api/questions/shortlist/word", {
+    const emptyRes = await postShortlistPdf(
+      new Request("http://localhost/api/questions/shortlist/pdf", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ sessionId: session.id, mode: "student" }),
@@ -539,53 +467,53 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
     });
     // Final active order must be [q3, q4, q1].
 
-    const studentHttpRes = await postShortlistWord(
-      new Request("http://localhost/api/questions/shortlist/word", {
+    const studentHttpRes = await postShortlistPdf(
+      new Request("http://localhost/api/questions/shortlist/pdf", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ sessionId: session.id, mode: "student" }),
       }),
     );
     expect(studentHttpRes.status).toBe(200);
-    const studentDocx = Buffer.from(await studentHttpRes.arrayBuffer());
-    const studentXml = readDocxXmlEntry(studentDocx);
+    const studentPdf = Buffer.from(await studentHttpRes.arrayBuffer());
+    const studentText = pdfText(studentPdf);
 
-    const posStudentQ3 = studentXml.indexOf(`题干CHARLIE-${suffix}`);
-    const posStudentQ4 = studentXml.indexOf(`题干DELTA替换入-${suffix}`);
-    const posStudentQ1 = studentXml.indexOf(`题干ALPHA-${suffix}`);
+    const posStudentQ3 = studentText.indexOf(`题干CHARLIE-${suffix}`);
+    const posStudentQ4 = studentText.indexOf(`题干DELTA替换入-${suffix}`);
+    const posStudentQ1 = studentText.indexOf(`题干ALPHA-${suffix}`);
     expect(posStudentQ3).toBeGreaterThan(-1);
     expect(posStudentQ4).toBeGreaterThan(posStudentQ3);
     expect(posStudentQ1).toBeGreaterThan(posStudentQ4);
-    expect(studentXml).not.toContain(`题干BRAVO将被替换-${suffix}`);
+    expect(studentText).not.toContain(`题干BRAVO将被替换-${suffix}`);
 
-    // Zero answers, analyses, private annotations, or student info in student DOCX.
-    expect(studentXml).not.toContain(`机密答案ALPHA-${suffix}`);
-    expect(studentXml).not.toContain(`机密答案CHARLIE-${suffix}`);
-    expect(studentXml).not.toContain(`机密答案DELTA-${suffix}`);
-    expect(studentXml).not.toContain(`机密解析ALPHA-${suffix}`);
-    expect(studentXml).not.toContain(`机密解析CHARLIE-${suffix}`);
-    expect(studentXml).not.toContain(`机密解析DELTA-${suffix}`);
-    expect(studentXml).not.toContain(privateAnnotationMarker);
-    expect(studentXml).not.toContain("机密学生甲");
-    expect(studentXml).not.toContain(`secret-stu-${suffix}`);
-    expect(studentXml).not.toContain(`机密作答文本-${suffix}`);
+    // Zero answers, analyses, private annotations, or student info in student PDF.
+    expect(studentText).not.toContain(`机密答案ALPHA-${suffix}`);
+    expect(studentText).not.toContain(`机密答案CHARLIE-${suffix}`);
+    expect(studentText).not.toContain(`机密答案DELTA-${suffix}`);
+    expect(studentText).not.toContain(`机密解析ALPHA-${suffix}`);
+    expect(studentText).not.toContain(`机密解析CHARLIE-${suffix}`);
+    expect(studentText).not.toContain(`机密解析DELTA-${suffix}`);
+    expect(studentText).not.toContain(privateAnnotationMarker);
+    expect(studentText).not.toContain("机密学生甲");
+    expect(studentText).not.toContain(`secret-stu-${suffix}`);
+    expect(studentText).not.toContain(`机密作答文本-${suffix}`);
 
-    const teacherDocx = await exportSessionShortlistWord(session.id, "teacher");
-    const teacherXml = readDocxXmlEntry(teacherDocx);
+    const teacherPdf = await exportSessionShortlistPdf(session.id, "teacher");
+    const teacherText = pdfText(teacherPdf);
 
-    const posTeacherQ3 = teacherXml.indexOf(`题干CHARLIE-${suffix}`);
-    const posTeacherQ4 = teacherXml.indexOf(`题干DELTA替换入-${suffix}`);
-    const posTeacherQ1 = teacherXml.indexOf(`题干ALPHA-${suffix}`);
+    const posTeacherQ3 = teacherText.indexOf(`题干CHARLIE-${suffix}`);
+    const posTeacherQ4 = teacherText.indexOf(`题干DELTA替换入-${suffix}`);
+    const posTeacherQ1 = teacherText.indexOf(`题干ALPHA-${suffix}`);
     expect(posTeacherQ3).toBeGreaterThan(-1);
     expect(posTeacherQ4).toBeGreaterThan(posTeacherQ3);
     expect(posTeacherQ1).toBeGreaterThan(posTeacherQ4);
-    expect(teacherXml).not.toContain(`题干BRAVO将被替换-${suffix}`);
-    expect(teacherXml).toContain(`机密答案CHARLIE-${suffix}`);
-    expect(teacherXml).toContain(`机密解析CHARLIE-${suffix}`);
-    expect(teacherXml).toContain(`机密答案DELTA-${suffix}`);
-    expect(teacherXml).toContain(`机密解析DELTA-${suffix}`);
-    expect(teacherXml).toContain(`机密答案ALPHA-${suffix}`);
-    expect(teacherXml).toContain(`机密解析ALPHA-${suffix}`);
+    expect(teacherText).not.toContain(`题干BRAVO将被替换-${suffix}`);
+    expect(teacherText).toContain(`机密答案CHARLIE-${suffix}`);
+    expect(teacherText).toContain(`机密解析CHARLIE-${suffix}`);
+    expect(teacherText).toContain(`机密答案DELTA-${suffix}`);
+    expect(teacherText).toContain(`机密解析DELTA-${suffix}`);
+    expect(teacherText).toContain(`机密答案ALPHA-${suffix}`);
+    expect(teacherText).toContain(`机密解析ALPHA-${suffix}`);
   });
 
   it("exports shortlist pinnedVersionId even after question is revised to a newer version", async () => {
@@ -646,21 +574,21 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
       createdBy: "teacher",
     });
 
-    const studentXml = readDocxXmlEntry(await exportSessionShortlistWord(session.id, "student"));
-    expect(studentXml).toContain(`第一版题干A-${suffix}`);
-    expect(studentXml).not.toContain(`第二版题干B-${suffix}`);
-    expect(studentXml).not.toContain(`第一版答案A-${suffix}`);
-    expect(studentXml).not.toContain(`第二版答案B-${suffix}`);
-    expect(studentXml).not.toContain(`第一版解析A-${suffix}`);
-    expect(studentXml).not.toContain(`第二版解析B-${suffix}`);
+    const studentText = pdfText(await exportSessionShortlistPdf(session.id, "student"));
+    expect(studentText).toContain(`第一版题干A-${suffix}`);
+    expect(studentText).not.toContain(`第二版题干B-${suffix}`);
+    expect(studentText).not.toContain(`第一版答案A-${suffix}`);
+    expect(studentText).not.toContain(`第二版答案B-${suffix}`);
+    expect(studentText).not.toContain(`第一版解析A-${suffix}`);
+    expect(studentText).not.toContain(`第二版解析B-${suffix}`);
 
-    const teacherXml = readDocxXmlEntry(await exportSessionShortlistWord(session.id, "teacher"));
-    expect(teacherXml).toContain(`第一版题干A-${suffix}`);
-    expect(teacherXml).toContain(`第一版答案A-${suffix}`);
-    expect(teacherXml).toContain(`第一版解析A-${suffix}`);
-    expect(teacherXml).not.toContain(`第二版题干B-${suffix}`);
-    expect(teacherXml).not.toContain(`第二版答案B-${suffix}`);
-    expect(teacherXml).not.toContain(`第二版解析B-${suffix}`);
+    const teacherText = pdfText(await exportSessionShortlistPdf(session.id, "teacher"));
+    expect(teacherText).toContain(`第一版题干A-${suffix}`);
+    expect(teacherText).toContain(`第一版答案A-${suffix}`);
+    expect(teacherText).toContain(`第一版解析A-${suffix}`);
+    expect(teacherText).not.toContain(`第二版题干B-${suffix}`);
+    expect(teacherText).not.toContain(`第二版答案B-${suffix}`);
+    expect(teacherText).not.toContain(`第二版解析B-${suffix}`);
   });
 
   it("fails loudly on missing required diagram file and rejects cross-question versionId", async () => {
@@ -720,7 +648,7 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
 
     // Reject cross-question versionId before touching assets.
     await expect(
-      bankWordForTargets({
+      renderBankDocument({
         mode: "teacher",
         targets: [{ questionId: q1.id, versionId: q2.currentVersionId }],
       }),
@@ -737,12 +665,12 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
       createdBy: "teacher",
     });
 
-    // Attach a BankIntake entry with empty imagesJson to ensure student mode does NOT skip required diagrams.
-    await prisma.bankIntake.create({
+    // Attach an import receipt with empty imagesJson to ensure student mode does NOT skip required diagrams.
+    await prisma.questionSourceAppearance.create({
       data: {
-        id: `neg-intake-${suffix}`,
+        origin: "import", questionNo: "1", importId: `neg-intake-${suffix}`,
         materialId: mat.id,
-        fingerprint: createHash("sha256").update(`neg-${suffix}`).digest("hex"),
+        locatorFingerprint: createHash("sha256").update(`neg-${suffix}`).digest("hex"),
         questionId: q1.id,
         originalJson: JSON.stringify({ q_type: "选择" }),
         imagesJson: "[]",
@@ -765,7 +693,7 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
     for (const exportMode of ["student", "teacher"] as const) {
       let caught: unknown = null;
       try {
-        await exportSessionShortlistWord(session.id, exportMode);
+        await exportSessionShortlistPdf(session.id, exportMode);
       } catch (err) {
         caught = err;
       }

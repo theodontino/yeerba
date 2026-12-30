@@ -6,15 +6,14 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppIcon } from "@/components/AppIcon";
 import { useWeComAccess } from "@/features/useWeComAccess";
-import { getProductCapabilities, type ProductCapability } from "@/lib/product-edition";
 import { CommandProvider, useCommand } from "@/features/dashboard/CommandContext";
 import { CommandBars, CommandOutliner } from "@/features/dashboard/CommandBars";
 import { LayoutDashboard, UsersRound, GraduationCap, Presentation, LibraryBig, MessagesSquare, Settings2, PanelRightOpen, PanelRightClose } from "lucide-react";
 import "./CommandShell.css";
 const icons = [LayoutDashboard, UsersRound, GraduationCap, Presentation, LibraryBig, MessagesSquare, Settings2];
 
-type Item = [string, string, ProductCapability?];
-const clientShortcuts: Item[] = [["反馈历史","/history"],["企微家校","/wecom","wecomIntegration"]];
+type Item = [string, string];
+const clientShortcuts: Item[] = [["反馈历史","/history"],["企微家校","/wecom"]];
 const groups: { label: string; icon: string; items: Item[] }[] = [
   { label: "首页", icon: "dashboard", items: [["收藏报表", "/"], ["Agent 任务", "/tasks"], ["审批中心", "/approvals"]] },
   {
@@ -46,7 +45,7 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
       ["STEP 接收台", "/step-inbox"],
       ["课后工作台", "/feedback"],
       ["手动评分", "/quick-score"],
-      ["录音转写", "/diarize", "audioTranscription"],
+      ["录音转写", "/diarize"],
       ["教学总结", "/daily-report"],
       ["教学报表", "/report"],
     ],
@@ -107,7 +106,6 @@ function Frame({ children }: { children: ReactNode }) {
   const rail = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const { enabled } = useWeComAccess();
-  const capabilities = getProductCapabilities();
   const activePath = path === "/clients" || path === "/classes" || path === "/teaching"
     ? path + (scope?.view ? "?view=" + scope.view : path === "/clients" ? "?view=service" : path === "/classes" ? "?view=overview" : "")
     : ["/review","/wecom","/history"].includes(path) ? "/clients?view=relationships" : path;
@@ -176,14 +174,8 @@ function Frame({ children }: { children: ReactNode }) {
     return url+"?"+params;
   }
   function links(items: Item[]) {
-    return items.map(([label, url, cap]) => {
-      if (cap === "wecomIntegration" && capabilities[cap] && !enabled) return null;
-      if (cap && !capabilities[cap])
-        return (
-          <span className="app-nav__disabled" aria-disabled="true" key={url}>
-            {label} <small>Full 版功能</small>
-          </span>
-        );
+    return items.map(([label, url]) => {
+      if (url === "/wecom" && !enabled) return null;
       return (
         <Link
           key={url}

@@ -39,7 +39,9 @@ describe("agent operation boundary", () => {
       .toEqual(AgentOperationSchema.options.map((option) => option.shape.operation.value).sort());
     expect(AgentOperationSchema.safeParse({ operation: "create_plan", runId: "run", type: "event_micro", outputRequirement: "test", generationApproach: "free" }).success).toBe(false);
     expect(AgentOperationSchema.safeParse({ operation: "confirm_intake", runId: "run", studentIds: [] }).success).toBe(false);
-    expect(AgentOperationSchema.safeParse({ operation: "start_generation", planId: "plan" }).success).toBe(false);
+    for (const operation of ["start_generation","pause_generation","continue_generation","retry_generation"]) {
+      expect(AgentOperationSchema.safeParse({operation,planId:"plan",teacherAcknowledgedExternalProcessing:true}).success).toBe(false);
+    }
     expect(AgentOperationSchema.safeParse({ operation: "process_session_recording", recordingId: "recording" }).success).toBe(false);
     expect(AgentOperationSchema.safeParse({ operation: "process_session_recording", recordingId: "recording", teacherAcknowledgedExternalProcessing: true }).success).toBe(true);
     expect(AgentOperationSchema.safeParse({ operation: "send", planId: "plan" }).success).toBe(false);

@@ -11,7 +11,6 @@ import {
   type StepClassroomPresetV1,
   type StepClassroomResultV1,
 } from "@/lib/contracts/step-direct-bridge";
-import { assertProductCapability } from "@/lib/product-capability-guard";
 import {
   createStepDeterministicResult,
   parseStepClassroomEnvelope,
@@ -148,7 +147,6 @@ export async function getStepClassroomPresetPreview(
   sessionId: string,
   db: PrismaClient = defaultPrisma,
 ) {
-  assertProductCapability("stepDirectBridge");
   return loadPresetContent(db, sessionId);
 }
 
@@ -156,7 +154,6 @@ export async function queueStepClassroomPreset(
   sessionId: string,
   db: PrismaClient = defaultPrisma,
 ) {
-  assertProductCapability("stepDirectBridge");
   return db.$transaction(async (tx) => {
     const latest = await tx.stepBridgeTransfer.findFirst({
       where: { direction: "to_step", sessionId },
@@ -219,7 +216,6 @@ export async function queueStepClassroomPreset(
 }
 
 export async function getNextQueuedStepPreset(db: PrismaClient = defaultPrisma) {
-  assertProductCapability("stepDirectBridge");
   const transfer = await db.stepBridgeTransfer.findFirst({
     where: { direction: "to_step", status: "pending_send" },
     orderBy: { createdAt: "asc" },
@@ -257,7 +253,6 @@ export async function markStepPresetDelivered(
   input: { transferId: string; revision: number; pairId?: string },
   db: PrismaClient = defaultPrisma,
 ) {
-  assertProductCapability("stepDirectBridge");
   const transfer = await db.stepBridgeTransfer.findUnique({
     where: {
       direction_transferId_revision: {
@@ -369,7 +364,6 @@ export async function receiveStepClassroomResult(
   unknownInput: unknown,
   db: PrismaClient = defaultPrisma,
 ) {
-  assertProductCapability("stepDirectBridge");
   const input = StepClassroomResultV1Schema.parse(unknownInput);
   const envelope = parseStepClassroomEnvelope(input.classroomExport, { rejectCoordinates: true });
   if (envelope.payload.stepSessionId !== input.stepSessionId) {
@@ -533,7 +527,6 @@ export async function getStepBridgeReceipt(
   revision: number,
   db: PrismaClient = defaultPrisma,
 ) {
-  assertProductCapability("stepDirectBridge");
   const transfer = await db.stepBridgeTransfer.findUnique({
     where: {
       direction_transferId_revision: {
@@ -551,12 +544,10 @@ export async function getStepBridgeTransfer(
   id: string,
   db: PrismaClient = defaultPrisma,
 ) {
-  assertProductCapability("stepDirectBridge");
   return db.stepBridgeTransfer.findUnique({ where: { id }, select: TRANSFER_SELECT });
 }
 
 export async function getStepBridgeInboxSummary(db: PrismaClient = defaultPrisma) {
-  assertProductCapability("stepDirectBridge");
   const inboxSelect = {
     id: true,
     revision: true,

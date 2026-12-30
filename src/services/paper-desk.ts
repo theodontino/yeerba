@@ -1,3 +1,4 @@
+import {applyGroups, groupInput, groupIssue, membership, type QuestionGroup} from "@/lib/question-bank/question-groups";
 import { z } from "zod";
 import sharp from "sharp";
 import { dimensions } from "@/lib/contracts/question-network";
@@ -14,7 +15,8 @@ import {
 } from "@/lib/question-bank/paper-parser";
 import type { StoredMaterialPagesMeta as Paper } from "./question-capture-service";
 import { readIntakePage } from "./qwen-intake-runner";
-import { studentCrop } from "./question-asset-storage";
+import { imageRefs } from "@/lib/question-bank/paper-images";
+import { readQuestionAsset, studentCrop } from "./question-asset-storage";
 import { reviewKey } from "./shared-candidate-search";
 
 const no = z.union([z.int().positive(), z.string().trim().min(1).max(80)]).describe("助教指定的卷内唯一标识。分节重号时分别命名，不能只用印刷题号");
@@ -58,6 +60,13 @@ const draft = z.strictObject({
     .optional()
     .describe("修订已有草稿时填 review 中的版本号"),
 });
+const wordDraft = draft.omit({ regions: true }).extend({
+  fromLine: page.describe("题面在 Word 中的起始段号，从 1 开始"),
+  toLine: page.describe("题面结束段号，含最后一段，不含答案解析"),
+});
+const wordRead = z.strictObject({
+  image: words.optional().describe("留空读原文。查看指定嵌图时填原文中的 docx-img-N"),
+});
 const tags = z.record(z.string(), z.array(words.max(120)));
 const row = z.strictObject({
   ...description,
@@ -72,6 +81,7 @@ const row = z.strictObject({
     .describe("有多个设问时按 review 中的 T 编号交回"),
 });
 const review = z.strictObject({
+  groups:groupInput.optional().describe("可选题组。context 给共同材料，members 按原卷顺序引用 no。uses 选用材料，dependsOn 引用前问。独立题不用分组。"),
   archiveNote: words.max(400).optional().describe("仅作参考资料时交回用途说明，不建题。与 expected 二选一"),
   now: z
     .boolean()
@@ -89,31 +99,14 @@ const pageArgs = z.strictObject({
   view: z.enum(["text", "image"]).optional(),
   box:region.omit({page:true}).optional().describe("提交前可按原页坐标预览局部裁图"),
 });
-const directory = z.strictObject({
-  pages: z
-    .array(
-      z.strictObject({
-        page,
-        questions: z.array(no).optional(),
-        answers: z.array(no).optional(),
-      }),
-    )
-    .nonempty(),
-});
 export type ReadingHints = {
   coordinator?:boolean;
   batch?:boolean;
   host?: { read: Set<number>; keys: Set<number> };
   answerStart?: number;
-  // Local, source-matched page numbers may repair a completely empty index.
-  checkedNumbers?: string[][];
   inspectPages?: number[];
   rasterPages?: number[];
 };
-export type PageEntry = { questions: string[]; answers: string[] };
-export function pageKey(index: number, peer: boolean) {
-  return (peer ? "k" : "p") + index;
-}
 export function nativePage(p: Paper["pages"][number]) {
   const raw = p.textLines.map((l) => l.text).join("\n");
   check(permittedIntakeText(raw), "原页含个人资料，需核对。");
@@ -136,6 +129,11 @@ export function nativePage(p: Paper["pages"][number]) {
 }
 const preview = z.strictObject({ no });
 const deliver = z.strictObject({ items: z.array(row).nonempty() });
+const wordDeliver = z.strictObject({
+  items: z.array(row.omit({answerPage:true}).extend({
+    answerLine: page.optional().describe("原件答案或解析起始段号"),
+  })).nonempty(),
+});
 const tool = (name: string, description: string, schema: z.ZodType) => ({
   name,
   description,
@@ -189,33 +187,24 @@ export function paperDesk(
     boundary <= meta.pages.length
       ? boundary
       : undefined;
-  const keyOnly = (page: number, peerPage: boolean) =>
-    peerPage || (answerStart !== undefined && page >= answerStart);
-  const asKey = (v: PageEntry): PageEntry => ({
-    questions: [],
-    answers: [...new Set([...v.answers, ...v.questions])],
-  });
   const inspectPages = new Set(state?.inspectPages ?? hints.inspectPages ?? []);
   const raster = new Set(state?.rasterPages ?? hints.rasterPages ?? []);
   const seen = hints.host?.read ?? new Set(state?.read);
   const keys = hints.host?.keys ?? new Set(state?.sourcePages);
   let delegated = state?.delegated ?? 0;
+  // The caller allows text without rasters only for an original DOCX.
+  const paragraphs = !meta.pageRasterAssetIds.length ? meta.pages[0]?.textLines : undefined;
   const tools = [
     tool(
       "paper",
-      "原卷。默认读文字和纵坐标，无可用文字看图。view=image 看原图",
-      pageArgs,
-    ),
-    tool(
-      "catalog",
-      "交回当前页的题号目录。questions 为题面题号，answers 为印刷答案题号，跨页重复列号。",
-      directory,
+      paragraphs ? "读 Word 全文和段号，按 image 引用取嵌图" : "原卷。默认读文字和纵坐标，无可用文字看图。view=image 看原图",
+      paragraphs ? wordRead : pageArgs,
     ),
     ...(peer
       ? [tool("key", "配套答案卷，默认读文字，view=image 看原图", pageArgs)]
       : []),
-    tool("draft", "交回或修订一道大题。题目、试解分开，疑点可留空", draft),
-    tool("preview", "回看某题实际裁图，核对边界与公式", preview),
+    tool("draft", "交回或修订一道大题。题目、试解分开，疑点可留空", paragraphs ? wordDraft : draft),
+    tool("preview", paragraphs ? "回看本题引用的 Word 段落和嵌图" : "回看某题实际裁图，核对边界与公式", preview),
     tool(
       "review",
       "查看草稿、版本和缺件。用 expected 登记自主确定的条目标识顺序",
@@ -223,9 +212,9 @@ export function paperDesk(
     ),
     tool(
       "deliver",
-      "总编交回 brief 与原答案。原答案需给页码。可选标签维度 " +
+      "总编交回 brief 与原答案。原答案需给" + (paragraphs ? "段号" : "页码") + "。可选标签维度 " +
         JSON.stringify(dimensions),
-      deliver,
+      paragraphs ? wordDeliver : deliver,
     ),
   ];
   const status = () => {
@@ -238,9 +227,6 @@ export function paperDesk(
       archiveNote: a?.archiveNote,
       complete: !!a?.archiveNote || (
         !!a?.expected.length &&
-        (!a.catalog ||
-          Object.keys(a.catalog).length ===
-            meta.pages.length + (peer?.pages.length ?? 0)) &&
         !missing.length &&
         a.delivered.length === meta.questions.length &&
         seen.size === meta.pages.length),
@@ -268,30 +254,26 @@ export function paperDesk(
     Object.assign(a, { delegated, read: [...seen], sourcePages: [...keys] });
     if (answerStart) {
       a.answerStart = answerStart;
-      if (a.catalog)
-        for (let i = answerStart; i <= meta.pages.length; i++) {
-          const k = pageKey(i, false);
-          if (a.catalog[k]) a.catalog[k] = asKey(a.catalog[k]);
-        }
     }
     if (inspectPages.size) a.inspectPages = [...inspectPages];
     if (raster.size) a.rasterPages = [...raster];
     delete next.layoutPending;
     delete next.pageDraft;
     edit(next, a);
+    applyGroups(next.questions,next.groups??[],meta.groups);
     next.questions.sort((q, r) =>
       a.expected.length &&
       a.expected.includes(q.questionNo) &&
       a.expected.includes(r.questionNo)
         ? a.expected.indexOf(q.questionNo) - a.expected.indexOf(r.questionNo)
         : q.pageStart - r.pageStart ||
-          q.regions[0].y - r.regions[0].y ||
+          (q.wordLines?.[0] ?? q.regions[0]?.y ?? 0) - (r.wordLines?.[0] ?? r.regions[0]?.y ?? 0) ||
           q.questionNo.localeCompare(r.questionNo, "zh", { numeric: true }),
     );
     for (const [i, q] of next.questions.entries()) {
       q.qSeq = i + 1;
       const solution = intake.solutions?.[q.questionNo];
-      if (solution) solution.questionHash = reviewKey(JSON.stringify(q));
+      if (solution && nos.includes(q.questionNo)) solution.questionHash = reviewKey(JSON.stringify(q));
     }
     next.needsManualRegion = next.questions.some((q) => q.requiresManualCrop);
     next.manualRegionReason =
@@ -307,8 +289,6 @@ export function paperDesk(
     check(info && id, "页码不存在，检查总页数");
     return { info, id };
   };
-  const describe = (index: number, answer: boolean) =>
-    nativePage(locate(index, answer).info);
   async function read(index: number, answer: boolean, visual = false) {
     const { info, id } = locate(index, answer);
     const body = nativePage(info);
@@ -322,48 +302,26 @@ export function paperDesk(
     );
     const data =
       !visual && body
-        ? text({ page: index, lines: body })
+        ? text({ page: index, lines: body, ...(answer || !inspectPages.has(index) && !raster.has(index) ? {} : {hint:"本页文字或图示需结合 view=image 核对"}) })
         : await image(await readIntakePage(id));
     (answer ? keys : seen).add(index);
     return [data];
   }
-  async function saveIndex(raw: unknown, answer: boolean, allowed: number[], recovering = false) {
-    const { pages } = directory.parse(raw);
-    const changes: Record<string, PageEntry> = {};
-    for (const r of pages) {
-      check(allowed.includes(r.page), "仅登记本次分到的页面");
-      const k = pageKey(r.page, answer);
-      check(
-        !changes[k] && (recovering || !meta.intake?.agentPaper?.catalog?.[k]),
-        "此页已有目录，请只交缺页",
-      );
-      check((answer ? keys : seen).has(r.page), "请先读取该页");
-      const qs = [...new Set((r.questions ?? []).map(String))],
-        ans = [...new Set((r.answers ?? []).map(String))];
-      check(
-        qs.every(isSafeNo) && ans.every(isSafeNo),
-        "只写题号，不含个人信息",
-      );
-      const entry = { questions: qs, answers: ans };
-      changes[k] = keyOnly(r.page, answer) ? asKey(entry) : entry;
-    }
-    await change([], (_next, a) => {
-      a.catalogSize = meta.pages.length + (peer?.pages.length ?? 0);
-      Object.assign((a.catalog ??= {}), changes);
-      const indexed = meta.pages.flatMap(
-        (_, i) => a.catalog?.[pageKey(i + 1, false)]?.questions ?? [],
-      );
-      a.expected = [
-        ...new Set([
-          ...indexed,
-          ...a.expected,
-          ...meta.questions.map((q) => q.questionNo),
-        ]),
-      ];
-    });
-    return [text({ saved: pages.map((p) => p.page) })];
+  function wordText(from: number, to: number) {
+    check(paragraphs && from <= to && to <= paragraphs.length, "请按原文段号核对范围");
+    const lines = paragraphs.slice(from - 1, to).map((line, i) => "[" + (from+i) + "] " + line.text).join("\n");
+    check(permittedIntakeText(lines), "材料含个人信息，请核对原件");
+    return lines;
   }
-  async function submit(d: z.infer<typeof draft>) {
+  async function embedded(ref: string, source: string) {
+    const id = meta.embeddedImageAssetMap[ref];
+    check(/^docx-img-\d+$/.test(ref) && typeof id === "string" && imageRefs(source).includes(ref),
+      "请使用原文段落中的图号");
+    const {asset,buffer} = await readQuestionAsset(id);
+    check(asset.assetKind === "diagram_crop" && asset.mimeType.startsWith("image/"), "请核对 Word 嵌图");
+    return image(buffer);
+  }
+  async function submit(d: z.infer<typeof draft> | z.infer<typeof wordDraft>) {
     const n = String(d.no);
     check(!meta.intake?.agentPaper?.archiveNote, "已仅归档。需要收题时先用 review 登记新的 expected");
     if(d.brief||d.keywords||d.issue)check(permittedIntakeText(JSON.stringify([d.brief,d.keywords,d.issue])),"请移除简述中的个人信息");
@@ -373,7 +331,16 @@ export function paperDesk(
         !unsafeStudentText([d.shared, d.stem, ...(d.options ?? [])].join("\n")),
       "请分离题面、答案及个人资料后重交",
     );
-    const regions = d.regions.map((r) => {
+    const wordLines: [number,number] | undefined = "fromLine" in d ? [d.fromLine,d.toLine] : undefined;
+    let diagramRefs: string[] = [];
+    if (wordLines) {
+      check(seen.has(1), "请先用 paper 读取 Word 原文");
+      const refs = new Set(imageRefs(wordText(...wordLines)));
+      diagramRefs = [...new Set(imageRefs([d.shared,d.stem,...(d.options??[])].join("\n")))];
+      check(diagramRefs.every(r=>/^docx-img-\d+$/.test(r) && refs.has(r) && meta.embeddedImageAssetMap[r]),
+        "题图需取自选定段落，无法读取的图请标记为[缺图]");
+    }
+    const regions = ("regions" in d ? d.regions : []).map((r) => {
       const p = meta.pages[r.page - 1],
         left = r.left ?? 0,
         right = r.right ?? 1000;
@@ -389,8 +356,8 @@ export function paperDesk(
         h: (p.height * (r.bottom - r.top)) / 1000,
       };
     });
-    const pageStart = regions[0].page,
-      pageEnd = regions.at(-1)!.page;
+    const pageStart = regions[0]?.page ?? 1,
+      pageEnd = regions.at(-1)?.page ?? 1;
     check(
       regions.every((r, i) => !i || r.page >= regions[i - 1].page),
       "跨页题请按页码顺序交回",
@@ -410,8 +377,9 @@ export function paperDesk(
       pageEnd,
       hasCrossPage: pageEnd > pageStart,
       regions,
-      diagramRefs: [],
-      visualCount: d.figure ? 1 : 0,
+      ...(wordLines ? { wordLines } : {}),
+      diagramRefs,
+      visualCount: diagramRefs.length || (d.figure ? 1 : 0),
       hasLeakMarkers: false,
       reviewRequired: true,
       answerText: null,
@@ -425,12 +393,7 @@ export function paperDesk(
         .replace(/\s/g,"").replace(/△/g,"Δ").replace(/[。，,]/g,"");
       const signature=normal(q);
       const repeated=signature.length>=20&&meta.questions.find(old=>old.questionNo!==n&&normal(old)===signature);
-      const absent=meta.pages.flatMap((_,ix)=>{
-        const rec=meta.intake?.agentPaper?.catalog?.[pageKey(ix+1,false)];
-        return rec?.questions.includes(n)&&!rec.answers.includes(n)&&!regions.some(r=>r.page===ix+1)?[ix+1]:[];
-      });
       if(repeated) warning="与已录的 "+repeated.questionNo+" 同文，请核对是否刻意重复。";
-      else if(absent.length) warning="旧目录另列第 "+absent.join("、")+" 页，请按原件判断是否属于本条。";
     }
     if (
       prior &&
@@ -456,8 +419,6 @@ export function paperDesk(
       if (intake.briefs) delete intake.briefs[n];
       if(d.brief){
         (intake.briefs??={})[n]={text:d.brief,keywords:d.keywords??[],issue:d.issue};
-        const needsKey=Object.values(a.catalog??{}).some(entry=>entry.answers.includes(n));
-        if(!hints.coordinator&&!needsKey&&!peer&&!a.delivered.includes(n))a.delivered.push(n);
       }
       if (intake.suggestions) delete intake.suggestions[n];
       if (intake.solutions) delete intake.solutions[n];
@@ -476,14 +437,36 @@ export function paperDesk(
         revision: version(q),
         received: true,
         warning,
-        check: d.figure ? "请用 preview 复核裁图" : undefined,
+        check: q.visualCount ? "请用 preview 复核配图" : undefined,
       }),
     ];
   }
   // Only the editor uses review. Every successful change replaces meta;
   // a new session or a changed question therefore receives the full sheet.
   let lastReview: Paper | undefined;
-  async function inspect(expected?: string[], full = false) {
+  async function inspect(expected?: string[], full = false, groups?: QuestionGroup[]) {
+    if(groups || (expected && meta.groups)){
+      for(const c of groups?.flatMap(g=>g.context)??[]){
+        if(c.page)check(seen.has(c.page),"请先查看共同材料所在页");
+        const refs=imageRefs(c.text);
+        if(refs.length){
+          check(c.wordLines&&seen.has(1),"共用嵌图请附上 Word 原文段落范围");
+          const valid=new Set(imageRefs(wordText(...c.wordLines)));
+          check(refs.every(r=>valid.has(r)&&meta.embeddedImageAssetMap[r]),"请核对共同材料的嵌图出处");
+        }
+      }
+      const problem=groupIssue(groups??meta.groups??[],expected??meta.intake?.agentPaper?.expected??[]);
+      check(!problem,problem??"请核对题组");
+    }
+    if(groups && JSON.stringify(groups)!==JSON.stringify(meta.groups??[])){
+      check(expected||meta.intake?.agentPaper?.expected.length,"请先提供 expected");
+      check(!expected||expected.every(isSafeNo)&&new Set(expected).size===expected.length&&meta.questions.every(q=>expected.includes(q.questionNo)),"题组清单需覆盖全部已有标识");
+      await change([], (next,a)=>{
+        if(expected)a.expected=expected;
+        next.groups=groups;
+        delete a.archiveNote;
+      });
+    }
     if (
       expected &&
       JSON.stringify(expected) !==
@@ -519,12 +502,15 @@ export function paperDesk(
         pages: meta.pages.length,
         answerPages: peer?.pages.length ?? 0,
         expected: a?.expected,
+        groups: meta.groups,
         read: [...seen],
         questions: meta.questions.map((q) => ({
           no: q.questionNo,
+          group:membership(meta.groups,q.questionNo),
           rawLabel: q.rawLabel,
           sectionTitle: q.sectionTitle,
           revision: version(q),
+          wordLines:q.wordLines,answerLine:q.answerLine,
           regions: q.regions.map((r) => {
             const p = meta.pages[(r.page ?? q.pageStart) - 1];
             return {
@@ -550,7 +536,7 @@ export function paperDesk(
       }),
     ];
   }
-  async function finish(items: z.infer<typeof row>[]) {
+  async function finish(items: (z.infer<typeof row> & {answerLine?:number})[]) {
     const nos = items.map((i) => String(i.no));
     check(new Set(nos).size === nos.length, "重复题号，请每题一行");
     phase("核对答案、统一全卷标签");
@@ -568,20 +554,26 @@ export function paperDesk(
         );
         check(permittedIntakeText(JSON.stringify(item)), "请移除个人信息");
         if (item.printed || item.printedAnalysis) {
-          const p = item.answerPage;
-          check(
-            p && (peer ? keys : seen).has(p),
-            "第 " +
-              n +
-              " 题请先读取印刷答案所在页并填写 answerPage，试解请放 draft",
-          );
           q.answerText = item.printed ?? null;
           q.analysisText = item.printedAnalysis ?? null;
-          q.answerPages = [p, p];
           q.analysisStatus =
             q.answerText && q.analysisText ? "complete" : "pending_supplement";
-          if (!peer && p >= q.pageStart && p <= q.pageEnd)
-            q.requiresManualCrop = true;
+          if (paragraphs) {
+            check(item.answerLine && item.answerLine <= paragraphs.length && seen.has(1),
+              "请先读取 Word 并提供原卷答案所在段号 answerLine");
+            q.answerLine = item.answerLine;
+          } else {
+            const p = item.answerPage;
+            check(
+              p && (peer ? keys : seen).has(p),
+              "第 " +
+                n +
+                " 题请先读取印刷答案所在页并填写 answerPage，试解请放 draft",
+            );
+            q.answerPages = [p, p];
+            if (!peer && p >= q.pageStart && p <= q.pageEnd)
+              q.requiresManualCrop = true;
+          }
         }
         if(item.brief)(next.intake!.briefs??={})[n]={text:item.brief,keywords:item.keywords??[],issue:item.issue};
         if(next.intake!.briefs?.[n]&&!item.parts&&!item.labels){
@@ -641,10 +633,16 @@ export function paperDesk(
   async function call(
     name: string,
     args: unknown,
-    scope?: { answer: boolean; pages: number[] },
   ) {
     try {
       if (name === "paper" || name === "key") {
+        if (paragraphs && name === "paper") {
+          const { image: ref } = wordRead.parse(args);
+          const lines = wordText(1, paragraphs.length);
+          if(ref) return {content:[await embedded(ref, lines)]};
+          seen.add(1);
+          return {content:[text({lines, hint:"段号用于定位，不代表页码。旧公式预览仅供核对，[FORMULA] 表示未读出。"})]};
+        }
         const input = pageArgs.parse(args);
         if(input.box){
           const pageNo=input.page??1,isKey=name==="key";
@@ -666,13 +664,11 @@ export function paperDesk(
           ),
         };
       }
-      if (name === "catalog" && scope && !hints.coordinator)
-        return { content: await saveIndex(args, scope.answer, scope.pages) };
-      if (name === "draft") return { content: await submit(draft.parse(args)) };
+      if (name === "draft") return { content: await submit(paragraphs ? wordDraft.parse(args) : draft.parse(args)) };
       if (name === "review") {
         const r = review.parse(args);
         if (r.archiveNote) {
-          check(!r.expected && !meta.questions.length && !meta.intake?.agentPaper?.delivered.length,
+          check(!r.expected && !r.groups && !meta.questions.length && !meta.intake?.agentPaper?.delivered.length,
             "仅归档不清空已交回的草稿。请先核对已有内容。");
           check(seen.size === meta.pages.length && !!seen.size, "请先通读原件再说明归档用途");
           check(permittedIntakeText(r.archiveNote), "说明中不能包含个人信息");
@@ -682,16 +678,21 @@ export function paperDesk(
             next.manualRegionReason="仅归档 · "+r.archiveNote;
           });
         }
-        return { content: await inspect(r.expected?.map(String), r.full) };
+        return { content: await inspect(r.expected?.map(String), r.full,r.groups) };
       }
       if (name === "deliver")
-        return { content: await finish(deliver.parse(args).items) };
+        return { content: await finish((paragraphs ? wordDeliver : deliver).parse(args).items) };
       if (name === "preview") {
         const q = find(String(preview.parse(args).no));
         check(q, "请先用 draft 交回这道题");
         const content = [
           text({ no: q.questionNo, revision: version(q) }),
         ] as Array<ReturnType<typeof text> | Awaited<ReturnType<typeof image>>>;
+        if (q.wordLines) {
+          const lines = wordText(...q.wordLines);
+          content.push(text({lines}));
+          for (const ref of q.diagramRefs) content.push(await embedded(ref, lines));
+        }
         for (const r of q.regions) {
           const p = (r.page ?? q.pageStart) - 1;
           const masks = meta.pages[p].textLines.flatMap(
@@ -725,77 +726,20 @@ export function paperDesk(
     }
   }
   return {
-    coordinator:hints.coordinator,
+    tools,
     batch: hints.batch === true,
-    tools:hints.coordinator ? tools.filter(t=>t.name!=="catalog") : tools,
-    async recoverEmptyIndex() {
-      const numbers = hints.checkedNumbers;
-      const current = meta.intake?.agentPaper;
-      if (!numbers || !current || peer || answerStart || meta.questions.length ||
-          current.expected.length || current.delivered.length || !current.catalog ||
-          numbers.length !== meta.pages.length ||
-          !numbers.every((qs, i) => {
-            const page = current.catalog?.[pageKey(i + 1, false)];
-            return page && !page.questions.length && !page.answers.length &&
-              seen.has(i + 1) && qs.length;
-          })) return;
-      const pages = numbers.map((questions, i) => ({ page: i + 1, questions }));
-      await saveIndex({ pages }, false, pages.map((p) => p.page), true);
-    },
-    describe,
-    visualHint: (i: number, answer: boolean) => {
-      if (answer) return "";
-      if (inspectPages.has(i))
-        return "（本页文字提取有缺口，遇到残缺题干、公式或选项请用 view=image 复核）";
-      if (raster.has(i) || meta.pages[i - 1]?.diagramHints.length)
-        return "（本页有配图线索，涉及图示时查看原图）";
-      return "";
-    },
-    pages: (answer: boolean) => (answer ? peer : meta)?.pages.length ?? 0,
-    keyOnly,
-    index: (page: number, answer: boolean) => {
-      const entry = meta.intake?.agentPaper?.catalog?.[pageKey(page, answer)];
-      return entry && keyOnly(page, answer) ? asKey(entry) : entry;
-    },
-    // Only small snapshots cross a session boundary. Never share model context.
-    plan: () => ({
-      expected: meta.intake?.agentPaper?.expected ?? [],
-      received: meta.questions.map((q) => q.questionNo),
-      delivered: meta.intake?.agentPaper?.delivered ?? [],
-    }),
-    summary: (nos: string[]) =>
-      meta.questions
-        .filter((q) => nos.includes(q.questionNo))
-        .map((q) => ({
-          no: q.questionNo,
-          stem: q.stemText,
-          shared: q.sharedStemText,
-          options: q.options,
-          tasks: intakeTasks(q).map((t) => ({ ref: t.ref, part: t.part })),
-          brief:meta.intake?.briefs?.[q.questionNo]?.text,
-          trial: meta.intake?.solutions?.[q.questionNo]?.draft?.answer,
-          printed: q.answerText,
-        })),
-    vocabulary: () =>
-      Array.from(
-        new Set(
-          Object.values(meta.intake?.suggestions ?? {}).flatMap((s) =>
-            s.labels.map((l) => l.dimension + "=" + l.tag),
-          ),
-        ),
-      ),
-    reviewUnchanged: () => lastReview === meta,
     call,
     status,
     delegated: () => {
       delegated++;
     },
-    assignment:
-      "原卷 " +
+    assignment: (paragraphs
+      ? "Word 原文共 " + paragraphs.length + " 段。paper 直接读，paper({image:图号}) 看图。用 fromLine、toLine 代替坐标，保留题面图片引用。原答案用 answerLine 定位。"
+      : "原卷 " +
       meta.pages.length +
       " 页，配套答案卷 " +
       (peer?.pages.length ?? 0) +
-      " 页。" +
+      " 页。") +
       (state ? "本次续接，先 review，保留已完成题目。" : ""),
   };
 }

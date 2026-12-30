@@ -110,6 +110,7 @@ const RecordsSchema = z.object({
   questions: z.array(z.object({
     id: z.string().min(1),
     subject: z.string(),
+    reviewState:z.enum(["recorded","unreviewed","withdrawn"]).optional(),
     level: z.string(),
     currentVersionId: z.string().nullable(),
     parentQuestionId: z.string().nullable(),
@@ -139,6 +140,13 @@ const RecordsSchema = z.object({
     materialId: z.string().min(1),
     questionId: z.string().min(1),
     locatorFingerprint: z.string(),
+    origin:z.enum(["sheet","import","bank"]).optional(),
+    position:z.number().int().nullable().optional(),
+    importId:z.string().nullable().optional(),
+    originalJson:z.string().optional(),
+    imagesJson:z.string().optional(),
+    issues:z.string().optional(),
+    revision:z.number().int().optional(),
     questionNo: z.string(),
     sectionTitle: z.string().nullable(),
     pageStart: z.number().int().nullable(),
@@ -485,6 +493,17 @@ function extractMaterialAssetIds(material: { fileAssetId: string; pagesJson: str
   return ids;
 }
 
+function subsetPages(json:string,versions:Set<string>){
+  const m=JSON.parse(json||"{}");
+  if(!Array.isArray(m.questions))return json;
+  m.questions=m.questions.filter((q:{versionRef?:string})=>q.versionRef && versions.has(q.versionRef));
+  const keep=new Set(m.questions.map((q:{questionNo:string})=>q.questionNo));
+  // Partial exports contain the pinned prompt and its own anchors only.
+  // Omit other working notes, assignment state and original teacher decisions.
+  delete m.review;delete m.intake;
+  if(m.groups)m.groups=m.groups.filter((g:{members:{no:string}[]})=>g.members.every(i=>keep.has(i.no)));
+  return JSON.stringify(m);
+}
 function remapMaterialPagesJson(pagesJson: string, assetIdMap: Map<string, string>): string {
   try {
     const parsed = JSON.parse(pagesJson || "{}") as Record<string, unknown>;
@@ -568,8 +587,9 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
 
   await assertEmptyOrMissingTargetDir(targetDir);
 
+  const local=privacyMode==="private_local_backup";
   let questionRows = await db.question.findMany({
-    where: requestedQuestionIds.length > 0 ? { id: { in: requestedQuestionIds } } : undefined,
+    where:{...(requestedQuestionIds.length?{id:{in:requestedQuestionIds}}:{}),...(local?{}:{reviewState:"recorded"})},
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
 
@@ -579,7 +599,7 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       .map((q) => q.parentQuestionId)
       .filter((id): id is string => Boolean(id && !seen.has(id)));
     while (pendingParentIds.length > 0) {
-      const parents = await db.question.findMany({ where: { id: { in: pendingParentIds } } });
+      const parents = await db.question.findMany({ where: { id: { in: pendingParentIds },...(local?{}:{reviewState:"recorded"}) } });
       pendingParentIds = [];
       for (const p of parents) {
         if (!seen.has(p.id)) {
@@ -956,6 +976,7 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     createdAt: u.createdAt.toISOString(),
   }));
 
+  const exportedVersions=new Set(versions.map(v=>v.id));
   const records: QuestionBankBundleRecords = {
     assets: assetRows.map((a) => ({
       id: a.id,
@@ -980,12 +1001,14 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       pageCount: m.pageCount,
       usageScope: m.usageScope,
       originNote: privacyMode === "shareable_approved" ? null : m.originNote,
-      pagesJson: privacyMode === "shareable_approved" ? "[]" : m.pagesJson,
+      pagesJson: privacyMode === "shareable_approved" ? "[]" :
+        !local||requestedQuestionIds.length?subsetPages(m.pagesJson,exportedVersions):m.pagesJson,
       createdAt: m.createdAt.toISOString(),
     })),
     questions: questionRows.map((q) => ({
       id: q.id,
       subject: q.subject,
+      ...(local?{reviewState:q.reviewState as "recorded"|"unreviewed"|"withdrawn"}:{}),
       level: q.level,
       currentVersionId: q.currentVersionId,
       parentQuestionId: q.parentQuestionId,
@@ -1015,6 +1038,8 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       materialId: a.materialId,
       questionId: a.questionId,
       locatorFingerprint: a.locatorFingerprint,
+      ...(local?{origin:a.origin as "sheet"|"import"|"bank",position:a.position,importId:a.importId,originalJson:a.originalJson,
+        imagesJson:a.imagesJson,issues:a.issues,revision:a.revision}:{}),
       questionNo: a.questionNo,
       sectionTitle: a.sectionTitle,
       pageStart: a.pageStart,
@@ -1435,6 +1460,8 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
       }
     }
 
+    const local=manifest.privacyMode==="private_local_backup";
+    const newMaterials=new Set<string>();
     const materialIdMap = new Map<string, string>();
     for (const m of records.sourceMaterials) {
       const existing = await tx.sourceMaterial.findFirst({
@@ -1443,6 +1470,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
       if (existing) {
         materialIdMap.set(m.id, existing.id);
       } else {
+        newMaterials.add(m.id);
         await tx.sourceMaterial.create({
           data: {
             id: m.id,
@@ -1463,6 +1491,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
     }
 
     const orderedQuestions = sortQuestionsTopologically(records.questions);
+    const existingQuestions=new Set<string>();
     const questionIdMap = new Map<string, string>();
     for (const q of orderedQuestions) {
       const existing = await tx.question.findUnique({ where: { id: q.id } });
@@ -1471,6 +1500,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
           data: {
             id: q.id,
             subject: q.subject,
+            reviewState:local?q.reviewState:"recorded",
             level: q.level,
             currentVersionId: null,
             parentQuestionId: q.parentQuestionId ? (questionIdMap.get(q.parentQuestionId) ?? q.parentQuestionId) : null,
@@ -1480,6 +1510,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
           },
         });
       }
+      if(existing)existingQuestions.add(q.id);
       questionIdMap.set(q.id, q.id);
     }
 
@@ -1521,7 +1552,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
     }
 
     for (const q of orderedQuestions) {
-      if (!q.currentVersionId) continue;
+      if (!q.currentVersionId || existingQuestions.has(q.id)) continue;
       const mappedQuestionId = questionIdMap.get(q.id) ?? q.id;
       const mappedVersionId = versionIdMap.get(q.currentVersionId) ?? q.currentVersionId;
       await tx.question.update({
@@ -1530,6 +1561,19 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
       });
     }
 
+    // A version can have a different ID after deduplication. Never reset
+    // the current version or working metadata of a teacher's existing item.
+    for(const m of records.sourceMaterials){
+      if(!newMaterials.has(m.id)||!m.pagesJson.includes("versionRef"))continue;
+      const pages=JSON.parse(remapMaterialPagesJson(m.pagesJson,assetIdMap));
+      for(const row of pages.questions??[]){
+        if(!row.versionRef)continue;
+        const mapped=versionIdMap.get(row.versionRef);
+        if(!mapped)throw new ServiceError("备份中的题目引用缺少版本",409);
+        row.versionRef=mapped;
+      }
+      await tx.sourceMaterial.update({where:{id:m.id},data:{pagesJson:JSON.stringify(pages)}});
+    }
     const appearanceIdMap = new Map<string, string>();
     for (const app of records.questionSourceAppearances) {
       const mappedMaterialId = materialIdMap.get(app.materialId) ?? app.materialId;
@@ -1551,6 +1595,10 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
             materialId: mappedMaterialId,
             questionId: mappedQuestionId,
             locatorFingerprint: app.locatorFingerprint,
+            ...(local?{
+              origin:app.origin,position:app.position,importId:app.importId,issues:app.issues,revision:app.revision,originalJson:app.originalJson,
+              imagesJson:JSON.stringify((JSON.parse(app.imagesJson??"[]") as {id:string}[]).map(i=>({...i,id:assetIdMap.get(i.id)??i.id})))
+            }:{}),
             questionNo: app.questionNo,
             sectionTitle: app.sectionTitle,
             pageStart: app.pageStart,

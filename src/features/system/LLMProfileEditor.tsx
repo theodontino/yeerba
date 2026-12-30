@@ -18,7 +18,7 @@ export function LLMProfileEditor({ workspace }: { workspace: Workspace }) {
         <FormField
           id="llm-reasoning-mode"
           label="模型思考"
-          description="模型默认不传 reasoning_effort；关闭会在反馈与企微角色调用中显式传入 none。"
+          description="模型默认不传 reasoning_effort。关闭推理后，企微预审和提取使用 none。"
         >
           <Select
             id="llm-reasoning-mode"

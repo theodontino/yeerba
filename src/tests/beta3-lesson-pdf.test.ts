@@ -1,33 +1,14 @@
-import { execFileSync } from "node:child_process";
+import {pdfText,pdfImages} from "./inspect-pdf";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
-import { bankWordForTargets } from "@/services/bank-word";
+import { renderBankDocument } from "@/services/bank-pdf";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
 import { ServiceError } from "@/services/service-error";
 import { studentMediaRoot } from "@/services/student-media-storage";
-
-function paragraphs(buffer: Buffer): string[] {
-  const json = execFileSync("python3", ["-c", [
-    "from docx import Document",
-    "import io,json,sys",
-    "doc = Document(io.BytesIO(sys.stdin.buffer.read()))",
-    "print(json.dumps([p.text for p in doc.paragraphs]))",
-  ].join("\n")], { input: buffer, encoding: "utf8" });
-  return JSON.parse(json);
-}
-
-function inspectDocx(buffer: Buffer): { documentXml: string; entries: string[] } {
-  const json = execFileSync("python3", ["-c", [
-    "import io,json,sys,zipfile",
-    "zf = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))",
-    "print(json.dumps({'entries': zf.namelist(), 'documentXml': zf.read('word/document.xml').decode('utf8')}))",
-  ].join("\n")], { input: buffer, encoding: "utf8" });
-  return JSON.parse(json);
-}
 
 async function makePngBuffer(): Promise<Buffer> {
   return sharp({
@@ -93,9 +74,9 @@ const singleLesson = {
   activities: [{ role: "精讲", minutes: 8, instruction: "核对化学方程式配平" }],
 };
 
-describe("M3 lesson Word", () => {
+describe("M3 lesson PDF", () => {
   it("rejects misaligned activities before loading questions", async () => {
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student", lesson, targets: [{ questionId: "test-missing" }],
     })).rejects.toThrow("教学环节必须与导出题目逐一对应");
   });
@@ -113,24 +94,17 @@ describe("M3 lesson Word", () => {
     });
     cleanup.questionIds.push(q.id);
     const targets = q.versions.map(v => ({ questionId: q.id, versionId: v.id }));
-    const teacher = paragraphs(await bankWordForTargets({ mode: "teacher", lesson, targets })).join("\n");
-    expect(teacher).toContain("氧化还原反应（教师版）");
-    expect(teacher).toContain("【教学目标】辨别化合价变化");
-    expect(teacher).toMatch(/导入 · 3 分钟\n练习题干2\n【教学提示】先提问再展示/);
-    expect(teacher).toMatch(/巩固 · 12 分钟\n练习题干1\n【教学提示】核查电子转移/);
-    expect(teacher).toContain("【课堂安排 · 20 分钟】第1题 3 分　第2题 12 分　巡堂 4 分　处理遗留 1 分");
-    expect(teacher).toContain("参考解答");
-    expect(teacher).toContain("示例解析");
-
-    const student = paragraphs(await bankWordForTargets({ mode: "student", lesson, targets }));
-    expect(student).toEqual([
-      lesson.title, "1．练习", "练习题干2", "", "", "", "", "2．练习", "练习题干1", "", "", "", "",
-    ]);
-    const legacy = paragraphs(await bankWordForTargets({ mode: "student", targets }));
-    expect(legacy).toEqual([
-      "化学练习", "1．练习", "练习题干2", "", "", "", "2．练习", "练习题干1", "", "", "",
-    ]);
-  });
+    const teacher = pdfText(await renderBankDocument({ mode:"teacher", lesson, targets }));
+    for(const expected of [lesson.title,"教师版","【教学目标】辨别化合价变化","导入·3分钟练习题干2【教学提示】先提问再展示",
+      "巩固·12分钟练习题干1【教学提示】核查电子转移","【课堂安排·20分钟】第1题3分第2题12分巡堂4分处理遗留1分","参考解答","示例解析"])
+      expect(teacher).toContain(expected);
+    for(const plan of [lesson,undefined]){
+      const handout=pdfText(await renderBankDocument({mode:"student",lesson:plan,targets}));
+      expect(handout).toContain(plan?.title??"化学练习");
+      expect(handout).toMatch(/1．练习练习题干2.*2．练习练习题干1/);
+      expect(handout).not.toMatch(/参考解答|示例解析|教学目标|教学提示|导入|巩固|先提问|核查电子/);
+    }
+  },30000);
 
   it("rejects image-only stem with unverified originalImageAssetId in student mode", async () => {
     const png = await makePngBuffer();
@@ -147,7 +121,7 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(q.id);
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: q.id, versionId: q.versions[0]!.id }],
@@ -170,18 +144,18 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(q.id);
-    await prisma.bankIntake.create({
+    await prisma.questionSourceAppearance.create({
       data: {
-        id: `intake-${suffix}`,
+        origin: "import", questionNo: "1", importId: `intake-${suffix}`,
         materialId: mat.id,
-        fingerprint: createHash("sha256").update(suffix).digest("hex"),
+        locatorFingerprint: createHash("sha256").update(suffix).digest("hex"),
         questionId: q.id,
         originalJson: "{}",
         imagesJson: JSON.stringify([{ id: pageRaster.id, ref: "raw-page.png" }]),
         issues: "[]",
       },
     });
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student",
       targets: [{ questionId: q.id, versionId: q.versions[0]!.id }],
     })).rejects.toMatchObject({ status: 400 });
@@ -215,15 +189,15 @@ describe("M3 lesson Word", () => {
         isActive: true,
       },
     });
-    const docx = await bankWordForTargets({
+    const pdf = await renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: q.id, versionId: v.id }],
     });
-    const { entries, documentXml } = inspectDocx(docx);
-    expect(entries.some((e) => e.startsWith("word/media/") && e.endsWith(".png"))).toBe(true);
-    expect(documentXml).toContain("请观察实验图示");
-    expect(documentXml).not.toContain("[IMAGE]");
+    const documentText = pdfText(pdf);
+    expect(pdfImages(pdf).length).toBeGreaterThan(0);
+    expect(documentText).toContain("请观察实验图示");
+    expect(documentText).not.toContain("[IMAGE]");
   });
 
   it("skips trace-only originalImageAssetId cleanly for text-only student stem", async () => {
@@ -240,18 +214,18 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(q.id);
-    const docx = await bankWordForTargets({
+    const pdf = await renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: q.id, versionId: q.versions[0]!.id }],
     });
-    const { entries, documentXml } = inspectDocx(docx);
-    expect(entries.some((e) => e.startsWith("word/media/"))).toBe(false);
-    expect(documentXml).toContain("碳酸钠水解");
-    expect(documentXml).toContain("w:vertAlign");
+    const documentText = pdfText(pdf);
+    expect(pdfImages(pdf)).toHaveLength(0);
+    expect(documentText).toContain("碳酸钠水解");
+    expect(documentText).toContain("CO");
   });
 
-  it("renders prose and Markdown table chemistry formulas into clean OOXML without raw LaTeX", async () => {
+  it("renders prose and Markdown table chemistry formulas into clean PDF without raw LaTeX", async () => {
     const stem = [
       "反应：$\\ce{Cu + 2H2SO4(浓) ->[\\Delta] CuSO4 + SO2 ^ + 2H2O}$，产物离子含 $Fe^{3+}$ 与 $SO_4^{2-}$。",
       "| 试剂 | 化学式 | 现象 |",
@@ -270,24 +244,22 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(q.id);
-    const docx = await bankWordForTargets({
+    const pdf = await renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: q.id, versionId: q.versions[0]!.id }],
     });
-    const { documentXml } = inspectDocx(docx);
-    expect(documentXml).toContain("w:vertAlign");
-    expect(documentXml).toContain("w:tbl");
-    expect(documentXml).toContain("w:tblHeader");
-    expect(documentXml).toContain("w:cantSplit");
-    expect(documentXml).toContain("△");
-    expect(documentXml).toContain("→");
-    expect(documentXml).toContain("↑");
-    expect(documentXml).not.toContain("\\ce{");
-    expect(documentXml).not.toContain("$");
+    const documentText=pdfText(pdf);
+    expect(documentText).toContain("胆矾");
+    expect(documentText).toContain("熟石灰");
+    expect(documentText).toContain("△");
+    expect(documentText).toContain("→");
+    expect(documentText).toContain("↑");
+    expect(documentText).not.toContain("\\ce{");
+    expect(documentText).not.toContain("$");
   });
 
-  it("fails closed with 400 on [FORMULA], unknown LaTeX command, and corrupt PNG", async () => {
+  it("blocks placeholders and corrupt images, preserves unknown commands", async () => {
     const qFormula = await prisma.question.create({
       data: {
         versions: { create: {
@@ -298,11 +270,11 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qFormula.id);
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student",
       targets: [{ questionId: qFormula.id, versionId: qFormula.versions[0]!.id }],
     })).rejects.toBeInstanceOf(ServiceError);
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student",
       targets: [{ questionId: qFormula.id, versionId: qFormula.versions[0]!.id }],
     })).rejects.toMatchObject({ status: 400 });
@@ -317,10 +289,7 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qUnknownCmd.id);
-    await expect(bankWordForTargets({
-      mode: "student",
-      targets: [{ questionId: qUnknownCmd.id, versionId: qUnknownCmd.versions[0]!.id }],
-    })).rejects.toMatchObject({ status: 400 });
+    expect(pdfText(await renderBankDocument({mode:"student",targets:[{questionId:qUnknownCmd.id,versionId:qUnknownCmd.versions[0]!.id}]}))).toContain("unknowncmd");
 
     const corruptPng = await storeQuestionAsset(Buffer.from("not-a-valid-png"), "diagram_crop", "image/png");
     cleanup.assetIds.push(corruptPng.id);
@@ -335,13 +304,13 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qCorrupt.id);
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student",
       targets: [{ questionId: qCorrupt.id, versionId: qCorrupt.versions[0]!.id }],
     })).rejects.toMatchObject({ status: 400 });
   });
 
-  it("rejects bare LaTeX commands outside $ delimiters", async () => {
+  it("retains bare LaTeX commands outside $ delimiters", async () => {
     const qBare = await prisma.question.create({
       data: {
         versions: { create: {
@@ -352,14 +321,10 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qBare.id);
-    await expect(bankWordForTargets({
-      mode: "student",
-      lesson: singleLesson,
-      targets: [{ questionId: qBare.id, versionId: qBare.versions[0]!.id }],
-    })).rejects.toMatchObject({ status: 400 });
+    expect(pdfText(await renderBankDocument({mode:"student",lesson:singleLesson,targets:[{questionId:qBare.id,versionId:qBare.versions[0]!.id}]}))).toContain("H2SO4");
   });
 
-  it("renders \\frac{1}{2x} as 1/(2x) and rejects nested frac", async () => {
+  it("renders \\frac{1}{2x} as 1/(2x) and preserves nested frac", async () => {
     const qFrac = await prisma.question.create({
       data: {
         versions: { create: {
@@ -370,16 +335,14 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qFrac.id);
-    const docx = await bankWordForTargets({
+    const pdf = await renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: qFrac.id, versionId: qFrac.versions[0]!.id }],
     });
-    const text = paragraphs(docx).join("\n");
+    const text=pdfText(pdf);
     expect(text).toContain("1/(2x)");
     expect(text).toContain("(a/b)2、(1/2)x、(1/2)(a/b)");
-    const { documentXml } = inspectDocx(docx);
-    expect(documentXml).toMatch(/<w:t>\)<\/w:t><\/w:r><w:r><w:rPr>[^]*?<w:vertAlign w:val="superscript"\/><\/w:rPr><w:t>2<\/w:t>/);
 
     const qNested = await prisma.question.create({
       data: {
@@ -391,32 +354,28 @@ describe("M3 lesson Word", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qNested.id);
-    await expect(bankWordForTargets({
-      mode: "student",
-      lesson: singleLesson,
-      targets: [{ questionId: qNested.id, versionId: qNested.versions[0]!.id }],
-    })).rejects.toMatchObject({ status: 400 });
+    expect(pdfText(await renderBankDocument({mode:"student",lesson:singleLesson,targets:[{questionId:qNested.id,versionId:qNested.versions[0]!.id}]}))).toContain("frac");
   });
 
-  it("rejects nested syntax inside text/mathrm wrappers while allowing plain \\text{浓}", async () => {
+  it("renders chemical subscripts in mathrm and preserves unknown text syntax including \\text{浓}", async () => {
     const qAllowed = await prisma.question.create({
       data: {
         versions: { create: {
           versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
-          stemText: "试剂：$H_2SO_4(\\text{浓})$",
+          stemText: "试剂：$\\mathrm{H_2SO_4}(\\text{浓})$",
         } },
       },
       include: { versions: true },
     });
     cleanup.questionIds.push(qAllowed.id);
-    const docx = await bankWordForTargets({
+    const pdf = await renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: qAllowed.id, versionId: qAllowed.versions[0]!.id }],
     });
-    expect(paragraphs(docx).join("\n")).toContain("(浓)");
+    expect(pdfText(pdf)).toContain("(浓)");
 
-    for (const badFormula of ["$\\mathrm{H_2SO_4}$", "$\\text{\\unknown}$", "$\\text{a^2}$"]) {
+    for (const badFormula of ["$\\text{\\unknown}$", "$\\text{a^2}$"]) {
       const qBad = await prisma.question.create({
         data: {
           versions: { create: {
@@ -427,11 +386,8 @@ describe("M3 lesson Word", () => {
         include: { versions: true },
       });
       cleanup.questionIds.push(qBad.id);
-      await expect(bankWordForTargets({
-        mode: "student",
-        lesson: singleLesson,
-        targets: [{ questionId: qBad.id, versionId: qBad.versions[0]!.id }],
-      })).rejects.toMatchObject({ status: 400 });
+      const preserved=pdfText(await renderBankDocument({mode:"student",lesson:singleLesson,targets:[{questionId:qBad.id,versionId:qBad.versions[0]!.id}]}));
+      expect(preserved).toContain(badFormula);
     }
   });
 
@@ -450,7 +406,7 @@ describe("M3 lesson Word", () => {
         include: { versions: true },
       });
       cleanup.questionIds.push(q.id);
-      await expect(bankWordForTargets({
+      await expect(renderBankDocument({
         mode: "student",
         lesson: singleLesson,
         targets: [{ questionId: q.id, versionId: q.versions[0]!.id }],
@@ -481,7 +437,7 @@ describe("M3 lesson Word", () => {
         isActive: true,
       },
     });
-    await expect(bankWordForTargets({
+    await expect(renderBankDocument({
       mode: "student",
       lesson: singleLesson,
       targets: [{ questionId: qUnreadable.id, versionId: qUnreadable.versions[0]!.id }],

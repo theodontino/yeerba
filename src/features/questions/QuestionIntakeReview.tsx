@@ -3,11 +3,12 @@ import {intakeTasks} from "@/lib/question-bank/intake-tasks";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { IntakeWorkBar } from "./IntakeWorkBar";
+import { TextBlock } from "./PaperItemEditor";
 import { ArrowLeft, Check, ExternalLink, FileQuestion, TriangleAlert } from "lucide-react";
 import { IntakePanel, IntakeEditor, CropEditor } from "./IntakePanel";
 import type { IntakeSheet } from "@/lib/contracts/question-intake";
 import { requestJson } from "@/lib/api-client";
-import { intakeContentIssue } from "@/lib/question-bank/intake-analysis";
+import type {QuestionGroup} from "@/lib/question-bank/question-groups";
 import type { MaterialReview, SharedTaskTarget } from "@/lib/contracts/material-review";
 import { locateTask,taskOffset } from "@/lib/question-bank/candidate-link";
 import type { PickedPaperQuestion } from "./IndependentPaperPanel";
@@ -23,6 +24,8 @@ type Candidate = {
   analysisText: string | null;
   answerPages?: [number, number];
   answerTop?: number;
+  wordLines?: [number,number];
+  answerLine?: number;
   pageStart: number;
   pageEnd: number;
   hasCrossPage: boolean;
@@ -34,6 +37,7 @@ type Candidate = {
 };
 type ReviewData = {
   material: { id: string; title: string; fileAssetId: string | null; pageCount: number; sourceKind: string };
+  groups?:QuestionGroup[];
   questions: Candidate[];
   pages: Array<{ pageNumber: number; width: number; height: number }>;
   pageRasterAssetIds: string[];
@@ -54,7 +58,6 @@ type ReviewData = {
 const asset = (id: string) => `/api/question-assets/${encodeURIComponent(id)}/content`;
 const fail = (error: unknown) => (error instanceof Error ? error.message : "操作未完成");
 
-type FreshItem = {no:string;stem:string;answer:string|null;options:number;issue?:string;first:number;last:number};
 
 const json = { "Content-Type": "application/json" };
 function candidateNotes(question: Candidate, data: ReviewData) {
@@ -78,7 +81,7 @@ function candidateNotes(question: Candidate, data: ReviewData) {
 export default function QuestionIntakeReview({
   reader,
   materialId,
-  initialTask,
+  initialTask,initialNo,
   onClose,
   onCaptured,
   onPick,
@@ -89,6 +92,7 @@ export default function QuestionIntakeReview({
   reader: "qwen";
   materialId: string;
   initialTask?: SharedTaskTarget;
+  initialNo?:string;
   onClose: () => void;
   onCaptured: () => void;
   onBrowse: () => void;
@@ -97,7 +101,7 @@ export default function QuestionIntakeReview({
   onDirty: (dirty: boolean) => void;
 }) {
   const [data, setData] = useState<ReviewData>();
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialNo??"");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [textDirty, setDirty] = useState(false);
@@ -175,6 +179,9 @@ export default function QuestionIntakeReview({
     return () => controller.abort();
   }, [url, reload, focusTask]);
   const question = data?.questions.find((q) => q.questionNo === selected);
+  const group=data?.groups?.find(g=>g.members.some(m=>m.no===selected));
+  const member=group?.members.find(m=>m.no===selected);
+  const materials=group?.context.filter(c=>!member?.uses||member.uses.includes(c.id));
   const notes = data && question ? candidateNotes(question, data) : [];
   const row = data?.intake?.rows.find((r) => r.no === selected);
   const solution = row?.solution;
@@ -269,7 +276,8 @@ export default function QuestionIntakeReview({
     const form = new FormData(formRef.current!);
     return {
       questionNo: selected,
-      sharedStemText: String(form.get("sharedStem") ?? "").trim() || null,
+      ...(group?{materials:materials?.map((c,i)=>({id:c.id,text:String(form.get("context"+i)??c.text)}))}:
+        {sharedStemText:String(form.get("sharedStem")??"").trim()||null}),
       focus: String(form.get("focus") ?? ""),
       stemText: String(form.get("stem") ?? "").trim(),
       options: String(form.get("options") ?? "")
@@ -284,7 +292,7 @@ export default function QuestionIntakeReview({
     const item = editPayload();
     void run(async () => {
       await update({ action: "edit", items: [item] });
-      return `第 ${selected} 题修改已保存，尚未正式收题。${data?.review?.shared ? "本次修改已停止共享。" : ""}`;
+      return `第 ${selected} 题修改已保存，仍标为待核。${data?.review?.shared ? "本次修改已停止共享。" : ""}`;
     });
   }
   function saveIntake(action: Record<string, unknown>, message: string) {
@@ -294,9 +302,9 @@ export default function QuestionIntakeReview({
       return message + (data?.review?.shared ? "已停止共享。" : "");
     });
   }
-  const showAnswer = answers && question?.answerPages;
+  const showAnswer = answers && !!(question?.answerPages || question?.answerLine);
   const word = data?.docx;
-  const [first, last] = showAnswer || [question?.pageStart ?? 1, question?.pageEnd ?? 1];
+  const [first, last] = (showAnswer && question?.answerPages) || [question?.pageStart ?? 1, question?.pageEnd ?? 1];
   const source = showAnswer ? "解析" : "原件";
   return (
     <section className={styles.intakeReview} aria-label="集中核对收题候选">
@@ -405,7 +413,7 @@ export default function QuestionIntakeReview({
           </p>
         </div>
       )}
-      {data&&(data.intake.rows.length>0||data.pages.length>0)&&<IntakeWorkBar url={url} revision={data.revision} locked={busy||dirty||orderChanged}
+      {data&&(data.intake.rows.length>0||data.pages.length>0)&&<IntakeWorkBar url={url} nativeWord={data.docx&&!data.pageRasterAssetIds.length} revision={data.revision} locked={busy||dirty||orderChanged}
         shared={!!data.review?.shared} refresh={refreshWork} select={focusTask}/>}
       {checks.length>0&&<section className={styles.intakeWork} aria-label="待核意见">
         <strong>助教核对意见 · {checks.length} 处</strong>
@@ -630,8 +638,8 @@ export default function QuestionIntakeReview({
                       {no} {chosen.includes(no) ? "" : " · 暂不选"}
                     </span>
                     <small>
-                      第 {item.pageStart}
-                      {item.pageEnd > item.pageStart ? `–${item.pageEnd}` : ""} 页 ·{" "}
+                      {item.wordLines ? "第 "+item.wordLines.join("–")+" 段" :
+                        "第 "+item.pageStart+(item.pageEnd>item.pageStart?"–"+item.pageEnd:"")+" 页"} ·{" "}
                       {taken
                         ? "已收题"
                         : data.review?.saved?.includes(no)
@@ -657,7 +665,7 @@ export default function QuestionIntakeReview({
                       `${source}第 ${first}${last > first ? "–" + last : ""} 页`}
                   </strong>
                   <span>
-                    {question.answerPages && (
+                    {(question.answerPages || question.answerLine) && (
                       <button
                         type="button"
                         className={styles.button}
@@ -687,9 +695,17 @@ export default function QuestionIntakeReview({
                 <div className={styles.intakePageViewer} data-zoom={zoomed} aria-label="原页对照" ref={viewer}>
                   {word ? (
                     <div className={styles.intakeWordText}>
-                      <small>提取文字供核对，配图和公式请对照 Word 原件。</small>
-                      <pre>{(showAnswer ? [question.answerText, question.analysisText] :
-                        [question.sharedStemText, question.stemText, ...question.options]).filter(Boolean).join("\n\n") || "暂无可核对的文字"}</pre>
+                      <small>
+                        {showAnswer && question.answerLine ? "原答案从第 "+question.answerLine+" 段开始。" :
+                          question.wordLines ? "原文第 "+question.wordLines.join("–")+" 段。" : ""}
+                        配图和公式请对照 Word 原件。
+                      </small>
+                      {showAnswer ? <pre>{[question.answerText, question.analysisText].filter(Boolean).join("\n\n") || "暂无解析文字"}</pre>
+                        : <div className={styles.wordPrompt}><TextBlock
+                            text={[question.sharedStemText,question.stemText,...question.options].filter(Boolean).join("\n\n")}
+                            refs={question.diagramRefs}
+                            allowed={row?.images ?? []}
+                          /></div>}
                     </div>
                   ) : Array.from({ length: last - first + 1 }, (_, i) => first + i).map((page) => {
                     const raster = (showAnswer && linked ? data.answerRasters : data.pageRasterAssetIds)[
@@ -812,14 +828,19 @@ export default function QuestionIntakeReview({
                       open={!!question.sharedStemText || row?.gaps.includes("共用题干待补")}
                       className={styles.sharedBox}
                     >
-                      <summary>共用题干</summary>
+                      <summary>{group ? (group.title||"题组")+" · 第 "+(group.members.indexOf(member!)+1)+" / "+group.members.length+" 题" : "共用题干"}</summary>
+                      {group&&<p>同组 {group.members.map(m=>m.no).join("、")}{member?.dependsOn?.length?"　依赖前问 "+member.dependsOn.join("、"):""}</p>}
+                      {materials?.map((c,i)=><label key={c.id}>共用材料 {c.id}{c.page?" · 第 "+c.page+" 页":""} · 修改会同步到引用它的题目
+                        <textarea name={"context"+i} rows={4} defaultValue={c.text} readOnly={captured||busy||orderChanged||fieldsDirty}/>
+                      </label>)}
+                      {(!group||!!member?.dependsOn?.length)&&<>
                       <textarea
                         aria-label="共用题干"
                         name="sharedStem"
                         rows={3}
-                        readOnly={captured || busy || orderChanged || fieldsDirty}
+                        readOnly={!!group || captured || busy || orderChanged || fieldsDirty}
                         defaultValue={question.sharedStemText ?? ""}
-                      />
+                      /></>}
                     </details>
                     <label>
                       题干

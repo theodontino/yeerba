@@ -157,7 +157,7 @@ Issue #55 重新开放共同课入口，但不恢复逐班重复设置的旧编�
 
 ## 1.3.0-beta.2 用构建期能力身份区分 Core 与 Full（旧仓历史，发行策略已替代）
 
-当前只交付 macOS Full。Core 和 Windows 兼容判断保留作旧数据与能力边界支持，暂停目标平台的独立开发和交付。
+当前只交付 macOS Full。以下是旧版设计记录。beta.6 移除 Windows 运行时适配。
 
 Core 与 Full 共用源码、Prisma Schema、migration、业务数据和 Student Track 版本号，不建立第二套仓库或数据库。`STUDENT_TRACK_EDITION=core|full` 只在构建时选择能力，缺省值为 `full`；非法值终止构建，运行中切换必须重新构建并重启。能力表是前后端共同读取的唯一身份来源，不根据操作系统、文件是否存在或本地工具探测结果猜测 edition。
 

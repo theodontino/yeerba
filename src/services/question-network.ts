@@ -169,6 +169,7 @@ export async function network(
   offset = 0,
   limit = 16,
   subject = "chemistry",
+  includePending = false,
 ) {
   if (f.from && f.to && f.from > f.to)
     throw new ServiceError("起始年份不能晚于结束年份", 400);
@@ -198,7 +199,7 @@ export async function network(
       },
     }),
     prisma.question.findMany({
-      where: { subject, id: f.questionId, currentVersionId: { not: null } },
+      where: { subject:subject==="chemistry"?{in:["chemistry","化学"]}:subject, id: f.questionId, reviewState: includePending?{not:"withdrawn"}:"recorded", currentVersionId: { not: null } },
       select: { id: true, currentVersionId: true },
       orderBy: { id: "asc" },
     }),

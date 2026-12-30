@@ -1,8 +1,8 @@
 import type { Prisma,PrismaClient } from "@/generated/prisma/client";
-import {paperItem,type DraftView} from "@/lib/contracts/editable-paper";
-import {trayAction,type Tray,type PickRow,type PickRequest} from "@/lib/contracts/live-basket";
+import type {DraftView} from "@/lib/contracts/editable-paper";
+import {trayAction,samePick,type Tray,type PickRow,type PickRequest} from "@/lib/contracts/live-basket";
 import {canonicalSha256} from "./evaluation/canonical-hash";
-import {inspectSharedTask} from "./shared-candidate-search";
+import {inspectSharedTask,pendingTarget} from "./shared-candidate-search";
 import {intakeTasks} from "@/lib/question-bank/intake-tasks";
 import {optionLines,imageRefs,imageRoles} from "@/lib/question-bank/paper-images";
 import {pinCandidate,readPin,excerptText} from "./picked-candidates";
@@ -40,7 +40,7 @@ export async function unavailablePositions(db:DB,items:PickRow[],actor:Actor){
   const formal=items.filter(i=>!i.candidateRef);
   const readable=actor==="agent"&&!canReadBank()||!formal.length ? [] :
     await db.questionVersion.findMany({
-      where:{OR:formal.map(i=>({id:i.versionId,questionId:i.questionId}))},select:{id:true}
+      where:{question:{reviewState:actor==="agent"?"recorded":{not:"withdrawn"}},OR:formal.map(i=>({id:i.versionId,questionId:i.questionId}))},select:{id:true}
     });
   const versions=new Set(readable.map(v=>v.id));
   for (const [i,item] of items.entries()) {
@@ -73,18 +73,23 @@ function projectTray(b:Tray,actor:Actor,unavailable:number[]) {
     items:b.items.flatMap(({key,reason,location,part,warning,stem,target,questionId,versionId,candidateRef},i)=>
       unavailable.includes(i+1)?[]:[{key,position:i+1,initialPosition:order.get(pickRevision({key,versionId})),
         reason,location,part,warning,quote:stem.slice(0,140),target,
-        ...(!candidateRef?{questionId,versionId}:{})}])
+        ...(!candidateRef||!questionId.startsWith("candidate-")?{questionId,versionId}:{})}])
   };
 }
 export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor):Promise<PickRow>{
   const reason=p.reason??"";
   if(p.target&&(p.questionId||p.versionId))fail("原题引用与候选定位只能选一种",400);
   if(unsafeStudentText(reason))fail("推荐理由请勿填写学生信息",400);
+  if(!p.target&&p.questionId&&p.versionId&&!p.excerpt){
+    const target=await pendingTarget(db,p.questionId,p.versionId);
+    if(target)p={...p,target};
+  }
   if(p.target&&p.target.origin!=="bank"){
     const {pin,id}=await pinCandidate(db,p.target,!!p.excerpt);
+    if(p.questionId&&(pin.questionId!==p.questionId||pin.versionId!==p.versionId))return fail("原题已更新，请重新选入");
     const {target,warning,href,part,type,topic,difficulty,source,location}=pin;
-    const key=JSON.stringify([target.materialId,target.recordId??target.no,part]);
-    return {key,questionId:"candidate-"+id,versionId:id,candidateRef:id,
+    const key=JSON.stringify([pin.questionId,part]);
+    return {key,questionId:pin.questionId!,versionId:pin.versionId!,candidateRef:id,
       author,target,part,reason,title:pin.description,type,topic,difficulty,location,warning,href,
       stem:source.stem,options:source.options,answer:source.answer,analysis:source.analysis,images:source.images};
   }
@@ -94,7 +99,8 @@ export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor
   if(!questionId||!versionId||author==="agent"&&!canReadBank())return fail("需要可访问的原题与固定版本",403);
   const v=await db.questionVersion.findFirst({where:{id:versionId,questionId},
     include:{question:{include:{appearances:{take:1,include:{material:{select:{title:true}}}},annotations:{where:{isActive:true},take:60}}}}});
-  if(!v)return fail("题目版本已不可用");
+  if(!v||v.question.reviewState==="withdrawn"||v.question.reviewState==="unreviewed"&&v.question.currentVersionId!==versionId)return fail("题目版本已不可用，请刷新选题结果");
+  if(v.question.reviewState!=="recorded"&&author==="agent")return fail("待核题请直接交回检索结果的 target",403);
   const a=v.question.appearances[0];
   const label=(key:string)=>v.question.annotations.find(l=>(!l.questionVersionId||l.questionVersionId===v.id)&&l.dimension===key)?.tag??"";
   const options=optionLines(v.optionsJson), part=p.excerpt?p.target?.part??"":"";
@@ -107,7 +113,7 @@ export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor
   const answer=v.answerText??"";
   const images:string[]=[];
   if(imageRefs([stem,...options].join("\n")).length){
-    const data=await db.bankIntake.findUnique({where:{questionId},select:{imagesJson:true}});
+    const data=await db.questionSourceAppearance.findFirst({where:{questionId,origin:{in:["import","sheet"]}},select:{imagesJson:true}});
     const roles=imageRoles(v,JSON.parse(data?.imagesJson||"[]"));
     const aliases=new Map<string,string>();
     if(!roles.conflict)for(const [id,keys] of roles.refsById){
@@ -126,17 +132,7 @@ export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor
     title:"",type:label("question_type")||(options.length?"选择题":"解答题"),topic:label("knowledge_point"),difficulty:label("difficulty"),
     href:"/questions/library?"+new URLSearchParams({filters:JSON.stringify({subject:"chemistry",searchText:questionId})}),
     location:a?a.material.title+" · 第"+a.questionNo+"题":"题库原题",stem,options:part?[]:options,answer:part?hit?.task.answer??"":answer,analysis:part?"":v.analysisText??"",
-    warning:part?"摘问需核对背景与答案":answer?"":"答案待补",images};
-}
-export function pickItem(p:PickRow){
-  if(p.candidateRef){
-    const picture=imageRefs([p.stem,...p.options].join("\n")).length?"":p.images.map(id=>"![]("+id+")").join("\n");
-    return paperItem.parse({kind:p.part?"excerpt":"candidate",candidateRef:p.candidateRef,
-      candidatePart:p.part||undefined,stem:picture&&!p.part?picture:p.stem,options:picture&&!p.part?[]:p.options,
-      title:p.type,answer:p.answer,analysis:p.analysis,note:p.reason});
-  }
-  return paperItem.parse({kind:p.part?"excerpt":"bank",sources:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
-    ...(p.part?{stem:p.stem,options:p.options,answer:p.answer}:{}),title:p.type,note:p.reason});
+    warning:[v.question.reviewState==="unreviewed"?"来源为待核题":"",part?"摘问需核对背景与答案":answer?"":"答案待补"].filter(Boolean).join(" · "),images};
 }
 type Create=(tx:Prisma.TransactionClient,b:Tray)=>Promise<DraftView>;
 export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?:Create,fromDraft?:PickRow[]){
@@ -190,7 +186,10 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
    if(p.action==="add"&&!added.length)return fail("没有选题",400);
    if(actor==="agent"&&!items.length&&!recommended.length)shared=true;
    const map=new Map(items.map(x=>[x.key,x]));
-   for(const it of added)if(!map.has(it.key))map.set(it.key,it);
+   for(const it of added){
+     if(p.action==="add"&&items.some(row=>samePick(row,it,it.part)))continue;
+     if(!map.has(it.key))map.set(it.key,it);
+   }
    if(p.action==="arrange"){
      const keys=p.order;if(!keys||new Set(keys).size!==keys.length)return fail("请提供有序且不重复的题目",400);
      items=keys.map(id=>map.get(id)??fail("题目已变化，请刷新后重新选择"));
@@ -198,7 +197,10 @@ export async function changeTray(db:PrismaClient,raw:unknown,actor:Actor,create?
    if(items.length>100)return fail("试题篮最多 100 道，请先生成题集",400);
    if(actor==="agent"){
      const first=new Map(recommended.map(x=>[x.key,x]));
-     for(const it of added)if(!first.has(it.key))first.set(it.key,it);
+     for(const it of added){
+       const row=items.find(row=>samePick(row,it,it.part));
+       if(row&&row.key===it.key&&!first.has(it.key))first.set(it.key,it);
+     }
      recommended=[...first.values()].slice(0,100);
    }
    const next:Tray={title,revision:b.revision+1,items,recommended,shared,generated,canRestore:!items.length&&(b.items.length>0||b.canRestore)};
