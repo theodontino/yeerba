@@ -81,6 +81,7 @@ const row = z.strictObject({
     .describe("有多个设问时按 review 中的 T 编号交回"),
 });
 const review = z.strictObject({
+  nos:z.array(no).nonempty().optional().describe("只查看指定条目的完整草稿，例如 nos:[1,2]。长卷默认返回目录。"),
   groups:groupInput.optional().describe("可选题组。context 给共同材料，members 按原卷顺序引用 no。uses 选用材料，dependsOn 引用前问。独立题不用分组。"),
   archiveNote: words.max(400).optional().describe("仅作参考资料时交回用途说明，不建题。与 expected 二选一"),
   now: z
@@ -444,7 +445,7 @@ export function paperDesk(
   // Only the editor uses review. Every successful change replaces meta;
   // a new session or a changed question therefore receives the full sheet.
   let lastReview: Paper | undefined;
-  async function inspect(expected?: string[], full = false, groups?: QuestionGroup[]) {
+  async function inspect(expected?: string[], full = false, groups?: QuestionGroup[], nos?: (string|number)[]) {
     if(groups || (expected && meta.groups)){
       for(const c of groups?.flatMap(g=>g.context)??[]){
         if(c.page)check(seen.has(c.page),"请先查看共同材料所在页");
@@ -484,7 +485,7 @@ export function paperDesk(
       });
     }
     const a = meta.intake?.agentPaper;
-    if (!full && lastReview === meta) {
+    if (!nos && !full && lastReview === meta) {
       return [
         text({
           ...status(),
@@ -495,7 +496,9 @@ export function paperDesk(
         }),
       ];
     }
-    lastReview = meta;
+    if (!nos) lastReview = meta;
+    const selected=nos && new Set(nos.map(String));
+    const compact=!full && !selected && meta.questions.length>20;
     return [
       text({
         ...status(),
@@ -504,7 +507,10 @@ export function paperDesk(
         expected: a?.expected,
         groups: meta.groups,
         read: [...seen],
-        questions: meta.questions.map((q) => ({
+        ...(compact?{note:"按需用 review.nos 取指定草稿。missing 包含未写和已写未交的条目，已有草稿可直接 deliver。"}:{}),
+        questions: meta.questions.filter(q=>!selected||selected.has(q.questionNo)).map((q) => compact
+          ? {no:q.questionNo,page:q.pageStart,delivered:a?.delivered.includes(q.questionNo)??false}
+          : ({
           no: q.questionNo,
           group:membership(meta.groups,q.questionNo),
           rawLabel: q.rawLabel,
@@ -678,7 +684,7 @@ export function paperDesk(
             next.manualRegionReason="仅归档 · "+r.archiveNote;
           });
         }
-        return { content: await inspect(r.expected?.map(String), r.full,r.groups) };
+        return { content: await inspect(r.expected?.map(String), r.full,r.groups,r.nos) };
       }
       if (name === "deliver")
         return { content: await finish((paragraphs ? wordDeliver : deliver).parse(args).items) };
@@ -740,7 +746,7 @@ export function paperDesk(
       " 页，配套答案卷 " +
       (peer?.pages.length ?? 0) +
       " 页。") +
-      (state ? "本次续接，先 review，保留已完成题目。" : ""),
+      (state ? "本次续接，保留已交条目和题号。先 review 查缺口，已有草稿按需取 nos，能直接 deliver 就不重新誊写。分批交回，不等全卷结束。" : ""),
   };
 }
 export type PaperDesk = ReturnType<typeof paperDesk>;

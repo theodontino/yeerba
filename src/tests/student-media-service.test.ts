@@ -224,6 +224,51 @@ describe("session recording archive", () => {
     await expect(readStudentMedia(ready.segments[0]!.relativeLocator)).resolves.toEqual(Buffer.from(bytes));
   });
 
+  it("locates patrol evidence by recording time across a card handover, without inferring a speaker", async () => {
+    const sessionId = fixture.session.id;
+    const recording = await createOrGetSessionRecording({
+      sessionId, transferId: randomUUID(), revision: 1, sourceSessionId: "test-patrol", totalSegments: 2,
+    });
+    const bytes = new TextEncoder().encode("test-patrol");
+    for (const segmentIndex of [1, 2]) {
+      await receiveSessionRecordingSegment({
+        recordingId: recording.id,
+        segment: {
+          segmentIndex, startedOffsetMs: (segmentIndex - 1) * 20017, durationMs: 20017,
+          mimeType: "audio/mp4", bytes, sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      });
+    }
+    const contact = {
+      recordingId: recording.id, sessionId, stepSessionId: "test-patrol", occurredAt: "2099-12-02T00:00:00Z",
+      elementNumber: 26, elementSymbol: "Fe", elementName: "铁", action: "marked",
+    };
+    await prisma.stepElementEncounter.createMany({ data: [
+      { ...contact, encounterId: "first", audioOffsetMs: 0, endedAudioOffsetMs: 20017 },
+      { ...contact, encounterId: "second", audioOffsetMs: 20017, endedAudioOffsetMs: 30000 },
+      { ...contact, encounterId: "removed", audioOffsetMs: 0, endedAudioOffsetMs: 30000, deletedAt: contact.occurredAt },
+      { ...contact, encounterId: "open", audioOffsetMs: 0 },
+      { ...contact, encounterId: "other", stepSessionId: "other", audioOffsetMs: 0, endedAudioOffsetMs: 30000 },
+    ] });
+    await processSessionRecording(recording.id, {
+      transcribeOnly: true,
+      transcribe: async segment => ({
+        taskId: "test-" + segment.segmentIndex,
+        text: "[0.00–2.00s] 提问\n[9.00–11.00s] 提示\n[12.00–14.00s] 后续内容",
+      }),
+    });
+    const { readRecordingChunk } = await import("@/services/recording-analysis");
+    const request = { operation: "read_recording_chunk", recordingId: recording.id };
+    const plain = await readRecordingChunk(request);
+    const result = await readRecordingChunk({ ...request, includePatrol: true });
+    expect(result.fingerprint).toBe(plain.fingerprint);
+    expect(plain.evidence[1]).not.toHaveProperty("encounterIds");
+    expect(result.evidence[1]).toMatchObject({ startMs: 0, endMs: 2000, encounterIds: ["first"] });
+    expect(result.evidence[5]).toMatchObject({ startMs: 20017, endMs: 22017, encounterIds: ["second"] });
+    expect(result.evidence[6]).toMatchObject({ encounterIds: ["second"] });
+    expect(result.evidence[7]).toMatchObject({ encounterIds: [] });
+  });
+
   it("accepts only complete quote-backed recording candidates and never confirms them", async () => {
     const recording = await createOrGetSessionRecording({
       sessionId: fixture.session.id,

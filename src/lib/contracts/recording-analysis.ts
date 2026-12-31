@@ -29,6 +29,7 @@ export const readChunk = z.strictObject({
   operation: z.literal("read_recording_chunk"),
   recordingId,
   index: z.int().nonnegative().default(0),
+  includePatrol: z.boolean().optional(),
 });
 export const submitAnalysis = z.strictObject({
   operation: z.literal("submit_recording_analysis"),

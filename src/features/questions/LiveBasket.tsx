@@ -90,7 +90,7 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
  function remove(keys:string[]){void change({action:"arrange",order:order.filter(k=>!keys.includes(k))});select([])}
  const pick=(h:Hit,excerpt=false)=>({target:h.target,excerpt});
  const already=(h:Hit,part="")=>rows.some(r=>samePick(r,h,part));
- const badge=(x:PickRow)=>x.candidateRef?"待核候选":"题库原题";
+ const badge=(x:PickRow)=>x.candidateRef?"使用时核验":"题库原题";
  return <>
   <button type="button" className={css.open} onClick={open}><ShoppingBasket size={16}/>试题篮 <b>{rows.length}</b></button>
   {error&&<span role="alert" className={css.warn}>{error}</span>}
@@ -120,7 +120,7 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
        <button disabled={found.nextOffset==null||finding} onClick={()=>void find(found.nextOffset??0)}>下一页</button>
        <button disabled={busy||found.items.every(q=>already(q))} onClick={()=>void add([...new Map(found.items.filter(t=>!already(t)).map(t=>[t.questionId||keyFor(pick(t)),pick(t)])).values()])}>本页整题入篮</button></div>
        {found.items.map((q,i)=><article className={css.card} key={i}>
-        <small>{q.origin==="bank"?"已收录":"待核题"} · {q.title} · 第 {q.target.no} 题 {q.target.part}</small>
+        <small>{q.origin==="bank"?"已收录":"使用时核验"} · {q.title} · 第 {q.target.no} 题 {q.target.part}</small>
         <TextBlock text={q.quote}/>{!!q.matchReasons?.length&&<small>{q.matchReasons.join("　")}</small>}{q.description&&<p>{q.description}</p>}
         <div className={css.row}><button disabled={busy||already(q)} onClick={()=>void add([pick(q)])}><Plus size={14}/>{already(q)?"已在篮中":"整题入篮"}</button>
          {q.teacherPath&&<a href={q.teacherPath} target="_blank" rel="noopener noreferrer">核对原题</a>}

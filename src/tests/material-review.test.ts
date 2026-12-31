@@ -164,7 +164,7 @@ it("教师可继续选题和修改，未授权的助教无权分享或读取，�
   expect(detail).toMatchObject({
     revision,
     sequence: ["2", "1"],
-    status: "review_only",
+    status: "material_detail",
     questions: [{ no: "2", answer: "修正二", pages: [1, 2] }],
     nextOffset: 1,
   });

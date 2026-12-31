@@ -19,6 +19,7 @@ const manifest = z
   .min(1)
   .max(500);
 const args = process.argv.slice(2);
+const resume = args.includes("--resume");
 const apply = args.includes("--apply");
 
 function report(number: number, state: string, fields: Record<string, unknown> = {}) {
@@ -30,7 +31,7 @@ async function run() {
     process.exitCode = 1;
     return;
   }
-  const inputs = args.filter(v => v !== "--apply" && v !== "--agent");
+  const inputs = args.filter(v => v !== "--apply" && v !== "--agent" && v !== "--resume");
   if (inputs.length !== 2 || inputs.some((s) => s.startsWith("--"))) throw Error("usage");
   const root = await realpath(inputs[0]);
   if (root === path.parse(root).root) throw Error("root");
@@ -79,15 +80,25 @@ async function run() {
           pagesJson:true,mimeType:true,usageScope:true,_count:{select:{appearances:true,paperIntakeBatches:true}},
         }});
         const m=parseStoredMaterialMeta(existing.pagesJson);
+        const saved=m.intake?.agentPaper;
+        const continuing=resume && !!saved && !saved.catalog && !saved.archiveNote && !m.intake?.notes;
+        const edited=continuing && await prisma.questionSourceAppearance.count({where:{
+          materialId:paper.id,OR:[{origin:{not:"sheet"}},{question:{reviewState:{not:"unreviewed"}}},
+            {question:{versions:{some:{createdBy:{not:"agent"}}}}}]
+        }});
         if(pin.sha!==files[0].sha||pin.materialId!==paper.id||existing.usageScope!=="private_teaching"||
           pin.revision!==createHash("sha256").update(existing.pagesJson).digest("hex")||
-          existing._count.appearances||existing._count.paperIntakeBatches||m.review||m.intake||m.pageDraft||
+          edited||existing._count.paperIntakeBatches||m.review||m.pageDraft||
+          (!continuing && (existing._count.appearances||m.intake))||
           !hasIntakeSource(m,existing.mimeType)||m.questions.some(q=>q.hasLeakMarkers)){
           report(number,"protected");continue;
         }
       }
       const id = paper.id;
       let state = await readIntakeProgress(id);
+      if(resume && state.agentPaper && !state.layout && !state.agentPaper.missing.length && state.agentPaper.expected===state.total && state.total>0){
+        report(number,"already_delivered",{id,questions:state.total});continue;
+      }
       if (docs[1]) {
         stage = "pair";
         const answer = await receiveIntakeFile(docs[1], files[1].sha, true);
@@ -108,7 +119,7 @@ async function run() {
         missing: current.review.answer.length, figures: current.review.figure.length,
       });
       stage = "model";
-      const execute = await startIntakeWork(id, state.revision, { ...hints, coordinator: true, batch: jobs.length > 2 });
+      const execute = await startIntakeWork(id, state.revision, { ...hints, coordinator: true, batch: resume || jobs.length > 2 });
       report(number, "reading", { id, files: files.length });
       await execute().then(async () => {
         const now = await readIntakeProgress(id);
@@ -122,8 +133,8 @@ async function run() {
           held: now.held.length, notice: now.message,
         });
       }).catch(() => report(number, "attention", { id, stage: "model" }));
-    } catch {
-      report(number, "attention", { stage });
+    } catch (e) {
+      report(number, "attention", { stage, notice:e instanceof Error && /^[一-龥，。、 ]{1,80}$/u.test(e.message)?e.message:undefined });
     }
   }
   report(0, apply ? "finished" : "checked", { files: seen.size, formalWrites: 0 });

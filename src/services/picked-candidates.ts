@@ -33,7 +33,7 @@ export async function pinCandidate(db:PrismaClient,target:SharedTaskTarget,excer
   if(excerpt&&!part)throw new ServiceError("此处没有独立小问，请选整题",400);
   const tags=meta.intake?.suggestions?.[target.no]?.labels??[];
   const label=(dimension:string)=>tags.find(l=>l.dimension===dimension)?.tag??"";
-  const warning:string[]=["来源为待核候选"];
+  const warning:string[]=["使用时核验原题"];
   if(inspected.contentIssue)warning.push(inspected.contentIssue);
   const solution=q&&meta.intake?.solutions?.[target.no];
   if(solution?.draft&&solution.questionHash===reviewKey(JSON.stringify(q))&&

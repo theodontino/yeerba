@@ -1,7 +1,7 @@
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { decodeBase64Strict } from "@/lib/question-bank/route-helpers";
-import {pendingTarget,inspectSharedTask} from "./shared-candidate-search";
+import {pendingTarget,inspectSharedTask,selectionByQuestion} from "./shared-candidate-search";
 import { prisma } from "@/lib/prisma";
 import {
   StudentAnswerLeakError,
@@ -320,7 +320,12 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
         const effectiveDetailLevel = input.detailLevel !== undefined
           ? input.detailLevel
           : (hasResponseEvidenceFilter ? undefined : "L1");
+        // Student histories and privileged detail stay on the recorded-only path.
+        const selection=!hasResponseEvidenceFilter && !input.includeVersionHistory && effectiveDetailLevel!=="L3"
+          ? await selectionByQuestion(input.searchText,input.materialIds?.length===1?input.materialIds[0]:undefined)
+          : undefined;
         const result = await queryQuestions({
+          selection,
           ...filters,
           ...(effectiveDetailLevel !== undefined ? { detailLevel: effectiveDetailLevel } : {}),
         });

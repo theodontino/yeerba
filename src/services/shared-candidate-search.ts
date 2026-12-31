@@ -137,6 +137,8 @@ export async function pendingTarget(db:Prisma.TransactionClient,questionId:strin
 
 // Only the selected version and question may supply text to a review. No
 // raster IDs, local filenames, drawing regions or full source pages leave ST.
+const selectionUsage = "已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。";
+
 export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma, tool?: "preview"|"review") {
   if (target.origin || target.recordId) {
     if (tool || !target.origin || !target.recordId || !canReadBank()) throw denied();
@@ -150,7 +152,8 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
       );
       if (!task) throw stale();
       return {
-        status: "review_only",
+        status: "question_detail",
+        usage: selectionUsage,
         origin,
         target,
         title: entry.title,
@@ -170,7 +173,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         contentIssue: entry.contentIssue,
         notice:
           origin === "bank"
-            ? "正式题当前版本，选题时核对题图与适用范围。"
+            ? "已收录题当前版本，选题时核对题图与适用范围。"
             : "已入库，来自旧导入记录，原答案缺失时留空。",
       };
     }
@@ -222,7 +225,8 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
     questionId:link?.questionId,versionId:link?.question.currentVersionId??undefined,group:source.group,
     canPreview: permitted && !!q.regions?.length && !q.requiresManualCrop && !q.hasLeakMarkers,
     canSuggest:!!meta.review?.shared,
-    status: "review_only",
+    status: "question_detail",
+    usage: selectionUsage,
     origin: "candidate",
     target,
     title: row.title,
@@ -331,12 +335,27 @@ export async function suggestSharedTask(target: SharedTaskTarget, suggestion: Ta
   return receipt(reviewKey(pagesJson), false);
 }
 
+// Agent selection uses the same permission checks and ranking as find.
+// Collapse after ranking, before paging, retaining the best matching subquestion.
+export async function selectionByQuestion(query = "", materialId?:string, sharedIds?:Set<string>) {
+  if (!canReadBank()) return undefined;
+  const {items}=await searchSharedTasks(query,0,Number.MAX_SAFE_INTEGER,undefined,materialId,sharedIds);
+  const result=new Map<string,{versionId:string;target:SharedTaskTarget;rank:number;pending:boolean}>();
+  for(const hit of items){
+    if(hit.questionId && hit.versionId && !result.has(hit.questionId))
+      result.set(hit.questionId,{versionId:hit.versionId,target:hit.target,rank:result.size,pending:hit.origin!=="bank"});
+  }
+  return result;
+}
+export type AgentSelection = NonNullable<Awaited<ReturnType<typeof selectionByQuestion>>>;
+
 export async function searchSharedTasks(
   query: string,
   offset: number,
   limit: number,
   revision?: string,
   materialId?: string,
+  sharedIds?: Set<string>,
 ) {
   // Read and discard one small group of materials at a time. This avoids
   // building a complete intake sheet and running duplicate checks per paper.
@@ -418,6 +437,7 @@ export async function searchSharedTasks(
   }
   for await (const entry of sources()) {
     const { q, context, origin, saved, revision: version, materialId: id, title } = entry;
+    if(entry.questionId)sharedIds?.add(entry.questionId);
     totals[origin]++;
     let counted = false;
     for (const hit of candidateTasks(q, context, query, clauses)) {
@@ -462,7 +482,9 @@ export async function searchSharedTasks(
   const version = snapshot.digest("hex");
   if (revision && version !== revision) throw stale();
   return {
-    status: "review_only",
+    status: "search_results",
+    usage: selectionUsage,
+    ...(library?{questionCount:new Set(ranked.map(h=>h.questionId).filter(Boolean)).size}:{}),
     matches,
     materials: matchedMaterials.size,
     ...(library ? { totals, matched } : {}),
@@ -470,7 +492,7 @@ export async function searchSharedTasks(
     revision: version,
     nextOffset: offset + items.length < matches ? offset + items.length : null,
     notice: library
-      ? "统一检索已授权题目。totals 和 matched 按题目记录计，matches 按设问计。同卷不同拆法可能重叠。各来源均返回同一题库的稳定 ID。bank 已收录，candidate 和 inbox 表示待核来源。用 target 核对原文，翻页带 revision。"
+      ? "统一检索已授权题目。totals 和 matched 按题目记录计，matches 按设问计，questionCount 是按题目 ID 去重后的命中数。同卷不同拆法可能重叠。各来源均返回同一题库的稳定 ID。bank 已收录，candidate 和 inbox 为使用时核验的来源。推荐用 paper_draft.recommend 传原样 target。用 target 核对原文，翻页带 revision。"
       : "只查教师已共享的候选，命中按设问计。按原样传回 target 查看原题和对应答案。翻页带上本次 revision。未命中不代表私有材料中没有。",
   };
 }

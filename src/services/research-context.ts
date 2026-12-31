@@ -2,6 +2,7 @@ import type {ResearchInput} from "@/lib/contracts/research";
 import {prisma} from "@/lib/prisma";
 import {ApiError} from "@/lib/api-errors";
 import {resolveSemester} from "./semester-service";
+import {selectionByQuestion} from "./shared-candidate-search";
 import {queryQuestions} from "./question-response-service";
 
 const fields=["independentCorrect","submitted","assigned","promptedCorrect","ungraded","missingOriginal","notAssigned","unknown","missing"];
@@ -23,17 +24,28 @@ function add(row:number[],f:Fact){
 
 const pageSize=12;
 async function assets(topic:string,offset:number,detail:boolean){
-  // Use the same prerequisite and content checks as the question picker.
+  const matches=await selectionByQuestion(topic);
+  if(matches){
+    const all=[...matches],page=all.slice(offset,offset+pageSize);
+    const summary={topic,eligible:matches.size,reviewCount:all.filter(([,h])=>h.pending).length,
+      scope:"按统一检索命中的独立题计，含使用时核验的题。reviewCount 是其中未核验的数量，出卷前检查图文和答案。"};
+    if(!detail)return {...summary,drill:"get_research_dataset/assets"};
+    const used=await prisma.question.findMany({where:{id:{in:page.map(([id])=>id)}},select:{id:true,_count:{select:{usageRecords:true,responses:true}}}});
+    return {...summary,columns:["questionId","versionId","usageRecords","responses"],
+      rows:page.map(([id,h])=>{const c=used.find(r=>r.id===id)?._count;return [id,h.versionId,c?.usageRecords,c?.responses]}),
+      nextOffset:offset+page.length<matches.size?offset+page.length:null};
+  }
+  // Without whole-bank permission retain the restricted report.
   const q=await queryQuestions({requiredTags:[topic],detailLevel:"L0",includeResponses:false,
     requireVerifiedPrerequisites:true,verificationMode:"teacher_only",limit:pageSize,offset});
-  if(!detail)return {topic,eligible:q.total,reviewCount:q.unverifiedTotal,drill:"get_research_dataset/assets",scope:"当前标签匹配，教师先备核验；待查可能含相近题，非可用题"};
+  if(!detail)return {topic,eligible:q.total,reviewCount:q.unverifiedTotal,drill:"get_research_dataset/assets",scope:"仅统计标签匹配的已收录题，eligible 还要求教师核验先备。不能据此推断全库题量，备课请用 student_track_intake.find，未核题可先入篮。"};
   const ids=q.items.map(i=>String(i.questionId));
   const used=await prisma.question.findMany({where:{id:{in:ids}},select:{id:true,_count:{select:{usageRecords:true,responses:true}}}});
   const rows=q.items.map(i=>{
     const counts=used.find(r=>r.id===i.questionId)?._count;
     return [i.questionId,i.currentVersionId,counts?.usageRecords,counts?.responses];
   });
-  return {topic,scope:"当前题库标签匹配，先备按教师核验。待核查项可能包含相近题，不能视为可用。",
+  return {topic,scope:"仅统计标签匹配的已收录题，eligible 还要求教师核验先备。不能据此推断全库题量，备课请用 student_track_intake.find，未核题可先入篮。",
     eligible:q.total,reviewCount:q.unverifiedTotal,
     review:q.unverifiedQuestions.slice(0,4).map(i=>[i.questionId,i.reason,i.contentGaps]),
     reviewTruncated:q.unverifiedTotal>4,

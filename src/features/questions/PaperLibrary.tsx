@@ -123,7 +123,7 @@ function QuestionCard({ basket,onTag,onSimilar,refresh,item, pickedVersion, onTo
         <FileText size={13} aria-hidden="true" /><span>{item.title ?? "手动录入"}{item.no ? ` · 第 ${item.no} 题` : ""}</span>
         {item.versionNumber !== undefined && <span className={styles.tag}>v{item.versionNumber}</span>}
       </div>
-      {item.reviewState==="unreviewed"&&<span className={styles.tag}>待核对</span>}
+      {item.reviewState==="unreviewed"&&<span className={styles.tag}>使用时核验</span>}
       {status && <span className={styles.state} data-tone={status.usable ? "ready" : "pending"} title={status.reasons.map((reason) => catalogReasons[reason] ?? reason).join(" · ") || "当前教学范围可用"}>
         {status.usable && <CircleCheck size={12} aria-hidden="true" />}{status.usable ? "范围可用" : status.reviewable ? "可组卷 · 出卷时核对" : "需先修正"}
       </span>}
@@ -307,7 +307,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         options: String(form.get("options")).split("\n").filter((line) => line.trim()),
       }) });
       setEditing(undefined);
-      setMessage(action === "save" ? "已保存新版本，仍待核对" : "已保存到题库");
+      setMessage(action === "save" ? "已保存新版本，使用时核验" : "已保存到题库");
       refresh();
     });
   }

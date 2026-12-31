@@ -269,7 +269,7 @@ export default function QuestionIntakeReview({
     void run(async () => {
       const shared = !stop && !data?.review?.shared;
       await update({ action: "share", shared, shareCrops: shared && shareCrops }, secret);
-      return shared ? "已允许接入本库的助教读取本次选题，仍为待核候选。" : "已停止共享。";
+      return shared ? "已允许接入本库的助教读取本次选题，使用时核验。" : "已停止共享。";
     });
   }
   function editPayload() {
@@ -458,7 +458,7 @@ export default function QuestionIntakeReview({
           <details
             open={Boolean(pending || data.review?.adopted || data.review?.shared || data.captured.length)}
           >
-            <summary className={styles.quiet}>备课选题与助教共享 · 独立于本次入库勾选</summary>
+            <summary className={styles.quiet}>备课选题与助教共享 · 独立于教师确认收录</summary>
             {pending && (
               <details className={styles.shareReview} open>
                 <summary>助教选题建议 · 共 {pending.items.length} 道 · 待你核对</summary>
@@ -649,7 +649,7 @@ export default function QuestionIntakeReview({
                     {state && (
                       <small className={state.gaps.length ? styles.gold : undefined}>
                         {state.note.excluded ? "已排除" :
-                          state.gaps.find(gap => gap !== issues[0]) || (state.gaps.length ? "待核对" : "可核对入库")}
+                          state.gaps.find(gap => gap !== issues[0]) || (state.gaps.length ? "待核对" : "可确认收录")}
                       </small>
                     )}
                     {data.review?.focus?.[no] && <small>{data.review.focus[no]}</small>}

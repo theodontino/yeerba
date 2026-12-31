@@ -263,11 +263,11 @@ it("新 MCP 进程能用上一会话的引用核对小问，原始合列答案�
   try {
     const row = await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: prefix + "A" } });
     const find = await invoke({ action: "find", query });
-    expect(find.resource).toMatchObject({ materials: 2, matches: 4 });
+    expect(find.resource).toMatchObject({ status:"search_results", usage:expect.stringContaining("使用时核验"), materials: 2, matches: 4 });
     const { target } = find.resource.items[1];
     const detail = await invoke({ action: "inspect", target });
     expect(detail.resource).toMatchObject({
-      status: "review_only",
+      status: "question_detail",
       title: row.title,
       focus: "合成选用备注",
       task: {
@@ -388,7 +388,7 @@ it("本机统一检索按题只读，区分当前正式版本、未审拆题、�
     const items=[...a.items,...b.items];
     for (const {target} of items) {
       const hit=await readCollection({operation,target});
-      expect(hit).toMatchObject({status:"review_only",target});
+      expect(hit).toMatchObject({status:"question_detail",target});
       expect(JSON.stringify(hit)).not.toMatch(/私有图注|合成隐私|仅限教师|旧提取全文|旧稿|废弃版本|教师排除|识别出作答/);
       await expect(workQuestionIntake({operation:"work_question_intake",action:"suggest",materialId:mid,target,
         suggestion:{field:"answer",reason:"合成",proposedText:"测试"}})).rejects.toMatchObject({status:403});

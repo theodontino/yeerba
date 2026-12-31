@@ -55,7 +55,7 @@ const taskRoutes={
   intake:["work_question_intake","get_question_collection","submit_intake_annotations"],
   annotations:["get_annotation_guide","find_annotation_terms","read_annotation_batch","submit_annotation_candidates","submit_question_relations"],
   feedback:["list_plans","get_plan","get_feedback_items","submit_feedback_drafts","get_plan_item","create_plan","get_intake","prepare_intake","list_work"],
-  classroom:["list_session_recordings","get_session_recording","process_session_recording","read_recording_chunk","submit_recording_analysis","get_transcript_workspace","parse_classroom_text","analyze_transcript","get_teaching_summary","list_session_facts"],
+  classroom:["list_step_inbox_sessions","get_step_session_bundle","get_card_history","list_session_recordings","get_session_recording","process_session_recording","read_recording_chunk","submit_recording_analysis","get_transcript_workspace","parse_classroom_text","analyze_transcript","get_teaching_summary","list_session_facts"],
   research:["get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank","query_questions","compare_question_budget","submit_question_selection"],
 };
 async function catalog(name,task,compact=false) {
@@ -126,7 +126,7 @@ async function mcp() {
   const tools = [
     researchTool,
     intakeTool,
-    { name: "student_track_catalog", description: "找题组卷用 task=papers，收题用 intake，精标用 annotations。已知操作名传 name 查参数，省略两者查完整目录。",
+    { name: "student_track_catalog", description: "STEP 巡堂和录音复盘用 task=classroom，找题组卷用 task=papers，收题用 intake，精标用 annotations。已知操作名传 name 查参数，省略两者查完整目录。",
       inputSchema: { type: "object", properties: { name: { type: "string" },task:{type:"string",enum:Object.keys(taskRoutes)} } } },
     { name: "student_track_call", description: "调用教师已授权的业务操作。按教学任务查 student_track_catalog。批改 grade_papers、组卷 paper_draft、录音 read_recording_chunk。录卷和作答扫描件走 student_track_intake；反馈优先用专用读写工具。交回候选后保留教师审批。",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
@@ -172,7 +172,7 @@ async function mcp() {
       if (message.method === "initialize") {
         apps=!skillsOnly && message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
         respond({ protocolVersion: "2025-06-18", capabilities: skillsOnly ? {tools:{}} : {tools:{},resources:{}},
-        instructions: (primary ? "当前连接本机真实教学库，读取或交回内容可能进入宿主模型。按本次教师委托取用，保留教师审批。 " : skillsOnly ? sandboxGuide : synthetic ? "统一 叶儿粑 合成环境。仅查询、合成收题、提交待审标注、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For teacher-supplied exam files use student_track_intake directly without starting a class workflow. For pre-class research use student_track_research directly instead of enumerating classes, sessions, students and schemas. For other 叶儿粑 teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
+        instructions: (primary ? "当前连接本机真实教学库，读取或交回内容可能进入宿主模型。按本次教师委托取用，保留教师审批。已存题可直接选用，使用时核验，无需教师逐题预审。 " : skillsOnly ? sandboxGuide : synthetic ? "统一 叶儿粑 合成环境。仅查询、合成收题、提交待审标注、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For teacher-supplied exam files use student_track_intake directly without starting a class workflow. For pre-class research use student_track_research directly instead of enumerating classes, sessions, students and schemas. For other 叶儿粑 teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
         serverInfo: { name: skillsOnly ? "st-skills" : "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
       else if(!skillsOnly && message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
       else if(!skillsOnly && message.method==="resources/read"){

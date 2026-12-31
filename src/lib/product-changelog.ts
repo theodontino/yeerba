@@ -6,6 +6,15 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.0.0-beta.7",
+    title: "统一查题、接续录卷和巡堂复盘",
+    changes: [
+      "工作台和助教按同一套规则找题，区分命中设问和独立题数。未核题可直接进篮，使用时核验。",
+      "本机千问可从已保存的草稿继续录卷，长卷按需读取指定题目。",
+      "巡堂复盘可按录音时间核对当时的卡片绑定与课堂证据，不自动认定说话人。",
+    ],
+  },
+  {
     version: "1.0.0-beta.6",
     title: "统一题库和试题篮，精简 Mac 工作台",
     changes: [

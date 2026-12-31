@@ -149,11 +149,11 @@ test("教师只收选定的一题，重开后继续放入现有题篮", async ({
   await page.locator('textarea[name="analysis"]').fill("合成解释");
   await page.getByRole("button", { name: "保存本题修改" }).click();
   await expect(page.getByText("第 2 题修改已保存", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "核对入库清单" }).click();
-  await page.getByLabel("入库第 2 题").check();
+  await page.getByRole("button", { name: "教师确认收录（可选）" }).click();
+  await page.getByLabel("收录第 2 题").check();
   await page.getByLabel("已逐题核对原件、内容、标签和先备").check();
-  await page.getByLabel("入库确认凭据").fill(TEST_TEACHER_CONFIRMATION);
-  await page.getByRole("button", { name: "确认入库 1 题" }).click();
+  await page.getByLabel("收录确认凭据").fill(TEST_TEACHER_CONFIRMATION);
+  await page.getByRole("button", { name: "确认收录 1 题" }).click();
   await expect(page.getByText("1 道已收题", { exact: false })).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "已收题加入题篮（1）" }).click();
@@ -192,7 +192,7 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
     {stem:lines[1],top:16,bottom:104,printed:lines[7],printedAnalysis:lines[9]},
     {stem:lines[3],top:109,bottom:212,printed:lines[12],printedAnalysis:lines[14]},
   ]);
-  await expect(page.getByText("标注与入库", { exact: true })).toBeVisible({ timeout: 12000 });
+  await expect(page.getByText("标注与收录", { exact: true })).toBeVisible({ timeout: 12000 });
   await page.getByText("备课选题与助教共享", { exact: false }).first().click();
   await page.getByText(/仅本机 · 共享给助教|助教可查题 · 管理共享/).click();
   await page.getByLabel("共享确认凭据").fill(TEST_TEACHER_CONFIRMATION);
@@ -218,15 +218,15 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
   await page.getByRole("button", { name: "加入待核标注" }).click();
   await page.getByRole("button", { name: "保存标注", exact: true }).click();
   await expect(page.getByText("第 1 题标注已保存", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "核对入库清单" }).click();
-  const review = page.getByRole("region", { name: "入库清单" });
+  await page.getByRole("button", { name: "教师确认收录（可选）" }).click();
+  const review = page.getByRole("region", { name: "收录清单" });
   await expect(review.getByText("缺项配平", { exact: false }).first()).toBeVisible();
   await expect(review.getByText("缺图", { exact: false }).first()).toBeVisible();
-  await review.getByRole("button", { name: "勾选可入库题" }).click();
+  await review.getByRole("button", { name: "勾选可收录题" }).click();
   await review.getByLabel("已逐题核对原件、内容、标签和先备").check();
-  await review.getByLabel("入库确认凭据").fill(TEST_TEACHER_CONFIRMATION);
-  await review.getByRole("button", { name: "确认入库 1 题" }).click();
-  await expect(page.getByRole("status").filter({ hasText: /^新增 1 题 · 复用 0 题 · 已入库 0 题 · 失败 0 题/ })).toBeVisible();
+  await review.getByLabel("收录确认凭据").fill(TEST_TEACHER_CONFIRMATION);
+  await review.getByRole("button", { name: "确认收录 1 题" }).click();
+  await expect(page.getByRole("status").filter({ hasText: /^新增 1 题 · 复用 0 题 · 已收录 0 题 · 失败 0 题/ })).toBeVisible();
   const result = mcp(baseURL!, "student_track_call", {
     request: {
       operation: "research_question_bank",
@@ -286,7 +286,7 @@ test("千问离线时保留原件，不回退到规则拆题", async ({page},inf
   });
   await expect(page.getByText(/材料已保存.*合成测试 · 模型离线/)).toBeVisible();
   await expect(page.getByText("已保留原页，等待助教整理材料。",{exact:true})).toBeVisible();
-  await expect(page.getByText("标注与入库",{exact:true})).toHaveCount(0);
+  await expect(page.getByText("标注与收录",{exact:true})).toHaveCount(0);
   await expect(page.getByRole("button",{name:/基础识别|重新拆题/})).toHaveCount(0);
   expect(local).toBe(1);
 });

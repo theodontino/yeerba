@@ -1,3 +1,4 @@
+import {selectionByQuestion} from "./shared-candidate-search";
 import {network} from "./question-network";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
@@ -27,6 +28,9 @@ function accumulate(map:Map<string,TagCount>,annotations:A[],dimension:string){
 }
 async function collectPaperCatalog(raw:unknown){
   const scope=PaperCatalogFilterSchema.parse(raw);
+  // Rank common results as the Agent does. Keep teacher-only sources and literal lookups accessible.
+  const sharedIds=new Set<string>();
+  const found=scope.searchText ? await selectionByQuestion(scope.searchText,undefined,sharedIds) : undefined;
   const rank=scope.network?new Map((await network(scope.network,0,0,scope.subject,true)).ids.map((id,i)=>[id,i])):null;
   const now=new Date(),since=new Date(+now-30*86400000);
   const [questions,submittedResponses,actualUsage,pending,paperKeys,paperRevisions,materials]=await Promise.all([
@@ -95,7 +99,7 @@ async function collectPaperCatalog(raw:unknown){
       if(rank&&!rank.has(q.id)||!isSubject(q.subject,scope.subject)||scope.level&&q.level!==scope.level||
         scope.materialIds&&!q.appearances.some(a=>scope.materialIds!.includes(a.materialId))||
         !selectedKnowledge||!matchesTag("capability",scope.capabilityTags)||
-        scope.searchText&&scope.searchText!==q.id&&!text.some(t=>t&&norm(t).includes(norm(scope.searchText))))continue;
+        scope.searchText && scope.searchText!==q.id && (sharedIds.has(q.id) ? !found?.has(q.id) : !text.some(t=>t&&norm(t).includes(norm(scope.searchText)))))continue;
       summary.scopeMatched++;
       const review=reviews.get(q.id);
       const reasons=review?[...review.blockers,...review.warnings]:["version_missing"];
@@ -112,6 +116,7 @@ async function collectPaperCatalog(raw:unknown){
   summary.capability=[...capability.values()].sort(byTag);
   summary.coverage=[...coverage.values()].sort((a,b)=>b.count-a.count||a.knowledge.localeCompare(b.knowledge,"zh-CN")||a.capability.localeCompare(b.capability,"zh-CN"));
   if(rank)matching.sort((a,b)=>rank.get(a.id)!-rank.get(b.id)!);
+  if(found && !rank)matching.sort((a,b)=>(found.get(a.id)?.rank??Infinity)-(found.get(b.id)?.rank??Infinity));
   return {summary,scope,matching};
 }
 
@@ -137,5 +142,5 @@ export async function readPaperCatalog(raw:unknown,offset:number){
       if(r.classification==="prompted_correct")s.promptedCorrect+=r._count._all;}
   }
   for(const u of usage)status.get(u.questionId)!.actualUsage=u._count._all;
-  return {...list,total:matching.length,summary,scope,items:list.items.map(item=>({...item,catalog:status.get(item.id)}))};
+  return {...list,total:matching.length,summary,scope,items:list.items.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id)).map(item=>({...item,catalog:status.get(item.id)}))};
 }

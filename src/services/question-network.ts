@@ -1,3 +1,4 @@
+import {selectionByQuestion} from "./shared-candidate-search";
 import { relatedLinks, saveLink } from "./question-links";
 import { searchQuestionText } from "./question-search-index";
 import { examReport } from "./question-exam-report";
@@ -170,11 +171,12 @@ export async function network(
   limit = 16,
   subject = "chemistry",
   includePending = false,
+  selection?: import("./shared-candidate-search").AgentSelection,
 ) {
   if (f.from && f.to && f.from > f.to)
     throw new ServiceError("起始年份不能晚于结束年份", 400);
-  const textIds = f.fullText ? await searchQuestionText(f.fullText) : null;
-  const [links, defs, places, items] = await Promise.all([
+  const textIds = !selection && f.fullText ? await searchQuestionText(f.fullText) : null;
+  const [links, defs, appearances, items, exams] = await Promise.all([
     prisma.$queryRaw<
       Mark[]
     >`SELECT a.questionId,a.dimension,a.tag,a.targetPart,a.source
@@ -187,15 +189,16 @@ export async function network(
       distinct: ["dimension", "tag"],
     }),
     prisma.questionSourceAppearance.findMany({
-      where: { question: { subject }, questionId: f.questionId },
+      where: { question: { subject:subject==="chemistry"?{in:["chemistry","化学"]}:subject }, questionId: f.questionId },
       select: {
         id: true,
         questionId: true,
+        materialId: true,
         maxScore: true,
         questionNo: true,
         pageStart: true,
         material: { select: { title: true } },
-        examHistory: { orderBy: { revision: "desc" }, take: 1 },
+
       },
     }),
     prisma.question.findMany({
@@ -203,7 +206,14 @@ export async function network(
       select: { id: true, currentVersionId: true },
       orderBy: { id: "asc" },
     }),
+    prisma.examAttribution.findMany({orderBy:{revision:"desc"},distinct:["appearanceId"]}),
   ]);
+  const currentExam=new Map(exams.map(e=>[e.appearanceId,e]));
+  // Avoid a per-appearance IN list that exceeds SQLite's parameter limit on real inventories.
+  const places=appearances.map(p=>{
+    const exam=currentExam.get(p.id);
+    return {...p,examHistory:exam?[exam]:[]};
+  });
   const dictionary = new Map(
     defs.map((d) => [
       keyOf(d),
@@ -262,6 +272,8 @@ export async function network(
   );
   const sources = new Map<string, typeof places>();
   for (const p of places) {
+    const selected=selection?.get(p.questionId);
+    if(selection && (!selected || (selected.pending && selected.target.materialId!==p.materialId)))continue;
     const e = p.examHistory[0];
     if (
       filtered &&
@@ -303,6 +315,7 @@ export async function network(
       f.similarTo === id
     )
       continue;
+    if (selection && selection.get(id)?.versionId!==ref.get(id)) continue;
     if (textIds && !textIds.has(ref.get(id)!)) continue;
     const rawMarks = byQuestion.get(id) ?? [];
     const marks = aliases.size ? rawMarks.map(canonical) : rawMarks;
@@ -350,6 +363,7 @@ export async function network(
       papers.set(k, group);
     }
   }
+  if(selection)hits.sort((a,b)=>selection.get(a.id)!.rank-selection.get(b.id)!.rank);
   if (f.similarTo)
     hits.sort(
       (a, b) =>
@@ -377,6 +391,7 @@ export async function network(
   const evidence = page.map(({ id, shared }) => ({
     questionId: id,
     versionId: ref.get(id),
+    ...(selection?{target:selection.get(id)?.target}:{}),
     shared,
     tags: (byQuestion.get(id) ?? []).map(
       ({ tag, dimension, source, targetPart }) => ({
@@ -420,6 +435,7 @@ export async function researchBank(
   offset?: number,
   limit?: number,
 ) {
+  const selection=await selectionByQuestion(f.fullText);
   const {
     total,
     evidence,
@@ -429,7 +445,7 @@ export async function researchBank(
     selected,
     connections,
     examReport,
-  } = await network(f, offset, limit);
+  } = await network(f, offset, limit,"chemistry",!!selection,selection);
   return {
     total,
     nextOffset,

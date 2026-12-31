@@ -59,7 +59,7 @@ export function IntakePanel({
       setNos([]);
       setOpen(!!result.failed.length);
       return (
-        `新增 ${result.added} 题 · 复用 ${result.reused} 题 · 已入库 ${result.unchanged} 题 · 失败 ${result.failed.length} 题` +
+        `新增 ${result.added} 题 · 复用 ${result.reused} 题 · 已收录 ${result.unchanged} 题 · 失败 ${result.failed.length} 题` +
         result.failed.map((f) => "　" + f.no + " · " + f.reason).join("")
       );
     });
@@ -69,13 +69,14 @@ export function IntakePanel({
     const data = Object.fromEntries(new FormData(e.currentTarget));
     save(
       { action: "source", exam: { ...data, year: Number(data.year) } },
-      "已保存考试出处，确认入库时将关联本卷题目。",
+      "已保存考试出处，确认收录时将关联本卷题目。",
     );
   }
   return (
     <section className={styles.intakeBatch} aria-label="标注审核">
       <div className={styles.materialLine}>
-        <strong>标注与入库</strong>
+        <strong>标注与收录</strong>
+        <span>已保存的题可直接进篮、组卷，使用时核验。</span>
         <span>
           可核对 {eligible.length} · 待补 {rows.length - eligible.length - skipped} · 已排除 {skipped}
         </span>
@@ -99,7 +100,7 @@ export function IntakePanel({
             disabled={disabled}
             onClick={() => setOpen(!open)}
           >
-            {open ? "收起清单" : "核对入库清单"}
+            {open ? "收起清单" : "教师确认收录（可选）"}
           </button>
         )}
       </div>
@@ -107,7 +108,7 @@ export function IntakePanel({
         <p role="alert">{receipt.failed.map((f) => f.no + " · " + f.reason).join("，")}</p>
       )}
       {open && (
-        <section aria-label="入库清单">
+        <section aria-label="收录清单">
           <details>
             <summary>考试出处 · {exam ? exam.paperKey : "未登记，暂不计入考频"}</summary>
             <form onSubmit={source} className={styles.materialLine}>
@@ -153,7 +154,7 @@ export function IntakePanel({
               disabled={disabled || !eligible.length}
               onClick={() => setNos(eligible.slice(0, 100).map((r) => r.no))}
             >
-              勾选可入库题
+              勾选可收录题
             </button>
             <button type="button" className={styles.quiet} onClick={() => setNos([])}>
               清空勾选
@@ -164,7 +165,7 @@ export function IntakePanel({
             {rows.map((r) => (
               <div key={r.no} className={styles.intakeLine}>
                 <input
-                  aria-label={"入库第 " + r.no + " 题"}
+                  aria-label={"收录第 " + r.no + " 题"}
                   type="checkbox"
                   checked={nos.includes(r.no)}
                   disabled={disabled || !ready(r) || (nos.length >= 100 && !nos.includes(r.no))}
@@ -208,7 +209,7 @@ export function IntakePanel({
                   {r.note.excluded
                     ? "已排除"
                     : r.gaps.join("、") ||
-                      (r.note.duplicate === "reuse" ? "仅追加出处" : r.warnings.join("、") || "可入库")}
+                      (r.note.duplicate === "reuse" ? "仅追加出处" : r.warnings.join("、") || "可收录")}
                 </span>
               </div>
             ))}
@@ -227,17 +228,17 @@ export function IntakePanel({
                 type="password"
                 autoComplete="off"
                 required
-                aria-label="入库确认凭据"
+                aria-label="收录确认凭据"
                 placeholder="教师确认凭据"
                 name="verifier"
               />
               <button className={styles.primary} disabled={disabled || !nos.length}>
-                确认入库 {nos.length} 题
+                确认收录 {nos.length} 题
               </button>
             </form>
           ) : (
             <p className={styles.gold}>
-              本机尚未设置教师确认凭据。可先保存修订，设置凭据并重启叶儿粑后继续入库。
+              本机尚未设置教师确认凭据。可先保存修订，设置凭据并重启叶儿粑后继续确认收录。
             </p>
           )}
         </section>
@@ -503,7 +504,7 @@ export function IntakeEditor({
           disabled={!reviewed || !!tag.trim()}
           className={styles.button}
           onClick={() =>
-            save({ action: "annotate", no: row.no, note }, "第 " + row.no + " 题标注已保存，待教师确认入库。")
+            save({ action: "annotate", no: row.no, note }, "第 " + row.no + " 题标注已保存，可在选用时核验。")
           }
         >
           保存标注

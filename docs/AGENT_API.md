@@ -1,5 +1,13 @@
 # 叶儿粑助教业务接口
 
+## 录题和选题
+
+题目保存后即在统一题库。使用时核验，未核验或缺答案也能检索、进篮、组卷。先核题面、图和共用条件，缺哪项就说明哪项。定稿、确认收录由教师决定，不要求教师先去维护页逐题审批。
+
+有全库读取权时，find 的 matches 按设问计，questionCount 按独立题计。普通选题的 query_questions.searchText、research_question_bank.fullText、课前教研 assets 按后者统计。显式筛选、作答分析和具体班级的先备条件仍生效。
+
+收件回执只说明拿到文件。按卷报告已保存题数、可检索情况和具体缺项。desk 的 received 是已保存题数，delivered 是已交回整理结果数。formalWrites 为 0 仅表示助教没有执行教师确认。换会话用 find 和 inspect 读回，选用时向 paper_draft.recommend 传原样 target。不要把检索命中的小问数当成整题数。
+
 ## 找题与接续
 
 用 `student_track_intake` 的 `find` 查可访问的题目，`inspect` 带回该条 `target` 看原题。结果的 `questionId` 跨修订稳定，`versionId` 对应选用的内容。来源类型仅说明出处。助教选入待核题时用 `paper_draft.recommend` 传回 `target`，取用时会重查原卷授权。题面已归档与教师核验分开，`formalWrites:0` 表示没有替教师确认。

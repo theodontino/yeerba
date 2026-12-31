@@ -318,7 +318,7 @@ function findInBatch(batch: Queue, query: string, offset = 0, limit = 10) {
     nextOffset: results.length > offset + count ? offset + count : null,
     layout: batch.progress.layout,
     held,
-    notice: "未核候选。命中按原问计，答案为原文片段，缺失时不猜。请按题号回看原卷、公式和作答条件。",
+    notice: "已保存题目可直接进篮，使用时核验。命中按原问计，答案为原文片段，缺失时不猜。请按题号回看原卷、公式和作答条件。",
   };
 }
 export async function findLocalIntake(id: string, query: string, offset = 0) {
@@ -456,7 +456,13 @@ async function hostDesk(batch: Queue, input: IntakeWorkRequest, client?: string)
         batch.meta = next;
         await persist(batch,active,nos);
       }, () => {}, {coordinator:true, host:grant.desk});
-    const info = () => ({materialId:id, revision:batch.revision, ...desk.status(), formalWrites:0});
+    const info = () => {
+      const result = desk.status();
+      return {materialId:id, revision:batch.revision, ...result, formalWrites:0,
+        savedQuestions:result.received, usage:result.received
+          ? "received 为本卷已保存题数，delivered 为已交回整理结果数。formalWrites 仅指教师确认收录数。已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。"
+          : "尚未保存题目，收到原件不等于已录题。"};
+    };
     if (tool === "help") return {...info(), assignment:desk.assignment,
       tools:desk.tools,
       next:"按需阅读原件，自定结构及卷内唯一标识。更新时传回最新 revision，draft 修订另传题目版本。"};
@@ -492,6 +498,7 @@ export async function workQuestionIntake(input: IntakeWorkRequest, context: Inta
     running: intakeActivity(id).running,
     busy: localBatch || !!runtime(id)?.active,
     notice: intakeActivity(id).message,
+    usage: "formalWrites 只计教师确认收录。已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。",
     formalWrites: 0,
   });
   if (action === "status") return status();

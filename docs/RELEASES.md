@@ -6,7 +6,7 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Yeerba | 1.0.0-beta.6 | 私有源码测试版，仅支持 macOS。助教自主收题和交回反馈草稿，出卷只提供 PDF。延续 beta.5 数据及 STEP、WCG 契约。 |
+| Yeerba | 1.0.0-beta.7 | 私有源码测试版，仅支持 macOS。助教自主收题和交回反馈草稿，出卷只提供 PDF。延续 beta.6 数据及 STEP、WCG 契约。 |
 | WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 叶儿粑 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
 | STEP | 0.3.2 | 当前对接版本（build 5）。iPhone 版可与 叶儿粑 进行实验性附近直连；Android 0.1.0-alpha.1 通过 STEP V1/V2 文件与 叶儿粑 协作，尚不支持附近直连。 |
 

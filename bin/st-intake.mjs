@@ -9,7 +9,7 @@ const formats={pdf:"application/pdf",docx:"application/vnd.openxmlformats-office
 const batchSkill = async () => (await readFile(new URL("../skills/yeerba-batch-intake/SKILL.md",import.meta.url),"utf8")).replace(/^---[\s\S]*?---\s*/, "");
 export const intakeTool={
   name:"student_track_intake",
-  description:"找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理，教师指定千问用 mode=qwen。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。",
+  description:"已存题可直接进篮和组卷，使用时核验。formalWrites 为零不代表未存题。找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理，教师指定千问用 mode=qwen。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。",
   inputSchema:{type:"object",additionalProperties:false,required:["action"],properties:{
     batchId:{type:"string",description:"已共享的收卷批次 ID。先用 grade_papers list 查看。"},
     action:{type:"string",enum:["guide","inbox","sheets","import","status","take","submit","release","local","pause","find","inspect","suggest","desk"]},

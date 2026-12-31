@@ -504,7 +504,15 @@ export function mapAnnotationDto(row: {
 
 export type PrerequisiteVerificationMode = "any_active" | "teacher_only";
 
+// Bound SQLite parameter lists, including Prisma's relation lookups.
+async function inSqlBatches<T>(ids:string[],load:(part:string[])=>Promise<T[]>) {
+  const rows:T[]=[];
+  for(let i=0;i<ids.length;i+=400)rows.push(...await load(ids.slice(i,i+400)));
+  return rows;
+}
+
 export interface QueryQuestionsFilters {
+  selection?: import("./shared-candidate-search").AgentSelection;
   questionId?: string;
   classId?: string;
   classIds?: string[];
@@ -988,7 +996,8 @@ export async function queryQuestions(
     || filters.verificationMode === "teacher_only",
   );
   const verificationMode: PrerequisiteVerificationMode = filters.verificationMode ?? "any_active";
-  const searchNeedle = filters.searchText?.trim().normalize("NFKC").toLowerCase() ?? "";
+  const selection=filters.selection;
+  const searchNeedle = selection ? "" : filters.searchText?.trim().normalize("NFKC").toLowerCase() ?? "";
 
   const excludedQuestionIds = new Set<string>();
   if (excludeSessionIds) {
@@ -1069,11 +1078,20 @@ export async function queryQuestions(
       : {}),
   };
 
-  const questions = await prisma.question.findMany({
+  const offset = Math.max(0, filters.offset ?? 0);
+  const limit = filters.targetCount !== undefined
+    ? Math.min(200, Math.max(1, filters.targetCount))
+    : Math.min(200, Math.max(1, filters.limit ?? 50));
+  // Common text lookups already have ranked, authorized IDs. Hydrate this page only.
+  const prePaged=selection && !filters.questionId && !filters.subject && !filters.level &&
+    !materialIds && !requiredTags && !excludedQuestionIds.size && !requireVerifiedPrerequisites && !hasAnyResponseFilter;
+  const versions=selection && Array.from(selection.values(),hit=>hit.versionId);
+  const loadPage = (versionIds?:string[])=>prisma.question.findMany({
     where: {
-      reviewState:"recorded",
+      reviewState:selection?{not:"withdrawn"}:"recorded",
+      ...(versionIds ? {currentVersionId:{in:versionIds}} : {}),
       ...(filters.questionId ? { id: filters.questionId } : {}),
-      ...(filters.subject ? { subject: filters.subject } : {}),
+      ...(filters.subject ? { subject: selection && ["chemistry","化学"].includes(filters.subject) ? {in:["chemistry","化学"]} : filters.subject } : {}),
       ...(filters.level ? { level: filters.level } : {}),
       ...(hasAnyResponseFilter
         ? {
@@ -1091,7 +1109,7 @@ export async function queryQuestions(
     },
     include: {
       versions: { orderBy: { versionNumber: "asc" } },
-      appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },
+      appearances: { include: { material: {select:{title:true,pageCount:true,sourceKind:true,usageScope:true}} }, orderBy: { createdAt: "asc" } },
       annotations: { where: { isActive: true }, orderBy: { createdAt: "asc" } },
       _count: { select: { usageRecords: true } },
       responses: {
@@ -1117,6 +1135,10 @@ export async function queryQuestions(
     },
     orderBy: { createdAt: "desc" },
   });
+
+  const questions = !versions ? await loadPage() : prePaged
+    ? await loadPage(versions.slice(offset,offset+limit))
+    : await inSqlBatches(versions,loadPage);
 
   const textFilteredQuestions = searchNeedle
     ? questions.filter((q) => {
@@ -1153,8 +1175,8 @@ export async function queryQuestions(
   );
   const [diagramAssetRows, derivAssetRows] = allAssetIds.length > 0
     ? await Promise.all([
-      prisma.questionAsset.findMany({
-        where: { id: { in: allAssetIds } },
+      inSqlBatches(allAssetIds,part=>prisma.questionAsset.findMany({
+        where: { id: { in: part } },
         select: {
           id: true,
           assetKind: true,
@@ -1163,9 +1185,9 @@ export async function queryQuestions(
           height: true,
           derivedFromAssetId: true,
         },
-      }),
-      prisma.questionAsset.findMany({
-        where: { derivedFromAssetId: { in: allAssetIds }, assetKind: "display_derivative" },
+      })),
+      inSqlBatches(allAssetIds,part=>prisma.questionAsset.findMany({
+        where: { derivedFromAssetId: { in: part }, assetKind: "display_derivative" },
         select: {
           id: true,
           assetKind: true,
@@ -1174,7 +1196,7 @@ export async function queryQuestions(
           height: true,
           derivedFromAssetId: true,
         },
-      }),
+      })),
     ])
     : [[], []];
   const derivBySourceId = new Map<string, string>();
@@ -1221,6 +1243,9 @@ export async function queryQuestions(
   }> = [];
 
   for (const q of textFilteredQuestions) {
+    const match=selection?.get(q.id);
+    if(selection && (!match || match.versionId!==q.currentVersionId)) continue;
+    if(match?.pending)q.appearances=q.appearances.filter(a=>a.materialId===match.target.materialId);
     const currentRow = q.currentVersionId
       ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
       : q.versions.at(-1) ?? null;
@@ -1324,19 +1349,17 @@ export async function queryQuestions(
     });
   }
 
-  const offset = Math.max(0, filters.offset ?? 0);
-  const limit = filters.targetCount !== undefined
-    ? Math.min(200, Math.max(1, filters.targetCount))
-    : Math.min(200, Math.max(1, filters.limit ?? 50));
-  const paged = qualifiedQuestions.slice(offset, offset + limit);
+  if(selection)qualifiedQuestions.sort((a,b)=>selection.get(a.row.id)!.rank-selection.get(b.row.id)!.rank);
+  const total=prePaged ? selection.size : qualifiedQuestions.length;
+  const paged = prePaged ? qualifiedQuestions : qualifiedQuestions.slice(offset, offset + limit);
 
   const shortfall: QueryQuestionsShortfall | null = filters.targetCount !== undefined
-    && qualifiedQuestions.length < filters.targetCount
+    && total < filters.targetCount
     ? {
       requested: filters.targetCount,
-      matched: qualifiedQuestions.length,
-      gap: filters.targetCount - qualifiedQuestions.length,
-      reason: buildShortfallReason(excludedSummary, qualifiedQuestions.length, filters.targetCount),
+      matched: total,
+      gap: filters.targetCount - total,
+      reason: buildShortfallReason(excludedSummary, total, filters.targetCount),
     }
     : null;
 
@@ -1348,7 +1371,8 @@ export async function queryQuestions(
       const scopeResponses = filters.includeResponses
         ? q.responses.map((r) => buildResponseView(r, q.currentVersionId))
         : undefined;
-      return projectQuestionForAgent({
+      const hit=selection?.get(q.id);
+      return {...(hit?{target:hit.target,reviewState:q.reviewState}:{}),...projectQuestionForAgent({
         tier: filters.detailLevel!,
         questionId: q.id,
         subject: q.subject,
@@ -1366,7 +1390,7 @@ export async function queryQuestions(
         includeAnswerAnalysis: filters.includeAnswerAnalysis,
         includeResponses: filters.includeResponses,
         includeVersionHistory: filters.includeVersionHistory,
-      });
+      })};
     });
 
     const unverifiedCap = Math.min(50, Math.max(1, filters.limit ?? 20));
@@ -1388,7 +1412,7 @@ export async function queryQuestions(
       });
 
     return {
-      total: qualifiedQuestions.length,
+      total: total,
       detailLevel: filters.detailLevel,
       items: compactItems,
       unverifiedQuestions: compactUnverified,
@@ -1471,7 +1495,7 @@ export async function queryQuestions(
   });
 
   return {
-    total: qualifiedQuestions.length,
+    total: total,
     ...(filters.detailLevel === "L3" ? { detailLevel: "L3" as const } : {}),
     items,
     questions: items,

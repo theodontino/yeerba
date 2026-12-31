@@ -285,7 +285,7 @@ function TaskLookup({
       {found && (
         <>
           <p role="status">
-            本卷命中 {found.matches} 处设问，待核候选不代表已通过。题面有疑点的项目请看上方核对清单。
+            本卷命中 {found.matches} 处设问，可直接选题，使用时核验。题面有疑点的项目请看上方核对清单。
           </p>
           {found.items.map((t) => (
             <article key={t.no + "/" + t.ref}>

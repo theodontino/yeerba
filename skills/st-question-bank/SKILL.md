@@ -5,6 +5,12 @@ description: 使用 叶儿粑 批量标注、校准考法与解题方法、查�
 
 # 题库研究与选题 · v1.0.0
 
+## 录题和选题
+
+题目保存后即在统一题库。使用时核验，未核验或缺答案也能检索、进篮、组卷。先核题面、图和共用条件，缺哪项就说明哪项。定稿、确认收录由教师决定，不要求教师先去维护页逐题审批。
+
+收件回执只说明拿到文件。按卷报告已保存题数、可检索情况和具体缺项。desk 的 received 是已保存题数，delivered 是已交回整理结果数。formalWrites 为 0 仅表示助教没有执行教师确认。换会话用 find 和 inspect 读回，选用时向 paper_draft.recommend 传原样 target。不要把检索命中的小问数当成整题数。
+
 先看教师要留下什么成果。挑题走 `find → inspect → basket → recommend`。续改共享卷走 `list → read → patch`。空白卷直接用 `student_track_intake`，学生已作答的扫描件走批改。按需查 `student_track_catalog` 的 papers、intake、annotations 或 grading。
 
 ## 统一答题卡与批改
@@ -42,7 +48,7 @@ description: 使用 叶儿粑 批量标注、校准考法与解题方法、查�
 - 教师指定千问时用 `{"action":"import","mode":"qwen","paths":["原卷.pdf"],"answer":"答案.pdf"}`。用 `status` 看回执，`pause` 暂停，`local` 只委托千问自主续做。未指定时由当前助教用 `mode:self` 自主整理，不暗中改派模型。
 - 自己收题时用 `{"action":"desk","materialId":"回执中的编号","tool":"help"}` 查看工具。每次用 `tool` 和 `params` 交互。写入带上最近回执最外层的 `revision`，修订单题另在 `params` 内带上 `review` 给的该题版本。用 `paper` 或 `key` 读原件，`review` 自定清单，`draft` 交回条目，`preview` 核图，`deliver` 保存简述及印刷答案。不凭题号强行归并。按 `find` 和 `inspect` 抽查实际保存结果。不得替教师审批。
 - Word 文本模式按原文段号交回。paper 不传参数可读全文，传 image 可查嵌图。题面与原答案使用各自的段号。
-- 基础识别和按号自动派工已移除。保留已有结果，缺件时说明受影响的题目。
+- 基础识别和按号自动派工已移除，每次重新启用都要先征得教师同意。保留已有结果，缺件时说明受影响的题目。
 
 ## 交到常驻试题篮
 
@@ -68,12 +74,12 @@ description: 使用 叶儿粑 批量标注、校准考法与解题方法、查�
 - 考试研究或找相似题时优先调用 research_question_bank。先以 search 找标签和别名，按学校、地区、考试种类和年份缩小样本。terms 的 match 可选 all 同题、same_part 同一标注位置或 any 并集。只有明确标出小问的标签才能证明小问层面共现。题目来源受版本限制，命中卷不代表全部样本，不据此推算考频。
 - similarTo 按共有标签找候选，再核对题面、作答形式、深度与综合程度。不要仅凭共有标签删题。转到选题时使用 query_questions 核验先备、图像与使用历史。
 - 先明确教学主题、已学与未学、对象、用途、时长和必须保留的版本。区分整套题的覆盖目标与每题必须符合的条件。
-- query_questions 先用 L0 或 L1 取候选，按能力分组检索，按题目 ID 去重。需要时查 list_question_annotations、get_question_lineage、find_duplicate_questions、get_paper_intake_ledger。区分独立题目数、版本数、重复探针、正式试卷和授课使用次数。
+- find 的 matches 计设问，questionCount 计独立题。query_questions.searchText、research_question_bank.fullText 和备课统计按独立题计。作答分析、L3 和历史版本仍限已收录题。query_questions 先用 L0 或 L1 取候选，按能力分组检索，按题目 ID 去重。需要时查 list_question_annotations、get_question_lineage、find_duplicate_questions、get_paper_intake_ledger。区分独立题目数、版本数、重复探针、正式试卷和授课使用次数。
 - 对入选项用 get_question_detail 核查当前版本或指定历史版本、原题、共享题干、图表、单位、化学式、答案和适用许可。L2 阅读题面，原件争议才请求 L3。已标注不保证图像存在。没有图却依赖图意、先备未核、答案有歧义、使用权限不明的项目单列。
 - 用 get_question_matrix、get_fixed_report、get_session_shortlist 检查既往使用、错因、提示和候选重复。学生原答按作答当时版本展示；更换版本重新核验先备。不能把组卷、候选或导出算作实际教学使用。
 - 给教师一张精简清单，含题号、版本、用途、预计用时、先备、选择依据、替代题、排除原因。学生版不显示答案。题量不足直接说明哪里不足，不放宽硬限制。
 
-默认只读。收题、改题或组卷要求只先交候选和待核清单；待核题随交稿保存，教师负责确认、冻结及发布。无 shortlist 权限时提供候选版本引用，不宣称已加入题篮。
+默认只读。按委托保存题目或交回试卷草稿，指出具体缺项。教师负责定稿与发布。无 shortlist 权限时提供候选版本引用，不宣称已加入题篮。
 
 ## 教师明确委托的修正与单卷意见
 
