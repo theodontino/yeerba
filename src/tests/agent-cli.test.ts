@@ -206,7 +206,7 @@ test("st-skills exposes only skill and scope tools and blocks direct or disguise
   expect(listing.result.tools.map((tool:{name:string})=>tool.name)).toEqual(["student_track_scope","student_track_skills","student_track_skill_run"]);
   expect(calls.slice(6).every(reply=>reply.error.code===-32602)).toBe(true);
   expect(seen.slice(before).map(v=>v.body)).toEqual([
-    {operation:"list_teaching_skills"},...scopeQueries,{operation:"list_teaching_skills"},{operation:"get_skill_run",runId:"test-run"},
+    {operation:"list_teaching_skills",directoryOnly:true},...scopeQueries,{operation:"list_teaching_skills"},{operation:"get_skill_run",runId:"test-run"},
   ]);
 });
 
@@ -227,7 +227,7 @@ test("unified synthetic host advertises and enforces the same scope for every al
   expect(catalog.result.content[0].text).not.toContain("create_student");
   expect(read.result.isError).toBe(false);
   for(const reply of [save,write,draft])expect(reply.result?.isError||reply.error).toBeTruthy();
-  expect(seen.slice(before).map(v=>v.body).filter(Boolean)).toEqual([{operation:"list_teaching_skills"},{operation:"list_classes"}]);
+  expect(seen.slice(before).map(v=>v.body).filter(Boolean)).toEqual([{operation:"list_teaching_skills",directoryOnly:true},{operation:"list_classes"}]);
 });
 
 test("research entry selects a compact read and rejects operation substitution",async()=>{

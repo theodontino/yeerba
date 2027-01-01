@@ -3,7 +3,7 @@ name: st-research
 description: 用叶儿粑做考情与学情研究。比较历年同一内容怎么考、不同班怎么答、哪些变化可信，以及下一讲值得验证什么。适合考卷分析、班级对照、学生诊断和观察研究。
 ---
 
-每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。
+每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。对照 preparation 的备课安排与 schedule 的正式课次。老师交代了日期和班级但还没建课时，用已有交接 save_checkpoint 保存 prep:YYYY-MM-DD。先核对当天原修订，合并 snapshot.expectedLessons（classId、lessonNumber，可加 start、minutes、needsCards）；时间未定不猜。取消时更新原交接，不建假课次。
 
 先按上次实授和作答分清已讲、跟练和能独立完成。
 

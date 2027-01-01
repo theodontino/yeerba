@@ -54,7 +54,7 @@ const taskRoutes={
   papers:["get_question_collection","paper_draft","get_question_detail"],
   intake:["work_question_intake","get_question_collection","submit_intake_annotations"],
   annotations:["get_annotation_guide","find_annotation_terms","read_annotation_batch","submit_annotation_candidates","submit_question_relations"],
-  feedback:["list_teacher_tasks","get_teacher_task","list_plans","get_plan","get_feedback_items","submit_feedback_drafts","get_plan_item","create_plan","get_intake","prepare_intake","list_work"],
+  feedback:["get_collection_status","list_teacher_tasks","get_teacher_task","list_plans","get_plan","get_feedback_items","submit_feedback_drafts","get_plan_item","create_plan","get_intake","prepare_intake","list_work"],
   classroom:["list_sessions","list_teacher_tasks","list_checkpoints","get_checkpoint","save_checkpoint","list_step_inbox_sessions","get_step_session_bundle","get_card_history","list_session_recordings","get_session_recording","process_session_recording","read_recording_chunk","submit_recording_analysis","get_transcript_workspace","parse_classroom_text","analyze_transcript","get_teaching_summary","list_session_facts"],
   research:["get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank","query_questions","compare_question_budget","submit_question_selection"],
 };

@@ -32,7 +32,7 @@ export const presets:Record<SkillId,Preset> = {
     name:"课后复核",input:"已完成课次、待核实材料或已有反馈计划",
     steps:"逐班核对录音、STEP、考勤、作答和反馈证据，待审逐字稿仅作接班线索。分类报告缺失与异常，核对近期出勤与家庭托付，长期缺勤先单列。保护教师已编辑的文字，企微停在草稿。",
     output:"需补材料、待核对学生和下一步建议",gate:"默认只读。草稿写回需另行授权，禁止代批或发送。",
-    tools:["get_collection_status","get_transcript_workspace","get_question_matrix","list_plans","get_feedback_items","get_checkpoint"],session:true,version:"1.0.0",
+    tools:["get_collection_status","grade_papers","get_transcript_workspace","get_question_matrix","list_plans","get_feedback_items","get_checkpoint"],session:true,version:"1.0.0",
   },
   "st-family-service":{
     name:"服务与续班",input:"冻结周期、目标、统计截止日",
@@ -56,7 +56,7 @@ export const presets:Record<SkillId,Preset> = {
     name:"完整课后助教",input:"目标课次、已授权材料来源、反馈要求",
     steps:"检查采集与名单，提出归档和反馈方案。逐项核对版本，保留教师修改，出现歧义时暂停受影响对象。",
     output:"材料清单、反馈候选和交接事项",gate:"每项正式操作须另行授权。禁止实际发送。",
-    tools:["get_collection_status","list_session_facts","list_plans","get_feedback_items","get_checkpoint"],session:true,version:"1",
+    tools:["get_collection_status","grade_papers","list_session_facts","list_plans","get_feedback_items","get_checkpoint"],session:true,version:"1",
   },
 };
 

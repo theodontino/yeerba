@@ -3,6 +3,11 @@ import { z } from "zod";
 const id = z.string().trim().min(1).max(200);
 const text = z.string().trim().min(1).max(2000);
 const ids = z.array(id).max(200);
+// An explicitly reported lesson is a preparation note, never an attendance or a session.
+export const expectedLessons = z.array(z.strictObject({
+  classId:id,lessonNumber:z.int().positive(),start:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  minutes:z.int().positive().optional(),needsCards:z.boolean().optional(),
+})).max(50);
 export const afterClassOps = [
   z.object({ operation: z.literal("get_feedback_history"), planId: id, itemId: id, includeText: z.boolean().optional() }),
   z.object({ operation: z.literal("review_feedback_recording"), planId: id, recordingId: id,
@@ -16,7 +21,7 @@ export const afterClassOps = [
     expectedSourceRevision: z.int().nonnegative(), expectedTeacherRevision: z.int().nonnegative(),
     teacherConfirmed: z.literal(true), studentId: id.nullable(), knowledgePointName: id.nullable() }),
   z.object({ operation: z.literal("get_card_history"), sessionId: id, studentId: id.optional() }),
-  z.object({ operation: z.literal("get_collection_status"), sessionIds: ids.min(1) }),
+  z.object({ operation: z.literal("get_collection_status"), sessionIds: ids.min(1), includeContactBackground:z.boolean().optional() }),
   z.object({ operation: z.literal("record_commitment"), sourceKey: id, studentId: id, dueDate: z.iso.date(), action: text }),
   z.object({ operation: z.literal("list_commitments"), studentId: id }),
   z.object({ operation: z.literal("record_commitment_stage"), commitmentId: id, studentId: id,
@@ -24,7 +29,7 @@ export const afterClassOps = [
   z.object({ operation: z.literal("save_checkpoint"), jobId: id, requestKey: id, expectedRevision: z.int().nonnegative(),
     snapshot: z.object({
       panels: z.array(z.enum(["guidance","products","observations","feedback","next"])).max(5).optional(),
-      goal: text, studentIds: ids, sessionIds: ids, planIds: ids,
+      expectedLessons:expectedLessons.optional(), goal: text, studentIds: ids, sessionIds: ids, planIds: ids,
       results: z.array(z.object({ ref: id, version: id,
         kind: z.enum(["feedback_item", "recording", "commitment", "reward", "response", "external"]).optional(),
         status: z.enum(["completed", "pending", "verify_receipt", "failed"]) })).max(500),
@@ -47,11 +52,11 @@ const descriptions: Record<AfterClassOp["operation"], string> = {
   get_class_rewards: "Read class balances and reversal totals for a period.",
   correct_step_encounter: "After teacher confirmation correct the owner and topic of one contact. Supply both fields, null to clear.",
   get_card_history: "Inspect assignments, replacements, unreturned cards and unresolved contacts for one session.",
-  get_collection_status: "Read intake issues, pending claims, observation, recording and STEP transfer states by session without creating a plan.",
+  get_collection_status: "Read intake issues, pending claims, observation, recording and STEP transfer states by session without creating a plan. includeContactBackground=true: one session, attendance and pending tasks, no contact action.",
   record_commitment: "Save a student commitment by stable source key without requiring a session or plan.",
   list_commitments: "Read promises and separate generation, delivery and answer receipts.",
   record_commitment_stage: "Record one observed milestone with a stable evidence reference. Never infer delivery.",
-  save_checkpoint: "Append a versioned handoff. Start at revision 0. Mark unknown external outcomes verify_receipt.",
+  save_checkpoint: "For a teacher-mentioned date use jobId prep:YYYY-MM-DD, snapshot.expectedLessons (classId, lessonNumber, optional start HH:mm, minutes, needsCards). Merge existing entries before revising. Append a versioned handoff. Start at revision 0. Mark unknown external outcomes verify_receipt.",
   list_checkpoints: "Discover recent handoffs by goal without access to the previous conversation.",
   get_checkpoint: "Resume by job ID with confirmed preferences and teaching memory. Reconcile verify_receipt before retrying any external action.",
   preview_reward: "Preview class-month classroom events under a configured rule. Only the teacher terminal can freeze or reverse.",

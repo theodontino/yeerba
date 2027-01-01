@@ -1,3 +1,5 @@
+import {z} from "zod";
+import {contactBackground} from "./teaching-handoff";
 import { ApiError } from "@/lib/api-errors";
 import type { AfterClassOp } from "@/lib/contracts/after-class-ops";
 import { prisma } from "@/lib/prisma";
@@ -97,11 +99,13 @@ function missing(): never {
   throw new ApiError("未找到对应记录", 404, "not_found", false);
 }
 
-async function collection(sessionIds: string[]) {
+async function collection(sessionIds: string[], includeContactBackground=false) {
+  if(includeContactBackground&&sessionIds.length!==1)throw new ApiError("家庭背景按单一课次读取",400);
   const sessions = await prisma.classSession.findMany({
     where: { id: { in: sessionIds } },
     select: {
-      id: true, classId: true, code: true,
+      id: true, classId: true, semesterId:true, code: true,
+      sheetBatches:{where:{shared:true},select:{id:true,code:true,revision:true,_count:{select:{pages:true}}}},
       feedbackIntakeRuns: { select: { id: true, status: true, issues: true, appliedSummary: true, updatedAt: true }, orderBy: { createdAt: "desc" } },
       recordings: { select: { id: true, status: true, processingErrorCode: true, revision: true } },
       stepBridgeTransfers: { where: { direction: "from_step" }, select: { id: true, status: true, resultCode: true, draftId: true, committedAt: true } },
@@ -114,6 +118,16 @@ async function collection(sessionIds: string[]) {
     if (!session) return { sessionId, status: "not_found" };
     await assertSessionAvailable(sessionId);
     const { _count, feedbackIntakeRuns, ...rest } = session;
+    let family;
+    if(includeContactBackground&&session.classId){
+      const people=await prisma.studentClassEnrollment.findMany({
+        where:{semesterId:session.semesterId,classId:session.classId,rosterStatus:"ACTIVE"},
+        select:{classId:true,studentId:true,student:{select:{name:true,studentId:true}}},
+      });
+      const byStudent=(await contactBackground(session.semesterId,people)).get(session.classId);
+      family=people.map(person=>({studentId:person.studentId,studentNumber:person.student.studentId,
+        name:person.student.name,contactBackground:byStudent?.get(person.studentId)}));
+    }
     const runs = feedbackIntakeRuns.map((run) => {
       const rawIssues = parseJson<IntakeIssueLike[]>(run.issues, []);
       const summary = parseJson<{ pendingClaims?: IntakeIssueLike[] }>(run.appliedSummary, {});
@@ -140,6 +154,7 @@ async function collection(sessionIds: string[]) {
     const latestRun = runs[0] ?? null;
     return {
       ...rest,
+      ...(family?{family,contactGuide:"按当前在读名单取近期本班考勤与待办。未记录不算缺勤。先核对本家沟通，长期缺勤与身份存疑单列，只交草稿。"}:{}),
       intake: {
         latestRunId: latestRun?.id ?? null,
         status: latestRun?.status ?? null,
@@ -156,6 +171,15 @@ async function collection(sessionIds: string[]) {
 async function checkpoint(input: Extract<AfterClassOp, { operation: "save_checkpoint" }>) {
   const { jobId, expectedRevision, requestKey } = input;
   if (/^lesson(-review)?:|^grading-/i.test(jobId)) conflict();
+  const lessons=input.snapshot.expectedLessons;
+  if(lessons || jobId.startsWith("prep:")){
+    if(!lessons || !jobId.startsWith("prep:") || !z.iso.date().safeParse(jobId.slice(5)).success)
+      throw new ApiError("按 prep:YYYY-MM-DD 保存当天完整的 expectedLessons",400);
+    const ids=[...new Set(lessons.map(slot=>slot.classId))];
+    if(new Set(lessons.map(slot=>JSON.stringify([slot.classId,slot.lessonNumber]))).size!==lessons.length)
+      throw new ApiError("同班同讲重复，请合并备课条目",400);
+    if(ids.length&&await prisma.class.count({where:{id:{in:ids},deletedAt:null,semester:{deletedAt:null}}})!==ids.length)missing();
+  }
   const snapshot = JSON.stringify(input.snapshot);
   return prisma.$transaction(async tx => {
     const prior = await tx.agentCheckpoint.findUnique({ where: { jobId_requestKey: { jobId, requestKey } } });
@@ -307,7 +331,7 @@ async function execute(input: AfterClassOp) {
         unreturned: assignments.filter(card => card.issuedAt && !card.returnedAt).map(card => card.assignmentId),
         unresolved: encounters.filter(e => !e.studentId).map(e => e.encounterId) };
     }
-    case "get_collection_status": return collection(input.sessionIds);
+    case "get_collection_status": return collection(input.sessionIds,input.includeContactBackground);
     case "save_checkpoint": return checkpoint(input);
     case "list_checkpoints": {
       const groups = await prisma.agentCheckpoint.groupBy({

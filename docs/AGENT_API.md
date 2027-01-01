@@ -306,3 +306,9 @@ grade_papers page 指定 no 时只返回该道题的作答框和共框说明，�
 动笔前读 get_feedback_items 的 contactBackground，按本班近几次出勤和待办，结合 WCG 中按学号及姓名同时查到的本家各窗口核对请假、常用联系人和上次托付。长期缺勤、关系不明或不宜打扰的家庭先单列给教师。没查到消息不能当作没请假。家校消息默认只交草稿。“发吧”“可以发了”指备稿，已授权预填时只填空白框。到此停手，不按发送键，不借桌面工具代发或补附件。只在教师明确说明已发送后按实际范围核销。
 
 一轮工作结束，若还有交接需要并获委托留存，用原 jobId 的 get_checkpoint 读回，save_checkpoint 写结果引用、版本、待补及下一步。已完成事项只补新证据，不把草稿算成交付。
+
+### 未建课的备课安排
+
+按上海日期用 `save_checkpoint` 在 `prep:YYYY-MM-DD` 保存当天的 `snapshot.expectedLessons`。每一项包含班级 `classId`、讲次 `lessonNumber`，可另给 `start`（HH:mm）、`minutes`、`needsCards`。先用 `get_checkpoint` 核对最新修订，合并已知安排后提交完整列表；取消所有安排时保存空列表。不会创建课次、发卡、登记考勤。显式 `student_track_skills({})` 的 `handoff.preparation` 对照未来一周的安排与实际课次，只报告可见的共享卡。
+
+无反馈计划也能按一节课用 `get_collection_status` 的 `includeContactBackground:true` 取在读名单、近期出勤和托付。仅为家校反馈读取。课后复核和课后助教的班课 Skill 允许 `grade_papers` 的 `by_question`，限本课已共享批次，不能经此途径判分写入、跨班读取或从单人范围拉整班。

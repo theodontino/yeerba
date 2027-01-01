@@ -3,11 +3,11 @@ name: st-class-review
 description: 用叶儿粑核对课后材料、复盘 STEP 录音与巡堂、接续反馈或为下一讲交接。适合“上次各班讲到哪儿”“学生哪一步还需要提示”“哪些材料没齐”。编排课程用 st-lesson-prep。
 ---
 
-每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。
+每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。对照 preparation 的备课安排与 schedule 的正式课次。老师交代了日期和班级但还没建课时，用已有交接 save_checkpoint 保存 prep:YYYY-MM-DD。先核对当天原修订，合并 snapshot.expectedLessons（classId、lessonNumber，可加 start、minutes、needsCards）；时间未定不猜。取消时更新原交接，不建假课次。
 
 用 grade_papers by_question 传 batchId、no 横看同题，按 imageNumber 对图，按 nextOffset 和 expectedRevision 接续。part 从 1 起，只定位小问分，共框保留原笔迹。先看 read 的未认领、重扫、缺页；只交回需要批改的页。
 
-动笔前读 get_feedback_items 的 contactBackground，按本班近几次出勤和待办，结合 WCG 中按学号及姓名同时查到的本家各窗口核对请假、常用联系人和上次托付。长期缺勤、关系不明或不宜打扰的家庭先单列给教师。没查到消息不能当作没请假。家校消息默认只交草稿。“发吧”“可以发了”指备稿，已授权预填时只填空白框。到此停手，不按发送键，不借桌面工具代发或补附件。只在教师明确说明已发送后按实际范围核销。
+动笔前读 get_feedback_items 的 contactBackground；尚无计划时用 get_collection_status 传单个 sessionIds 和 includeContactBackground:true 看本班 family。用同一结果的 sheetBatches 定位共享批次，按本班近几次出勤和待办，结合 WCG 中按学号及姓名同时查到的本家各窗口核对请假、常用联系人和上次托付。长期缺勤、关系不明或不宜打扰的家庭先单列给教师。没查到消息不能当作没请假。家校消息默认只交草稿。“发吧”“可以发了”指备稿，已授权预填时只填空白框。到此停手，不按发送键，不借桌面工具代发或补附件。只在教师明确说明已发送后按实际范围核销。
 
 一轮工作结束，若还有交接需要并获委托留存，用原 jobId 的 get_checkpoint 读回，save_checkpoint 写结果引用、版本、待补及下一步。已完成事项只补新证据，不把草稿算成交付。
 

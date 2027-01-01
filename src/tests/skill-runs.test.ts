@@ -55,7 +55,8 @@ it("only discovers explicitly shared revisions and stops stale compositions",asy
   expect(await list()).toContainEqual(expect.objectContaining({id,revision:1,chain:["st-question-bank"]}));
   const job=await call(start);
   expect(job.steps.map((step:{base:string})=>step.base)).toEqual(["st-research","st-question-bank"]);
-  expect(job.stage.guide).toContain("学情研究");
+  expect(job.stage.guide).toContain("课前教研");
+  expect(job.stage.guide).toContain("student_track_skills");
   await saveWorkflow(prisma,{id,workflow:{...workflow,share:false},expectedRevision:1});
   expect(await list()).not.toContainEqual(expect.objectContaining({id}));
   await expect(call({operation:"get_skill_run",runId:job.runId})).rejects.toMatchObject({status:409});
@@ -131,5 +132,32 @@ it("separates the scheduled target from historical evidence, even after its date
     await prisma.attendance.deleteMany({where:{studentId}});
     await prisma.studentClassEnrollment.deleteMany({where:{studentId}});
     await prisma.student.delete({where:{id:studentId}});
+  }
+});
+
+it("carries an announced lesson across sessions without creating it or reviving a cancelled plan",async()=>{
+  await seed();
+  const today=(await call({operation:"list_teaching_skills"})).handoff.today;
+  const jobId="prep:"+today;
+  const slot={classId:scope.classId,lessonNumber:2,start:"09:10",needsCards:true};
+  const write=(rev:number,expectedLessons:typeof slot[])=>call({operation:"save_checkpoint",jobId,requestKey:"test-day-"+rev,
+    expectedRevision:rev,snapshot:{goal:"test-day",studentIds:[],sessionIds:[],planIds:[],results:[],next:[],questions:[],expectedLessons}});
+  try{
+    expect(await call({operation:"list_teaching_skills",directoryOnly:true})).not.toHaveProperty("handoff");
+    await write(0,[slot]);
+    const before=await call({operation:"list_teaching_skills"});
+    expect(before.handoff.preparation).toContainEqual(expect.objectContaining({...slot,state:"session_missing"}));
+    expect(await prisma.classSession.count({where:scope})).toBe(0);
+    const session=await prisma.classSession.create({data:{...scope,lessonNumber:2,semesterNumber:2,date:today,code:"test-prep-"+id}});
+    expect((await call({operation:"list_teaching_skills"})).handoff.preparation).toContainEqual(
+      expect.objectContaining({state:"no_shared_cards",sessionId:session.id}));
+    const request={operation:"grade_papers",action:"by_question",batchId:"test-other",no:1};
+    const bound={...scope,sessionId:session.id};
+    await expect(scopedRequest(bound,"st-class-review",request)).rejects.toMatchObject({status:403});
+    await expect(scopedRequest(bound,"st-class-review",{...request,action:"submit"})).rejects.toMatchObject({status:403});
+    await write(1,[]);
+    expect((await call({operation:"list_teaching_skills"})).handoff.preparation).not.toContainEqual(expect.objectContaining({jobId}));
+  }finally{
+    await prisma.agentCheckpoint.deleteMany({where:{jobId,requestKey:{startsWith:"test-day-"}}});
   }
 });

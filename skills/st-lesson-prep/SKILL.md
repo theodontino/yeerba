@@ -3,7 +3,7 @@ name: st-lesson-prep
 description: 用叶儿粑接着上次课备下一讲或连续几讲。结合班级实况、考试要求与教师现有课件，取舍内容、选题、分班安排讲练和复测，也可局部换题调时。
 ---
 
-每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。
+每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。对照 preparation 的备课安排与 schedule 的正式课次。老师交代了日期和班级但还没建课时，用已有交接 save_checkpoint 保存 prep:YYYY-MM-DD。先核对当天原修订，合并 snapshot.expectedLessons（classId、lessonNumber，可加 start、minutes、needsCards）；时间未定不猜。取消时更新原交接，不建假课次。
 
 备课当天就检查答题卡。用 paper_draft read 对照 classroomCards、讲义修订、班级和课次；同版同班同课直接复用。约定使用扫码批改时，以实际题序和分值备好判分依据，缺卡用 grade_papers issue 按班生成并核对人数、备用卡和页数。尚无排课或缺少依据在备课时说明，旧版已有作答不替换。仅讨论、只读或指定不发卡时不写入。
 

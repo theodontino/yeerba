@@ -131,12 +131,17 @@ export async function scopedRequest(scope:SkillScope,base:SkillId,raw:Record<str
     case "get_session_shortlist":
       if(!sessionId||studentId)denied();
       return parse({targetSessionId:sessionId});
+    case "grade_papers":{
+      if(student||!sessionId||raw.action!=="by_question"||typeof raw.batchId!=="string")denied();
+      if(!await prisma.sheetBatch.count({where:{id:raw.batchId,shared:true,classId,sessionId,class:{semesterId,deletedAt:null,semester:{deletedAt:null}}}}))denied();
+      return parse({action:"by_question",...pick(["batchId","no","part","offset","limit","expectedRevision"])});
+    }
     case "list_session_facts":
     case "get_collection_status":{
       if(studentId)denied();
       const ids=await sessions(raw.sessionIds??(raw.sessionId?[raw.sessionId]:undefined));
       if(!ids?.length)denied();
-      return op==="get_collection_status"?parse({sessionIds:ids}):parse({sessionId:ids[0],...pick(["kind","limit","cursor"])});
+      return op==="get_collection_status"?parse({sessionIds:ids,...pick(["includeContactBackground"])}):parse({sessionId:ids[0],...pick(["kind","limit","cursor"])});
     }
     case "b5_class_overview":
     case "list_due_commitments":

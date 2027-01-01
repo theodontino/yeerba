@@ -60,7 +60,7 @@ async function resolve(plan:Plan){
         tools:preset.tools.filter(op=>(plan.sessionId || !["get_lesson_context","prepare_lesson","plan_lesson"].includes(op)) &&
           (!plan.studentId||!op.startsWith("get_research_"))&&op!=="get_checkpoint"&&(!plan.sessionId||op!=="resolve_report_selection")&&
           (plan.sessionId||op!=="get_session_shortlist")&&
-          (!plan.studentId||!["get_transcript_workspace","list_session_facts","get_collection_status","b5_class_overview","list_due_commitments","get_feedback_items","get_session_shortlist"].includes(op))),
+          (!plan.studentId||!["grade_papers","get_transcript_workspace","list_session_facts","get_collection_status","b5_class_overview","list_due_commitments","get_feedback_items","get_session_shortlist"].includes(op))),
       };
     });
   });
@@ -88,7 +88,8 @@ const inputs:Record<string,string>={
   get_session_shortlist:"目标课次自动绑定。",
   prepare_lesson:"semesterGoal、focusTags、coveredPrerequisites、excludedKnowledgeTags、targetCount、minutes。",
   plan_lesson:"仅 preview。brief 放 semesterGoal、focusTags、coveredPrerequisites、excludedKnowledgeTags、targetCount，顶层可传 revision、minutes、walkMinutes、carryMinutes、edits、add。",
-  get_collection_status:"按当前课次核查。",
+  get_collection_status:"按当前课次核查。sheetBatches 提供共享批次 ID，准备反馈时可加 includeContactBackground:true 查近期出勤和托付。",
+  grade_papers:"只读 by_question：限当前课堂共享批次，传 batchId 和 no，可传 part、offset、limit、expectedRevision。",
   list_plans:"当前范围内查询计划，可传 limit。",
   get_feedback_items:"planId，可选 itemIds，仅限当前课次独立计划。",
   list_due_commitments:"through 必填，格式 YYYY-MM-DD。",
