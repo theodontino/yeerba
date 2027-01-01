@@ -10,7 +10,9 @@ const scope={
   semesterId:id,classId:id,studentId:id.optional(),sessionId:id.optional(),
 };
 export const skillOps=[
-  z.strictObject({operation:z.literal("list_teaching_skills"),directoryOnly:z.boolean().optional()}),
+  z.strictObject({operation:z.literal("list_teaching_skills"),directoryOnly:z.boolean().optional(),
+    routine:z.enum(["prepare","finish","feedback","tutor","research"]).optional(),
+    sessionIds:z.array(id).min(1).max(20).optional(),topic:id.optional()}),
   z.strictObject({operation:z.literal("compose_teaching_skills"),...scope}),
   z.strictObject({operation:z.literal("start_skill_run"),...scope,goal:text,requestKey}),
   z.strictObject({operation:z.literal("get_skill_run"),runId:id}),
@@ -31,7 +33,7 @@ export type SkillRunSummary=SkillScope & {
 export const skillCatalog=skillOps.map(schema=>{
   const name=schema.shape.operation.value;
   const effect={
-    list_teaching_skills:"Discover current teaching presets and enabled, explicitly shared teacher workflows.",
+    list_teaching_skills:"Read handoff and routines. Choose routine with optional sessionIds or fetch one listed topic. No writes.",
     compose_teaching_skills:"Resolve an ordered composition and scope without starting a run.",
     start_skill_run:"Start a version-pinned skill run. Not approval or delegated write authority.",
     get_skill_run:"Read progress and current instructions. No access to teacher review notes.",

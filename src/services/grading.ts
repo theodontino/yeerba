@@ -150,6 +150,10 @@ function desk(c:Context):SheetDesk{
   };
   return {...title(c.row),sessionId:c.row.sessionId,key,students,pages,roster:c.roster,layout:c.layout,progress};
 }
+// Use the same roster and duplicate-page rules as the grading desk, without returning names or marks.
+export async function sharedSheetProgress(db:Client,id:string){
+  return desk(await context(db,id,true)).progress;
+}
 export async function sheetDesk(db:Client,id:string){
   const c=await context(db,id);
   return {...desk(c),reviewInfo:await readReview(db,c.row)};

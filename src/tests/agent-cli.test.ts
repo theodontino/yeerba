@@ -263,3 +263,15 @@ test("grouped discovery offers small task-specific catalogs and preserves existi
   const [restricted]=await exchange([invoke("student_track_catalog",{task:"grading"})],true,"synthetic");
   expect(names(restricted)).not.toContain("grade_papers");
 });
+
+test("reuses the existing MCP skills tool for routines and reference lookups",async()=>{
+  const before=seen.length;
+  await exchange([
+    invoke("student_track_skills",{routine:"finish",sessionIds:["test-s1"]}),
+    invoke("student_track_skills",{topic:"step"}),
+  ]);
+  expect(seen.slice(before).map(v=>v.body)).toEqual([
+    {operation:"list_teaching_skills",routine:"finish",sessionIds:["test-s1"]},
+    {operation:"list_teaching_skills",topic:"step"},
+  ]);
+});

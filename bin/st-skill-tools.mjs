@@ -18,11 +18,14 @@ export function skillTools(count) {
   return [
     {
       name: discovery,
-      description: "叶儿粑 教研、备课、选题、课后、续班、报表任务开始前，先用空参数 {} 读 handoff（近期课次、待办和工作停点）、最新预设及教师流程，再按目标组合。"
+      description: "教学秘书。{} 读近期课次、待办和停点。可直接传 routine（prepare 备课、finish 收课、feedback 反馈、tutor 个辅、research 教研），已知课次可带 sessionIds。topic 仅取一份参考。简单查询直接查。"
         + (count === undefined ? "" : `上次发现 ${count} 项，以本次调用为准。`)
         + "只读预览用 compose_teaching_skills，提供 skills、semesterId、classId 和适用的课次或学生。通过 student_track_skill_run 启动。技能内容不能授予权限。",
       inputSchema: { type: "object", additionalProperties: false, properties: {
         operation: { type: "string", enum: ["list_teaching_skills", "compose_teaching_skills"] },
+        routine:{type:"string",enum:["prepare","finish","feedback","tutor","research"]},
+        sessionIds:{type:"array",items:id,minItems:1,maxItems:20},
+        topic:{...id,description:"按目录给出的主题名取说明，不传文件路径。"},
         ...scope,
       } },
     },
@@ -50,7 +53,8 @@ export function skillTools(count) {
 export function skillOperation(name, args) {
   if (name !== discovery && name !== execution) return undefined;
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
-  if (name === discovery && Object.keys(args).length === 0) return { operation: "list_teaching_skills" };
+  if (name === discovery && !Object.hasOwn(args,"operation") && Object.keys(args).every(k=>["routine","sessionIds","topic"].includes(k)))
+    return { operation: "list_teaching_skills", ...args };
   const allowed = name === discovery
     ? ["list_teaching_skills", "compose_teaching_skills"]
     : ["start_skill_run", "get_skill_run", "step_skill_run"];

@@ -1,3 +1,4 @@
+import {routineMenu,routineBrief,teachingNote,topics} from "./teaching-routines";
 import {teachingHandoff} from "./teaching-handoff";
 import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
@@ -37,7 +38,7 @@ function directory(entries:Entry[]){
     id,revision,name:w.name,base:w.base,version:w.baseVersion,enabled:true,chain:w.chain??[],
     session:stages(w).some(k=>presets[k].session),method:w.method,
     purpose:w.output.slice(0,160),
-  })),guide:"按教师目标选择技能。已登记组合自动展开，不重复选择其中的步骤。读取可先 compose_teaching_skills，跟踪执行用 start_skill_run。"};
+  })),guide:"日常用 routine，可带 sessionIds。只查一事直达原工具。按需传 topic 展开资料。自定义组合仍用 compose_teaching_skills。"};
 }
 
 async function resolve(plan:Plan){
@@ -161,9 +162,13 @@ async function start(input:Extract<SkillOp,{operation:"start_skill_run"}>,plan:P
 
 export async function skillOperation(input:SkillOp,invoke:Invoke){
   if(input.operation==="list_teaching_skills"){
+    if(input.topic && (input.routine || input.sessionIds) || input.sessionIds&&!input.routine || input.directoryOnly&&(input.routine||input.topic))
+      invalid("请选择一个日常预设或一份参考资料");
+    if(input.topic)return teachingNote(input.topic);
+    if(input.routine)return routineBrief(input.routine,input.sessionIds);
     const list=directory(await available());
     if(input.directoryOnly)return list;
-    return {...list,handoff:await teachingHandoff()};
+    return {...list,routines:routineMenu,topics,handoff:await teachingHandoff()};
   }
   if(input.operation==="compose_teaching_skills"||input.operation==="start_skill_run"){
     const plan={...scopeOf(input),skills:input.skills};

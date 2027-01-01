@@ -312,3 +312,9 @@ grade_papers page 指定 no 时只返回该道题的作答框和共框说明，�
 按上海日期用 `save_checkpoint` 在 `prep:YYYY-MM-DD` 保存当天的 `snapshot.expectedLessons`。每一项包含班级 `classId`、讲次 `lessonNumber`，可另给 `start`（HH:mm）、`minutes`、`needsCards`。先用 `get_checkpoint` 核对最新修订，合并已知安排后提交完整列表；取消所有安排时保存空列表。不会创建课次、发卡、登记考勤。显式 `student_track_skills({})` 的 `handoff.preparation` 对照未来一周的安排与实际课次，只报告可见的共享卡。
 
 无反馈计划也能按一节课用 `get_collection_status` 的 `includeContactBackground:true` 取在读名单、近期出勤和托付。仅为家校反馈读取。课后复核和课后助教的班课 Skill 允许 `grade_papers` 的 `by_question`，限本课已共享批次，不能经此途径判分写入、跨班读取或从单人范围拉整班。
+
+### 教学秘书和预设
+
+用原有 `student_track_skills`。空参数看交接、五个预设和参考目录。已知任务可直接传 `routine`，按需加 `sessionIds`，无需先开运行记录。prepare 准备一节课，finish 结束一节课，feedback 课后反馈，tutor 个辅接班，research 阶段教研。带课次时按班返回可见材料计数和必要摘要；未带课次时给出近期交接。不要求按固定顺序执行，不能代替行动授权。
+
+例如 `{"routine":"prepare","sessionIds":["example-session"]}`。同版卡先复用。收课不自动写反馈，家校只交草稿。交付时记录实际成果，不推断已发送。细节用 `{"topic":"cards"}` 等目录内主题单独读取，不能传本机路径。旧宿主可走 `student_track_call`，request 使用 `operation:"list_teaching_skills"` 和相同参数。已有组合、范围和接续操作保留。

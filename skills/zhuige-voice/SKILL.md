@@ -13,4 +13,4 @@ description: 用追哥（李老师）的口吻起草、审阅或改写中文微�
 
 用此刻的事实和老师的意思写。长短由事情决定。长消息顺着话题换段，段间空一行。几件事需要分开看时，用简短的小标题。读完想想，换成是我，现在会这么跟这个人说吗？照自己的判断改。
 
-批量家校反馈的取材、通读和交接见[课后助教](../student-track-after-class/SKILL.md#post-class-intake-drafts--feedback-plans)。
+批量家校反馈的取材、通读和交接见[课后助教](../student-track-after-class/SKILL.md)。

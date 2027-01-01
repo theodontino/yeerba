@@ -161,3 +161,28 @@ it("carries an announced lesson across sessions without creating it or reviving 
     await prisma.agentCheckpoint.deleteMany({where:{jobId,requestKey:{startsWith:"test-day-"}}});
   }
 });
+
+it("offers five optional teaching briefs without starting runs or loading entire manuals",async()=>{
+  await seed();
+  const directory=await call({operation:"list_teaching_skills"});
+  expect(directory.routines.map((r:{routine:string})=>r.routine)).toEqual(["prepare","finish","feedback","tutor","research"]);
+  expect(directory).not.toHaveProperty("guideText");
+  const session=await prisma.classSession.create({data:{...scope,lessonNumber:1,semesterNumber:1,date:"2026-12-06",code:"test-brief-"+id}});
+  for(const {routine} of directory.routines){
+    const brief=await call({operation:"list_teaching_skills",routine,sessionIds:[session.id,session.id]});
+    expect(brief.mode).toBe("read_only");
+    expect(brief.classes).toHaveLength(1);
+    expect(brief.classes[0]).toMatchObject({...scope,sessionId:session.id,cards:[]});
+    expect(brief).not.toHaveProperty("steps");
+    expect(brief.guide).not.toContain("Optional MCP Shortcut Setup");
+  }
+  expect(await prisma.teachingSkillRun.count({where:scope})).toBe(0);
+  for(const topic of directory.topics){
+    const note=await call({operation:"list_teaching_skills",topic});
+    expect(note.guide.length).toBeGreaterThan(50);
+    expect(note).not.toHaveProperty("handoff");
+  }
+  await expect(call({operation:"list_teaching_skills",topic:"../../.env"})).rejects.toMatchObject({status:400});
+  await expect(call({operation:"list_teaching_skills",routine:"prepare",sessionIds:["test-missing"]})).rejects.toMatchObject({status:404});
+  await expect(call({operation:"list_teaching_skills",routine:"feedback",topic:"setup"})).rejects.toMatchObject({status:400});
+});

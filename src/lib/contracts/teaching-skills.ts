@@ -19,7 +19,7 @@ export const presets:Record<SkillId,Preset> = {
   "st-lesson-prep":{
     name:"智能备课",input:"教学重点、已学范围、时间预算与巡堂时长",
     steps:"实际用题后核对版本与 pendingAdvice，按教师常设委托单独交回新增建议并读回，明确只读除外。按本班上次课和现有教材做取舍。未排下讲用目标讲次取教研摘要，已排课再预览。备课时同步检查分班答题卡、讲义版本及判分依据。核对版本和先备，区分进门诊断与出门检测，再用真实预览检验时间与替代题。",
-    output:"按班级接续实际进度，安排讲练与独立复测，排课后可预览",gate:"只允许预览，保存、批准及导出须另行确认。",
+    output:"按班级接续实际进度，安排讲练与独立复测，排课后可预览",gate:"受控步骤只做预览。发卡与打印走已有授权入口，教师定稿独立。",
     tools:["get_research_context","get_transcript_workspace","get_question_matrix","get_question_collection","compare_question_budget","get_teaching_outline","get_lesson_context","query_questions","get_question_detail","prepare_lesson","plan_lesson"],session:false,version:"1.0.0",
   },
   "st-question-bank":{
@@ -53,9 +53,9 @@ export const presets:Record<SkillId,Preset> = {
     tools:["get_student_profile_analytics","get_question_matrix","list_session_facts","list_commitments","get_question_collection","get_question_detail"],session:false,version:"1.0.0",
   },
   "student-track-after-class":{
-    name:"完整课后助教",input:"目标课次、已授权材料来源、反馈要求",
+    name:"班课反馈与交接",input:"目标课次、已授权材料来源、反馈要求",
     steps:"检查采集与名单，提出归档和反馈方案。逐项核对版本，保留教师修改，出现歧义时暂停受影响对象。",
-    output:"材料清单、反馈候选和交接事项",gate:"每项正式操作须另行授权。禁止实际发送。",
+    output:"材料清单、反馈候选和交接事项",gate:"按既有委托交接草稿，不代批、不发送。",
     tools:["get_collection_status","grade_papers","list_session_facts","list_plans","get_feedback_items","get_checkpoint"],session:true,version:"1",
   },
 };
