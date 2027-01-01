@@ -212,6 +212,11 @@ export async function getStepSessionBundle(
           },
         },
       },
+      events: {
+        where: { stepBridgeSessionId: { not: null } },
+        select: { id: true, description: true, student: { select: { name: true } } },
+        orderBy: { createdAt: "asc" },
+      },
       cardAssignments: { orderBy: { assignedAt: "asc" } },
       stepElementEncounters: {
         where: { deletedAt: null },

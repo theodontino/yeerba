@@ -1,3 +1,4 @@
+import { previousLesson } from "./previous-lesson";
 import { currentPolicy } from "./evaluation/teaching-decisions";
 import { ApiError } from "@/lib/api-errors";
 import { readTranscriptFacts } from "@/lib/classroom-transcript";
@@ -304,6 +305,7 @@ export async function getLessonContext(input: LessonContextInput) {
     schoolProgress: options.schoolProgress,
     materials,
     lastTaught,
+    previousLesson: await previousLesson(scope, { before: session.date }),
     recent,
     recentTruncated: history.length > 100,
     origin: {

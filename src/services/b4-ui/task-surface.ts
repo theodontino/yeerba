@@ -1,11 +1,13 @@
 import type {PrismaClient} from "@/generated/prisma/client";
+import {storedReview} from "../sheet-review";
 import {afterClassOps} from "@/lib/contracts/after-class-ops";
 
 const schema = afterClassOps.find(op => op.shape.operation.value === "save_checkpoint")!;
 function decode(value:string) {
   try {
     const result = schema.parse({operation:"save_checkpoint",jobId:"read",requestKey:"read",expectedRevision:0,snapshot:JSON.parse(value)});
-    return result.operation === "save_checkpoint" ? result.snapshot : null;
+    const review=storedReview.safeParse(JSON.parse(value).sheetReview);
+    return result.operation === "save_checkpoint" ? {...result.snapshot,sheetReview:review.success?review.data:undefined} : null;
   } catch { return null; }
 }
 

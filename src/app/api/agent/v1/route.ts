@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
       if(!context.client||Number(request.headers.get("content-length"))>129*1024*1024)
         throw new ApiError("材料交接参数无效",400,"invalid_request",false);
       const form=await request.formData();
-      if(form.get("kind")==="answer-sheets"){
+      if(form.get("kind")==="answer-sheets"||form.get("kind")==="sheet-report"){
         const resource=await deliverAnswerFile(prisma,form,true);
         return NextResponse.json({operation:"grade_papers",state:"completed",resource,next:["grade_papers"]},{headers:noStore});
       }

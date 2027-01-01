@@ -45,6 +45,7 @@ export interface ResponseLayersView {
 }
 
 export interface MatrixCell extends ResponseLayersView {
+  sheet?:{no:number;classModes:(keyof typeof import("@/lib/contracts/grading").modeLabel)[]};
   responseId: string | null;
   questionId: string;
   questionVersionId: string | null;
@@ -85,7 +86,7 @@ export interface MatrixColumn {
     pageStart: number | null;
     pageEnd: number | null;
   }>;
-  questionStats: {
+  questionStats: Partial<MatrixGrading> & {
     submittedCount: number;
     assignedCount: number;
     independentCorrectCount: number;
@@ -95,7 +96,9 @@ export interface MatrixColumn {
   };
 }
 
-export interface MatrixSummary {
+// Older saved selections predate the separate grading summary.
+type MatrixGrading = import("@/services/question-matrix-service").MatrixGrading;
+export interface MatrixSummary extends Partial<MatrixGrading> {
   unknownCount: number;
   ungradedCount: number;
   studentCount: number;

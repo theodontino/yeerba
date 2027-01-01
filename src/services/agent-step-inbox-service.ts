@@ -34,7 +34,8 @@ export async function runAgentStepInboxOperation(input: AgentStepInboxOperation)
       return {
         state: "completed" as const,
         resource: { kind: "step_usb_ingest" as const, ...result },
-        next: ["list_step_inbox_sessions", "get_step_session_bundle", "list_drafts"],
+        next: ["list_step_inbox_sessions", "get_step_session_bundle", "list_session_facts",
+          ...(result.sessions.some((s) => s.transferStatus === "received_pending_action") ? ["list_drafts"] : [])],
       };
     }
     case "step_usb_push_preset": {
@@ -61,7 +62,8 @@ export async function runAgentStepInboxOperation(input: AgentStepInboxOperation)
       return {
         state: "completed" as const,
         resource: { kind: "step_session_bundle" as const, bundle },
-        next: ["get_draft", "list_session_recordings", "process_session_recording"],
+        next: ["list_session_facts", ...(bundle.stepBridgeTransfers.some((t) => t.draft?.status === "pending") ? ["get_draft"] : []),
+          "list_session_recordings", "process_session_recording"],
       };
     }
   }

@@ -38,6 +38,7 @@ import { isAssignedResponse, isSubmittedResponse } from "@/lib/question-bank/cla
 import { prisma } from "@/lib/prisma";
 import {
   buildQuestionResponseMatrix,
+  columnStats,
   computeMatrixSummary,
   type QuestionResponseMatrixResult,
 } from "@/services/question-matrix-service";
@@ -1045,14 +1046,7 @@ export async function buildStampedQuestionMatrixReport(
     summary = computeMatrixSummary(rows, qIds);
     columns = columns.map((col) => {
       const colSummary = computeMatrixSummary(rows, [col.questionId]);
-      return { ...col, questionStats: {
-        submittedCount: colSummary.submittedCount,
-        assignedCount: colSummary.assignedCount,
-        independentCorrectCount: colSummary.independentCorrectCount,
-        independentCorrectRateBySubmitted: colSummary.independentCorrectRateBySubmitted,
-        independentCorrectRateByAssigned: colSummary.independentCorrectRateByAssigned,
-        classificationCounts: colSummary.classificationCounts,
-      } };
+      return { ...col, questionStats: columnStats(colSummary) };
     });
   }
 

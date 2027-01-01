@@ -2,6 +2,7 @@ import { AgentOperationSchema, type AgentOperation } from "@/lib/agent-operation
 import type { SkillScope } from "@/lib/contracts/skill-runs";
 import { presets, type SkillId, type Workflow } from "@/lib/contracts/teaching-skills";
 import { prisma } from "@/lib/prisma";
+import { previousLesson } from "./previous-lesson";
 import { ApiError } from "@/lib/api-errors";
 
 function denied():never {
@@ -59,7 +60,26 @@ export async function scopedRequest(scope:SkillScope,base:SkillId,raw:Record<str
     return ids;
   };
   const pick=(keys:string[])=>Object.fromEntries(keys.filter(k=>raw[k]!==undefined).map(k=>[k,raw[k]]));
+  // Planning has a different time boundary from reviewing the session itself.
+  // Never let an ID override the class or select the target's own answers.
+  const priorSession = async () => {
+    const id=raw.previousSessionId;
+    if(typeof id!=="string"||raw.sessionIds!==undefined||raw.sessionId!==undefined||student)denied();
+    if(!sessionId){
+      if(!await prisma.classSession.count({where:{id,semesterId,classId,type:"REGULAR"}}))denied();
+    }else{
+      const target=await prisma.classSession.findFirst({where:{id:sessionId,classId,semesterId},select:{date:true}});
+      if(!target||(await previousLesson({semesterId,classId},{before:target.date}))?.sessionId!==id)denied();
+    }
+    return id;
+  };
   switch(op){
+    case "get_transcript_workspace":{
+      if(student)denied();
+      const id=base==="st-lesson-prep" ? await priorSession() : sessionId;
+      if(!id || raw.sessionIds!==undefined || (base==="st-class-review" && raw.previousSessionId!==undefined))denied();
+      return parse({sessionId:id,...pick(["draftId"])});
+    }
     case "get_research_context":
     case "get_research_dataset":{
       if(studentId)denied();
@@ -74,7 +94,8 @@ export async function scopedRequest(scope:SkillScope,base:SkillId,raw:Record<str
       const ids=await students(raw.studentIds??(student?[student]:undefined));
       if(op==="get_student_profile_analytics"&&ids?.length!==1)denied();
       return parse({...pick(["reportKind","dateFrom","dateTo","questionIds","classifications","questionVersionMode","denominatorMode"]),
-        semesterId,classIds:[classId],sessionIds:await sessions(raw.sessionIds),
+        ...(op==="get_question_matrix" ? pick(["evidence"]) : {}),
+        semesterId,classIds:[classId],sessionIds:base==="st-lesson-prep" ? [await priorSession()] : await sessions(raw.sessionIds),
         ...(op==="get_student_profile_analytics"?{studentId:ids?.[0],mode:"profile"}:{studentIds:ids})});
     }
     case "resolve_report_selection":return parse({selectionId:raw.selectionId});

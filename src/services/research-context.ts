@@ -1,3 +1,4 @@
+import {previousLesson} from "./previous-lesson";
 import type {ResearchInput} from "@/lib/contracts/research";
 import {prisma} from "@/lib/prisma";
 import {ApiError} from "@/lib/api-errors";
@@ -5,7 +6,7 @@ import {resolveSemester} from "./semester-service";
 import {selectionByQuestion} from "./shared-candidate-search";
 import {queryQuestions} from "./question-response-service";
 
-const fields=["independentCorrect","submitted","assigned","promptedCorrect","ungraded","missingOriginal","notAssigned","unknown","missing"];
+const fields=["independentCorrect","submitted","assigned","promptedCorrect","ungraded","missingOriginal","notAssigned","unknown","missing","graded","correct","independentGraded"];
 function counts(){return fields.map(()=>0)}
 type Fact={classification:string;submissionStatus:string;outcome:string;initialAnswerText:string|null;initialImageAssetId:string|null};
 function add(row:number[],f:Fact){
@@ -19,6 +20,11 @@ function add(row:number[],f:Fact){
   else if(f.classification==="independent_correct")row[0]++;
   else if(f.classification==="prompted_correct")row[3]++;
   else if(f.classification==="unknown")row[7]++;
+  if(f.outcome!=="ungraded"){
+    row[9]++;
+    if(f.outcome==="correct")row[10]++;
+    if(f.classification==="independent_correct"||f.classification==="independent_wrong")row[11]++;
+  }
   if(!f.initialAnswerText?.trim()&&!f.initialImageAssetId)row[5]++;
 }
 
@@ -73,7 +79,12 @@ async function classResearch(input:ResearchInput,semesterId:string,code:string,c
   const targeted=input.targetLesson!==undefined||!!input.topic;
   const target=targeted&&matching.length===1 ? matching[0]
     : !targeted||pending.length===1 ? pending[0] : undefined;
-  const base={classId,code,active:roster.length};
+  // A teacher can prepare an unbooked next lesson. Never invent a target or silently
+  // select a class from an ambiguous topic match.
+  const prior = input.operation==="get_research_context" && (target || !matching.length || !targeted)
+    ? await previousLesson({semesterId,classId},{asOf,before:target?.date,beforeNumber:target?undefined:input.targetLesson})
+    : undefined;
+  const base={classId,code,active:roster.length,previousLesson:prior};
   const ref=(s:Session)=>({id:s.id,lesson:s.lessonNumber,date:s.date,title:s.displayLabel});
   if(!target)return {...base,stage:"needs_target",candidates:(matching.length?matching:sessions).slice(-5).map(ref)};
   const before=sessions.filter(s=>s.date<target.date&&s.date<=asOf);
@@ -151,6 +162,6 @@ export async function researchContext(input:ResearchInput){
   const sessions=input.operation==="get_research_dataset"&&input.dataset==="sessions";
   return {semesterId:term.id,asOf,classes:data,
     totalColumns:fields,columns:[...(sessions?["lesson","date"]:["capability"]),...fields],
-    basis:"当前在读，目标日前且不晚于 asOf，最近有记录的常规课。每人每课每题末次作答，按实答版本。独立正确/已交，分母为0时未知。多标签可重叠，缺记录不推算未交。scheduled=仅排课，prepared=有教案检查点，均不证明已授课。asOf 按业务日，非历史快照。不自动顺延。考试按学期内最新确认修订，跨班仅供参考。",
+    basis:"当前在读，目标日前且不晚于 asOf，最近有记录的常规课。每人每课每题末次作答，按实答版本。答对率用 correct/graded，独立答对率用 independentCorrect/independentGraded，分母为 0 时未知。unknown 已判分但提示情况未知。多标签可重叠，缺记录不推算未交。scheduled=仅排课，prepared=有教案检查点，均不证明已授课。asOf 按业务日，非历史快照。不自动顺延。考试按学期内最新确认修订，跨班仅供参考。",
     ...(input.operation==="get_research_context"&&topic?{assets:await assets(topic,0,false)}:{})};
 }

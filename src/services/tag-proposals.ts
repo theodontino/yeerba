@@ -1,3 +1,6 @@
+import { inspectSharedTask, pendingAdvice, pendingTarget, readableVersions } from "./shared-candidate-search";
+import { canReadBank } from "./bank-search-entries";
+import { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
 import { redoxPatterns } from "@/lib/question-bank/annotation-terms";
 import { teacherTerms } from "./annotation-terms";
 import { saveReviewedLink } from "./question-links";
@@ -28,7 +31,7 @@ export function annotationGuide() {
       "递进与变式有方向。合讲和替代须结合课时、班级、测评用途另判，分钟估算交给 compare_question_budget。",
     ],
     workflow:
-      "find_annotation_terms 按维度检索已有标签，优先沿用原名。同一概念全批共用短名称，题目细节只放 evidence。read_annotation_batch 批量取当前题面。题间关系另用 submit_question_relations，questionId 是进阶题或变式，peerQuestionId 是基础题，须明确授权。默认只读，明确委托交回后才用 submit_annotation_candidates，只建待审项。操作权限以宿主目录为准。",
+      "find_annotation_terms 按维度检索已有标签，优先沿用原名。同一概念全批共用短名称，题目细节只放 evidence。read_annotation_batch 批量取当前题面。题间关系另用 submit_question_relations，questionId 是进阶题或变式，peerQuestionId 是基础题，仅交回助教建议。实际用题后按教师常设委托复核，读 pendingAdvice 去重，用 submit_annotation_candidates 交回新增依据，显式只读时不写。操作权限以宿主目录为准。",
   };
 }
 export async function readAnnotationBatch(raw: unknown) {
@@ -71,22 +74,33 @@ export async function readAnnotationBatch(raw: unknown) {
       },
     },
   });
-  return questionIds.map((questionId) => {
+  return Promise.all(questionIds.map(async (questionId) => {
     const q = rows.find((r) => r.id === questionId);
     const v = versions.find(
       (r) => r.id === q?.currentVersionId && r.questionId === questionId,
     );
-    if (!v) return { questionId, unavailable: true };
+    if (!v) {
+      const target=canReadBank()?await pendingTarget(prisma,questionId):undefined;
+      if(!target)return {questionId,unavailable:true};
+      // Reuse the masked, current-version view. Do not return raw draft assets.
+      const hit=await inspectSharedTask(target);
+      if(hit.questionId!==questionId || !hit.versionId)return {questionId,unavailable:true};
+      const o=hit.original;
+      return {questionId,versionId:hit.versionId,stemText:o.stem,optionsJson:JSON.stringify(o.options),
+        sharedStemText:o.sharedStem,answerText:o.answer,analysisText:o.analysis,
+        pendingAdvice:hit.pendingAdvice,origin:hit.origin,teacherPath:hit.teacherPath,needsVisualReview:hit.needsVisualReview};
+    }
     const { question, id, ...content } = v;
     return {
       ...content,
       versionId: id,
+      pendingAdvice:await pendingAdvice(prisma,id),
       analysisStatus: q?.analysisStatus,
       annotations: question.annotations
         .filter((a) => !a.questionVersionId || a.questionVersionId === id)
         .map((a) => [a.dimension, a.tag, a.targetPart, a.source]),
     };
-  });
+  }));
 }
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -140,6 +154,7 @@ async function store(
     peerVersionId?: string;
   }[],
 ) {
+  if(rows.some(r=>!permittedIntakeText(JSON.stringify([r.tag,r.part,r.evidence]))))throw new ServiceError("建议只引用题目，不含身份资料和学生作答",400);
   const batch = hash(rows.map((r) => r.id).sort());
   return prisma.$transaction(async (tx) => {
     const pins = rows.flatMap((r) =>
@@ -147,19 +162,9 @@ async function store(
         ? [{ questionId: r.peerQuestionId, versionId: r.peerVersionId }, r]
         : [r],
     );
-    const current = await tx.question.findMany({
-      where: { id: { in: pins.map((r) => r.questionId) }, reviewState:"recorded" },
-      select: { id: true, currentVersionId: true },
-    });
-    if (
-      pins.some(
-        (r) =>
-          !current.some(
-            (q) => q.id === r.questionId && q.currentVersionId === r.versionId,
-          ),
-      )
-    )
-      throw new ServiceError("题目已更新，请重新读取后再提交", 409);
+    const current=await readableVersions(tx,pins.map(r=>r.questionId));
+    if(pins.some(r=>current.get(r.questionId)!==r.versionId))
+      throw new ServiceError("题目已更新或不可见，请重新读取后再提交", 409);
     const existing = await tx.questionTagProposal.findMany({
       where: { id: { in: rows.map((r) => r.id) } },
       select: { id: true, status: true, batch: true },

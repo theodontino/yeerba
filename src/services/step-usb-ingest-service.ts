@@ -209,6 +209,12 @@ export async function ingestStepUsbBundleDir(
 
     if (fs.existsSync(resultPath)) {
       const parsedResult = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+      if (!entry.files.some((file) => path.resolve(bundleDir, file.relativePath) === resultPath)
+        || parsedResult.stepSessionId !== entry.sessionId
+        || (entry.classCode && entry.classCode !== parsedResult.class?.code)
+        || (options.targetSessionId && options.targetSessionId !== parsedResult.session?.id)) {
+        throw new ServiceError("USB 课堂结果与校验清单或目标课次不一致", 409);
+      }
       transferId = String(parsedResult.transferId ?? transferId);
       revision = Number(parsedResult.revision ?? 1);
       stSessionId = String(parsedResult.session?.id ?? stSessionId ?? "") || null;
@@ -217,8 +223,8 @@ export async function ingestStepUsbBundleDir(
       if (receipt.status === "needs_attention") {
         addConflict("classroom_result_needs_attention", transferId, receipt.resultCode ?? "课堂结果待核验");
       }
-      await db.stepBridgeTransfer.updateMany({
-        where: { direction: "from_step", transferId, revision },
+      if (receipt.status !== "needs_attention") await db.stepBridgeTransfer.updateMany({
+        where: { direction: "from_step", transferId, revision, bundleSha256: null },
         data: { channel: "android_usb", bundleSha256 },
       });
     } else if (!stSessionId && entry.classCode) {

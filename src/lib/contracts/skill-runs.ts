@@ -10,7 +10,7 @@ const scope={
   semesterId:id,classId:id,studentId:id.optional(),sessionId:id.optional(),
 };
 export const skillOps=[
-  z.strictObject({operation:z.literal("list_teaching_skills")}),
+  z.strictObject({operation:z.literal("list_teaching_skills"),directoryOnly:z.boolean().optional()}),
   z.strictObject({operation:z.literal("compose_teaching_skills"),...scope}),
   z.strictObject({operation:z.literal("start_skill_run"),...scope,goal:text,requestKey}),
   z.strictObject({operation:z.literal("get_skill_run"),runId:id}),

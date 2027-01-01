@@ -129,6 +129,7 @@ export function useReviewWorkspace(workflow: AiWorkflowController, initialDraftI
   }
 
   async function handleAction(draftId: string, action: "confirm" | "reject") {
+    const keepingValues = action === "reject" && drafts.some((d) => d.id === draftId && d.reviewResult?.stepConflicts);
     setProcessingId(draftId);
     setActionMessage(null);
     workflow.start(action === "confirm" ? "确认课堂草案" : "放弃课堂草案", "正在检查草案状态…");
@@ -141,9 +142,9 @@ export function useReviewWorkspace(workflow: AiWorkflowController, initialDraftI
       });
       setActionMessage(data.warnings?.length
         ? { tone: "warning", text: data.warnings.join("；") }
-        : { tone: "success", text: action === "confirm" ? "草案已确认写入。" : "草案已放弃。" });
+        : { tone: "success", text: action === "confirm" ? "草案已确认写入。" : keepingValues ? "已保留原值，其余 STEP 记录不受影响。" : "草案已放弃。" });
       if (action === "confirm") workflow.transition("completed", "课堂草案已确认并写入正式档案。");
-      else workflow.cancel("课堂草案已放弃，未写入正式档案。");
+      else workflow.cancel(keepingValues ? "保留原有考勤与评分。" : "课堂草案已放弃，未写入正式档案。");
       setExpandedId(null);
       setEdits((current) => { const next = { ...current }; delete next[draftId]; return next; });
       if (focusedDraftId === draftId) setFocusedDraftId("");

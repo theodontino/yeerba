@@ -16,6 +16,6 @@ export const researchOps=[
 export type ResearchInput=z.infer<typeof researchOps[number]>;
 export const researchCatalog=researchOps.map(schema=>({
   name:schema.shape.operation.value,input:z.toJSONSchema(schema,{io:"input"}).properties,
-  effect:schema===researchOps[0]?"课前教研首选。一次读取目标课、证据截止、班级能力、缺失与题库索引。":"紧凑研究数据，按能力、课次或题库分页，宿主自行绘图。",
+  effect:schema===researchOps[0]?"课前教研首选。未排课可传 targetLesson，按班查看 previousLesson。区分已判分、独立完成与未知。":"紧凑研究数据，按能力、课次或题库分页，宿主自行绘图。",
   next:["get_question_matrix","get_question_detail"]
 }));

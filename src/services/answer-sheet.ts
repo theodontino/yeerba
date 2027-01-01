@@ -46,7 +46,7 @@ function qr(value:string){
   for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(code.isDark(y,x))path+="M"+x+" "+y+"h1v1h-1z";
   return '<svg x="813" y="58" width="172" height="172" viewBox="-4 -4 '+(n+8)+' '+(n+8)+'"><path d="'+path+'"/></svg>';
 }
-export function drawCard(batch:{paperId?:string;code:string;title:string;className:string},card:Card,page:Box[],number:number,total:number){
+export function drawCard(batch:{paperId?:string;code:string;title:string;className:string},card:Card,page:Box[],number:number,total:number,titles:string[]=[]){
   const parts=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 1485" font-family="PingFang SC, Noto Sans CJK SC, sans-serif">',
     '<rect fill="#fff" width="1050" height="1485"/>'];
   const text=(x:number,y:number,s:string,size=19,bold=false)=>parts.push('<text x="'+x+'" y="'+y+'" font-size="'+size+'" font-weight="'+(bold?700:400)+'">'+s+'</text>');
@@ -66,6 +66,12 @@ export function drawCard(batch:{paperId?:string;code:string;title:string;classNa
     parts.push('<rect x="74" y="'+y+'" width="902" height="'+b.height+'" rx="6" fill="white" stroke="#565b60" stroke-width="1.6"/>');
     text(91,y+34,String(b.no).padStart(2,"0"),24,true);text(91,y+60,b.points+" 分",16);
     parts.push('<path d="M161 '+y+'v'+b.height+'" stroke="#94999f"/>');
+    const label=titles[b.no-1];
+    if(label){
+      const room=b.partPoints.length?Math.max(0,41-b.partPoints.length*7):32;
+      if(b.options||room>2)text(b.options?608:954-Math.min(label.length,room)*18,y+(b.options?49:26),
+        clip(label,b.options?14:room),b.options?22:16,true);
+    }
     if(b.options){
       for(let i=0;i<b.options;i++){
         const p=bubble(b,i);
@@ -83,8 +89,8 @@ export function drawCard(batch:{paperId?:string;code:string;title:string;classNa
   parts.push("</svg>");
   return parts.join("");
 }
-export function renderCards(batch:{code:string;title:string;className:string},cards:Card[],layout:Layout){
+export function renderCards(batch:{code:string;title:string;className:string},cards:Card[],layout:Layout,titles:string[]=[]){
   if(!cards.length||cards.length*layout.length>400)throw new ServiceError("一次最多生成 400 页，请分组下载",400);
-  const sheets=cards.flatMap(card=>layout.map((boxes,i)=>drawCard(batch,card,boxes,i+1,layout.length)));
+  const sheets=cards.flatMap(card=>layout.map((boxes,i)=>drawCard(batch,card,boxes,i+1,layout.length,titles)));
   return renderDocumentFile({mode:"sheets",sheets});
 }

@@ -1,3 +1,4 @@
+import { answerEvidence } from "./agent-evidence";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { decodeBase64Strict } from "@/lib/question-bank/route-helpers";
@@ -411,8 +412,11 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       }
 
       case "get_question_matrix": {
-        const { operation: _op, ...params } = input;
-        const matrix = await buildQuestionResponseMatrix(params);
+        const { evidence } = input;
+        if (evidence && (!input.classIds?.length || !input.sessionIds?.length))
+          throw new ServiceError("单份作答请同时指定原班级和课次。", 400);
+        const matrix = await buildQuestionResponseMatrix(input);
+        if (evidence) return completed(input.operation, await answerEvidence(matrix, evidence), ["get_question_matrix"]);
         return completed(input.operation, matrix, ["create_report_selection", "get_question_detail"]);
       }
 

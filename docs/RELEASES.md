@@ -6,8 +6,8 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Yeerba | 1.0.0-beta.7 | 私有源码测试版，仅支持 macOS。助教自主收题和交回反馈草稿，出卷只提供 PDF。延续 beta.6 数据及 STEP、WCG 契约。 |
-| WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 叶儿粑 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
+| Yeerba | 1.0.0-beta.8 | 私有源码测试版，仅支持 macOS。接班、备课发卡、同题复核、反馈草稿。延续 beta.7 数据及 STEP、WCG 契约。 |
+| WCG（WeComCatch GUI） | 0.9.0-beta.9 | 本机配套测试版；与 叶儿粑 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
 | STEP | 0.3.2 | 当前对接版本（build 5）。iPhone 版可与 叶儿粑 进行实验性附近直连；Android 0.1.0-alpha.1 通过 STEP V1/V2 文件与 叶儿粑 协作，尚不支持附近直连。 |
 
 Yeerba 与 WCG 的正式业务交付仍以本地文件为主；在线耦合包含 WCG 用户显式刷新时调用 叶儿粑 的认证只读花名册 API，以及 beta.2 实验期由 叶儿粑 从 WCG 本机回环接口拉取教师已确认的学生照片候选。WCL（WeComCatch Legacy）只保留历史 OpenClaw 能力，不参与当前交付链。

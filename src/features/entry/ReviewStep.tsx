@@ -22,7 +22,7 @@ export default function ReviewStep({ workflow, initialDraftId }: { workflow: AiW
   const workspace = useReviewWorkspace(workflow, initialDraftId);
   return (
     <div className="entry-review-workspace">
-      <div className="entry-step-heading"><div><h2>复核中心</h2><p>核对系统生成的草案，只有确认后才会写入数据库。</p></div></div>
+      <div className="entry-step-heading"><div><h2>复核中心</h2><p>核对课堂草案和 STEP 冲突项。STEP 已归档的记录不会重复写入。</p></div></div>
       <FilterBar className="entry-review-filters">
         <div role="group" aria-label="草案状态">
           {FILTERS.map((filter) => <Button key={filter.value} uiSize="sm" variant={workspace.filterStatus === filter.value ? "primary" : "secondary"} onClick={() => workspace.setFilterStatus(filter.value)}>{filter.label}</Button>)}
@@ -40,8 +40,8 @@ export default function ReviewStep({ workflow, initialDraftId }: { workflow: AiW
             return (
               <article key={draft.id} className="entry-review-item">
                 <button type="button" className="entry-review-item__summary" aria-expanded={expanded} onClick={() => workspace.toggleDraft(draft)}>
-                  <span className="entry-review-item__copy"><strong>{draft.rawText}</strong><small>{new Date(draft.createdAt).toLocaleString("zh-CN")} · {draft.parsedResult.students.length} 名学生{draft.sessionCode ? ` · ${draft.sessionCode}` : ""}</small></span>
-                  <span className="entry-review-item__status">{draft.reviewResult?.is_valid ? <Badge tone="success">自审通过</Badge> : draft.reviewResult ? <Badge tone="warning">{draft.reviewResult.issues.length} 个问题 · {attentionCount} 人需关注</Badge> : <Badge>无自审结果</Badge>}<span>{expanded ? "收起" : "展开"}</span></span>
+                  <span className="entry-review-item__copy"><strong>{draft.reviewResult?.stepConflicts ? "STEP · 考勤与评分冲突" : draft.rawText}</strong><small>{new Date(draft.createdAt).toLocaleString("zh-CN")} · {draft.parsedResult.students.length} 名学生{draft.sessionCode ? ` · ${draft.sessionCode}` : ""}</small></span>
+                  <span className="entry-review-item__status">{draft.reviewResult?.stepConflicts ? <Badge tone="warning">{draft.reviewResult.stepConflicts.length} 人需核对</Badge> : draft.reviewResult?.is_valid ? <Badge tone="success">自审通过</Badge> : draft.reviewResult ? <Badge tone="warning">{draft.reviewResult.issues.length} 个问题 · {attentionCount} 人需关注</Badge> : <Badge>无自审结果</Badge>}<span>{expanded ? "收起" : "展开"}</span></span>
                 </button>
                 {expanded && <DraftReviewEditor
                   result={current}

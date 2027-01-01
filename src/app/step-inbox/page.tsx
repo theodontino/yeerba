@@ -57,6 +57,8 @@ type InboxSession = {
 
 type PullResult = {
   sessionsIngested: number;
+  archived: number;
+  pending: number;
   audioSegments: number;
   elementEncounters: number;
 };
@@ -94,6 +96,7 @@ type SessionBundle = {
   id: string;
   code: string;
   recordings: BundleRecording[];
+  events: Array<{ id: string; description: string; student: { name: string } }>;
   stepElementEncounters: ElementEncounter[];
 };
 
@@ -129,6 +132,9 @@ const transferStatusMap: Record<string, { label: string; cls: string }> = {
 };
 
 const recordingStatusMap: Record<string, { label: string; cls: string }> = {
+  review_pending: { label: "录音分析待核对", cls: "bg-amber-100 text-amber-800" },
+  transcribed: { label: "已转写", cls: "bg-sky-100 text-sky-800" },
+  completed: { label: "已完成", cls: "bg-teal-100 text-teal-800" },
   complete: { label: "完成", cls: "bg-teal-100 text-teal-800" },
   in_progress: { label: "传输中", cls: "bg-amber-100 text-amber-800" },
   partial: { label: "部分", cls: "bg-slate-100 text-slate-700" },
@@ -245,6 +251,14 @@ function SessionDetailPanel({ detail }: { detail: DetailEntry | undefined }) {
 
   return (
     <div className="space-y-4 py-1">
+      {bundle.events?.length > 0 && <section>
+        <h4 className="mb-2 text-xs font-semibold text-slate-500">已归档的 STEP 课堂记录 · {bundle.events.length} 条</h4>
+        <ul className="space-y-1.5">{bundle.events.map((event) => (
+          <li key={event.id} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm break-words">
+            <strong className="mr-2">{event.student.name}</strong>{event.description}
+          </li>
+        ))}</ul>
+      </section>}
       {/* 元素卡辅导时间轴 */}
       <div>
         <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -330,6 +344,7 @@ function SessionCard({
   onPushPreset: () => void;
 }) {
   const ts = session.latestTransfer;
+  const conflictsOnly = ts?.resultCode === "step_fact_conflicts";
   const rec = session.recording;
 
   const tsInfo = ts ? transferStatusMap[ts.status] ?? { label: ts.status, cls: "bg-slate-100 text-slate-700" } : null;
@@ -373,7 +388,7 @@ function SessionCard({
         {/* 课堂数据 */}
         <StatusPill
           label="课堂数据"
-          value={ts ? `${tsInfo!.label} · ${ts.studentCount} 人` : "未接收"}
+          value={ts ? `${conflictsOnly ? "有冲突待核对" : tsInfo!.label} · ${ts.studentCount} 人` : "未接收"}
           badgeCls={tsInfo?.cls}
         />
         {/* 课次录音 */}
@@ -394,22 +409,26 @@ function SessionCard({
         />
       </div>
 
+      {conflictsOnly && <p className="px-5 pb-3 text-sm text-amber-800">无冲突的记录已归档。请核对与已有考勤或评分不一致的项目。</p>}
+      {ts?.resultCode === "check_session_time" && <p className="px-5 pb-3 text-sm text-amber-800">请核对上课日期、名单和下课时间，本次未自动归档。</p>}
+      {ts?.resultCode === "protected_step_events" && <p className="px-5 pb-3 text-sm text-amber-800">新版与已修改或已用于评价的课堂记录不一致，保留了原记录。</p>}
+
       {/* Extra recording detail */}
       {rec && rec.totalBytes > 0 && (
         <div className="px-5 pb-2 text-xs text-slate-400">
           录音体积 {formatBytes(rec.totalBytes)}
-          {rec.transcriptDraftId && <span className="ml-2">· 转写草稿已生成</span>}
+          {rec.transcriptDraftId && <span className="ml-2">· {recInfo?.label}</span>}
         </div>
       )}
 
       {/* Actions */}
       <div className="flex flex-wrap gap-2 border-t border-slate-100 px-5 py-3">
-        {ts?.draftId && (
+        {ts?.draftId && ts.status === "received_pending_action" && ts.draftStatus === "pending" && (
           <Link
             href={`/review?draftId=${ts.draftId}`}
             className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-teal-800 transition-colors"
           >
-            进入复核入库
+            {conflictsOnly ? "核对冲突项" : "复核课堂记录"}
           </Link>
         )}
         <Link
@@ -566,9 +585,11 @@ export default function StepInboxPage() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error ?? data?.message ?? `HTTP ${res.status}`);
-      const pulledSessions: Array<{ audioSegmentsIngested?: number; encountersIngested?: number }> = data?.sessions ?? [];
+      const pulledSessions: Array<{ transferStatus?: string; audioSegmentsIngested?: number; encountersIngested?: number }> = data?.sessions ?? [];
       const result: PullResult = {
         sessionsIngested: data?.sessionCount ?? pulledSessions.length,
+        archived: pulledSessions.filter((s) => s.transferStatus === "committed").length,
+        pending: pulledSessions.filter((s) => s.transferStatus === "received_pending_action").length,
         audioSegments: pulledSessions.reduce((acc, s) => acc + (s.audioSegmentsIngested ?? 0), 0),
         elementEncounters: pulledSessions.reduce((acc, s) => acc + (s.encountersIngested ?? 0), 0),
       };
@@ -595,7 +616,7 @@ export default function StepInboxPage() {
             STEP 课次接收台
           </h1>
           <p className="mt-1 text-sm text-slate-500 leading-relaxed">
-            按课次聚合 iOS 附近直连与 Android USB 回传的课堂数据、分段录音与元素卡记录
+            按 STEP 最终名单记考勤，默认计到课。手填完整评分、观察和备注直接归档，空白不计分。录音分析另行核对。
           </p>
         </div>
       </header>
@@ -659,7 +680,7 @@ export default function StepInboxPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors"
               >
                 <DownloadIcon className="h-4 w-4" />
-                {pulling ? "拉取中…" : "一键拉取并入库"}
+                {pulling ? "拉取中…" : "拉取并归档"}
               </button>
             </div>
           </div>
@@ -668,7 +689,8 @@ export default function StepInboxPage() {
           {pullResult && (
             <div className="mx-5 mb-4 rounded-lg bg-teal-50 border border-teal-200 px-4 py-3 text-sm text-teal-800">
               <span className="font-semibold">拉取完成：</span>
-              入库 {pullResult.sessionsIngested} 个课次 · 音频 {pullResult.audioSegments} 段 · 元素卡 {pullResult.elementEncounters} 条
+              收到 {pullResult.sessionsIngested} 个课次 · 已归档 {pullResult.archived} · 待核对 {pullResult.pending}
+              {pullResult.sessionsIngested > pullResult.archived + pullResult.pending && <> · 未入库 {pullResult.sessionsIngested - pullResult.archived - pullResult.pending}</>} · 音频 {pullResult.audioSegments} 段 · 元素卡 {pullResult.elementEncounters} 条
             </div>
           )}
           {pullError && (
@@ -748,7 +770,7 @@ export default function StepInboxPage() {
               </li>
               <li className="flex items-start gap-2">
                 <span className="mt-0.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
-                <span><strong>Android USB 回传</strong> — 通过 USB 连接 Android 设备，点击上方「一键拉取并入库」按钮</span>
+                <span><strong>Android USB 回传</strong> — 连接设备，点击上方「拉取并归档」</span>
               </li>
               <li className="flex items-start gap-2">
                 <span className="mt-0.5 inline-block h-1.5 w-1.5 rounded-full bg-violet-500 shrink-0" />

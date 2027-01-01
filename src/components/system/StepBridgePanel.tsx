@@ -142,7 +142,7 @@ export default function StepBridgePanel() {
       </StatusBanner> : latestInbound?.status === "needs_attention" ? <StatusBanner tone="warning">
         最近一节 STEP 课堂需要处理（{latestInbound.resultCode ?? "unknown"}）。
       </StatusBanner> : latestInbound?.status === "committed" ? <StatusBanner tone="success">
-        最近一节 STEP 课堂已确认写入：{latestInbound.session.displayLabel || `授课 #${latestInbound.session.lessonNumber ?? latestInbound.session.semesterNumber}`}。
+        最近一节 STEP 课堂已归档：{latestInbound.session.displayLabel || `授课 #${latestInbound.session.lessonNumber ?? latestInbound.session.semesterNumber}`}。
       </StatusBanner> : null}
       {status && (status.media.recordingsReady || status.media.recordingsReviewPending || status.media.recordingsFailed || status.media.pendingPhotos) ? <StatusBanner tone={status.media.recordingsFailed ? "warning" : "info"}>
         媒体待办：{status.media.recordingsReady} 份录音待处理，{status.media.recordingsReviewPending} 份录音分析待复核，{status.media.pendingPhotos} 张学生照片待复核
@@ -158,7 +158,7 @@ export default function StepBridgePanel() {
           </div>
         </article>
         <article className={`local-tool-card ${status?.receiveEnabled ? "is-available" : "is-warning"}`}>
-          <header><div className="local-tool-card__identity"><span aria-hidden="true">IN</span><div><h3>接收 STEP 课堂</h3><p>只在你明确打开时接收课堂事实、课次录音和新拍照片；教学信息与学生照片都要复核后采用。</p></div></div></header>
+          <header><div className="local-tool-card__identity"><span aria-hidden="true">IN</span><div><h3>接收 STEP 课堂</h3><p>开启后接收 STEP 回传。最终考勤、手填评分和课堂记录直接归档，冲突项单独核对。录音分析和照片另行确认。</p></div></div></header>
           <Button onClick={() => void control({ action: "set_receive", enabled: !status?.receiveEnabled })} disabled={!host?.paired || working}>{status?.receiveEnabled ? "停止接收" : "开始接收"}</Button>
         </article>
       </div>

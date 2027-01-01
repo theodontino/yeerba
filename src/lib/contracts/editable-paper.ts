@@ -77,6 +77,7 @@ export const itemRefs=(item:DraftItem)=>{
 };
 export type DraftIssue={itemId:string;warnings:string[];blockers:string[]};
 export type DraftView={
+  classroomPaperId?:string;
   draftId:string; revision:number; digest:string; shared:boolean; author:"agent"|"teacher";
   body:DraftBody; issues:DraftIssue[]; url:string; paperId:string|null;
   sources:Record<string,{version:number;locations:string[];stem:string;options:string[];answer:string;analysis:string;images:string[];answerImages:string[];difficulty?:string}>;

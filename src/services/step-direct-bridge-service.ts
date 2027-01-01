@@ -16,6 +16,8 @@ import {
   parseStepClassroomEnvelope,
   StepClassroomImportError,
 } from "@/services/step-classroom-import-service";
+import { archiveStepFacts, STEP_CONFLICTS } from "@/services/step-fact-archive";
+import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { ServiceError } from "@/services/service-error";
 import { isExplicitNoneMaterialSnapshot } from "@/services/common-material-service";
 
@@ -310,6 +312,9 @@ async function validateResultTarget(tx: BridgeTx, input: StepClassroomResultV1) 
     select: {
       id: true,
       code: true,
+      date: true,
+      type: true,
+      disabledMetrics: true,
       lessonNumber: true,
       semesterId: true,
       classId: true,
@@ -408,6 +413,7 @@ export async function receiveStepClassroomResult(
       return receiptFromTransfer(existing);
     }
     const session = await validateResultTarget(tx, input);
+    await assertSessionAvailable(session.id, tx);
     const recording = await tx.sessionRecording.findUnique({
       where: {
         sourceType_transferId_revision: {
@@ -441,10 +447,13 @@ export async function receiveStepClassroomResult(
     }
 
     const latest = await tx.stepBridgeTransfer.findFirst({
-      where: { direction: "from_step", stepSessionId: input.stepSessionId },
+      where: { direction: "from_step", stepSessionId: input.stepSessionId, draftId: { not: null } },
       orderBy: [{ revision: "desc" }, { createdAt: "desc" }],
       select: TRANSFER_SELECT,
     });
+    if (latest && latest.sessionId !== session.id) {
+      throw new StepClassroomImportError("STEP 课堂已经绑定其他课次", 409);
+    }
     if (latest && input.revision < latest.revision) {
       return createAttentionTransfer(tx, input, envelope.payload.students.length, "stale_revision");
     }
@@ -471,10 +480,20 @@ export async function receiveStepClassroomResult(
       if (target.name !== student.name) throw new StepClassroomImportError(`学号 ${student.studentId} 的姓名与叶儿粑花名册不一致`, 409);
     }
 
-    // Keep the complete deterministic STEP candidate in the draft. Assistant
-    // roster precedence is evaluated again at teacher confirmation time, so a
-    // roster draft that is later rejected cannot permanently erase STEP facts.
-    const parsedResult = createStepDeterministicResult(envelope.payload);
+    // Only a completed, date-matched device return can settle facts. Keep
+    // incomplete or mismatched deliveries in the existing review workflow.
+    const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" })
+      .format(new Date(envelope.payload.startedAt));
+    const direct = envelope.payload.students.length > 0 && day === session.date
+      && envelope.payload.completedAt !== null && Date.parse(envelope.payload.completedAt) >= Date.parse(envelope.payload.startedAt);
+    const parsedResult = createStepDeterministicResult(envelope.payload, { direct });
+    const archive = direct
+      ? await archiveStepFacts(tx, session, envelope.payload, input.revision, byBusinessId, parsedResult)
+      : null;
+    if (direct && !archive) {
+      return createAttentionTransfer(tx, input, envelope.payload.students.length, "protected_step_events");
+    }
+    const pending = !archive || Boolean(archive.review);
 
     if (latest?.draftId) {
       const latestDraft = await tx.draftRecord.findUnique({
@@ -485,7 +504,7 @@ export async function receiveStepClassroomResult(
         await tx.draftRecord.update({ where: { id: latest.draftId }, data: { status: "superseded" } });
         await tx.stepBridgeTransfer.update({
           where: { id: latest.id },
-          data: { status: "needs_attention", resultCode: "superseded_by_new_revision" },
+          data: { status: latest.committedAt ? "committed" : "needs_attention", resultCode: "superseded_by_new_revision" },
         });
       }
     }
@@ -493,9 +512,9 @@ export async function receiveStepClassroomResult(
     const draft = await tx.draftRecord.create({
       data: {
         rawText: envelope.dataText,
-        parsedResult: JSON.stringify(parsedResult),
-        reviewResult: null,
-        status: "pending",
+        parsedResult: JSON.stringify(archive?.result ?? parsedResult),
+        reviewResult: archive?.review ? JSON.stringify(archive.review) : null,
+        status: pending ? "pending" : "archived",
         kind: latest?.draftId ? "replacement" : "standard",
         supersedesDraftId: latest?.draftId ?? null,
         sessionCode: session.code,
@@ -513,7 +532,9 @@ export async function receiveStepClassroomResult(
         stepSessionId: input.stepSessionId,
         sessionId: session.id,
         draftId: draft.id,
-        status: "received_pending_action",
+        status: pending ? "received_pending_action" : "committed",
+        committedAt: archive ? new Date() : null,
+        resultCode: archive?.review ? STEP_CONFLICTS : direct ? null : "check_session_time",
         studentCount: envelope.payload.students.length,
       },
       select: TRANSFER_SELECT,

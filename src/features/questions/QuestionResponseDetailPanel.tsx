@@ -1,7 +1,36 @@
 "use client";
 
+import {useEffect,useState} from "react";
+import {modeLabel,type LessonReview} from "@/lib/contracts/grading";
 import { Badge, Card, StatusBanner } from "@/components/ui";
 import { CLASSIFICATION_META, type QuestionDetailResponseData } from "./types";
+
+interface SourceInfo {
+  code:string; no:number; box:number; sharedWith:number[]; reason:string;
+  parts?:number[]; guidance:LessonReview["guidance"];
+}
+function OriginalCard({id}:{id:string}){
+  const [source,set]=useState<SourceInfo|null>(null);
+  const url="/api/questions/grading?responseId="+encodeURIComponent(id);
+  useEffect(()=>{
+    const abort=new AbortController();
+    fetch(url,{signal:abort.signal,cache:"no-store"}).then(r=>r.ok?r.json():null).then(s=>{if(!abort.signal.aborted)set(s)}).catch(()=>{});
+    return ()=>abort.abort();
+  },[url]);
+  if(!source)return null;
+  return <section className="space-y-2 rounded-lg border border-[var(--color-border)] p-3">
+    <strong>{source.code} · 第 {source.no} 题原答</strong>
+    {!!source.sharedWith.length&&<p>第 {source.box} 框同时作答第 {[source.no,...source.sharedWith].sort((a,b)=>a-b).join("、")} 题，分开计分。</p>}
+    <a href={url+"&crop=1"} target="_blank" rel="noreferrer">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={url+"&crop=1"} alt={"第 "+source.no+" 题手写原答"} className="max-h-80 w-full object-contain"/>
+    </a>
+    <p>{source.reason}</p>
+    {source.parts&&<p>小问得分　{source.parts.join(" / ")}</p>}
+    {source.guidance.map((h,i)=><p key={i}><b>课堂{h.part} · {modeLabel[h.mode]}</b>　{h.evidence}</p>)}
+    {!!source.guidance.length&&<small>课堂要求单列，不推断个人是否独立完成。</small>}
+  </section>;
+}
 
 interface QuestionResponseDetailPanelProps {
   response: QuestionDetailResponseData;
@@ -46,6 +75,7 @@ export function QuestionResponseDetailPanel({ response }: QuestionResponseDetail
               {originalLayer.initialAnswerText ?? "（无文字记录）"}
             </span>
           </div>
+          {!originalLayer.initialImageAssetId&&<OriginalCard key={response.responseId} id={response.responseId}/>}
           {originalLayer.initialImageAssetId && (
             <img
               src={`/api/question-assets/${encodeURIComponent(originalLayer.initialImageAssetId)}/content`}

@@ -265,6 +265,7 @@ export const ListQuestionAnnotationsOpSchema = z.object({
 
 export const GetQuestionMatrixOpSchema = z.object({
   operation: z.literal("get_question_matrix"),
+  evidence: z.strictObject({ responseId: id, attempt: z.enum(["initial", "revised"]).default("initial") }).optional(),
   semesterId: id.optional(),
   classIds: z.array(id).max(50).optional(),
   questionIds: z.array(id).max(200).optional(),

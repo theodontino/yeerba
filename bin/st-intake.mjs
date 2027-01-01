@@ -9,10 +9,10 @@ const formats={pdf:"application/pdf",docx:"application/vnd.openxmlformats-office
 const batchSkill = async () => (await readFile(new URL("../skills/yeerba-batch-intake/SKILL.md",import.meta.url),"utf8")).replace(/^---[\s\S]*?---\s*/, "");
 export const intakeTool={
   name:"student_track_intake",
-  description:"已存题可直接进篮和组卷，使用时核验。formalWrites 为零不代表未存题。找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理，教师指定千问用 mode=qwen。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。",
+  description:"已存题可直接进篮和组卷，使用时核验。formalWrites 为零不代表未存题。找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，canPreview 时带 tool=preview 获取当前单题图，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理，教师指定千问用 mode=qwen。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。教师报告用 sheet_report + batchId + 单份 PDF paths + params（expectedRevision、reviewRevision、recap）。",
   inputSchema:{type:"object",additionalProperties:false,required:["action"],properties:{
     batchId:{type:"string",description:"已共享的收卷批次 ID。先用 grade_papers list 查看。"},
-    action:{type:"string",enum:["guide","inbox","sheets","import","status","take","submit","release","local","pause","find","inspect","suggest","desk"]},
+    action:{type:"string",enum:["guide","inbox","sheets","sheet_report","import","status","take","submit","release","local","pause","find","inspect","suggest","desk"]},
     suggestion:{type:"object",additionalProperties:false,required:["field","reason","proposedText"],description:"教师明确委托时，suggest 连同 target 提交待核意见，原题和答案不变。",properties:{
       field:{type:"string",enum:["stem","answer","diagram","tag"]},reason:{type:"string",minLength:1,maxLength:500},proposedText:{type:"string",minLength:1,maxLength:3000}
     }},
@@ -74,12 +74,15 @@ async function read(file){
 export async function handleIntake(args,request){
   if(!args||typeof args!=="object"||(args.operation&&args.operation!=="work_question_intake"))throw error();
   if(args.action==="guide")return {ok:true,data:{name:"yeerba-batch-intake",guide:await batchSkill()}};
-  if(args.action==="sheets"){
+  if(args.action==="sheets"||args.action==="sheet_report"){
+    const report=args.action==="sheet_report";
+    if(report&&(!args.params||args.paths?.length!==1))throw error();
     if(!args.batchId||!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100)throw error();
     const receipts=[];
     for(const file of args.paths){
       const form=new FormData();
-      form.append("kind","answer-sheets");form.append("batchId",args.batchId);form.append("file",await read(file));
+      if(report)form.append("params",JSON.stringify({...args.params,operation:"grade_papers",action:"recap",batchId:args.batchId}));
+      form.append("kind",report?"sheet-report":"answer-sheets");form.append("batchId",args.batchId);form.append("file",await read(file));
       const res=await request("POST",form,180000);
       if(!res.ok)return res;
       receipts.push(res.data.resource);

@@ -20,7 +20,7 @@ const taskSelect = {
   plan: { select: { type: true, displayName: true } },
 } as const;
 
-function activeTaskWhere(input: { semesterId?: string; classId?: string; status?: string }): Prisma.TeacherTaskWhereInput {
+export function activeTaskWhere(input: { semesterId?: string; classId?: string; status?: string }): Prisma.TeacherTaskWhereInput {
   return {
     ...(input.classId ? { classId: input.classId } : {}),
     ...(input.status ? { status: input.status } : {}),

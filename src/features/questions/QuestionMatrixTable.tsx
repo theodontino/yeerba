@@ -1,5 +1,6 @@
 "use client";
 
+import {modeLabel} from "@/lib/contracts/grading";
 import Link from "next/link";
 import { ArrowUpRight, ListChecks } from "lucide-react";
 import styles from "./QuestionArea.module.css";
@@ -39,6 +40,10 @@ function getCellDisplay(cell: MatrixCell | undefined) {
   if (cell.submissionStatus === "not_assigned") {
     return { label: "未布置", tone: "neutral" as const };
   }
+  if (cell.classification === "unknown" && cell.submissionStatus === "submitted") {
+    const verdict = cell.outcome === "correct" ? "答对" : cell.outcome === "partial" ? "部分正确" : "答错";
+    return { label: verdict + " · 提示情况未知", tone: "neutral" as const };
+  }
   const meta = CLASSIFICATION_META[cell.classification];
   return { label: meta.shortLabel, tone: meta.tone };
 }
@@ -54,19 +59,20 @@ export function QuestionMatrixTable({
     <div className={styles.matrixResults}>
       <div className={styles.matrixMetrics}>
         <MetricCard
-          label="按已交统计（独立答对 / 已交）"
-          value={`${summary.independentCorrectRateBySubmitted.display} (${formatRatePercent(summary.independentCorrectRateBySubmitted)})`}
-          detail={`已交 ${summary.submittedCount} 人次 · 不含未交与未布置`}
+          label="答对 / 已判分"
+          value={summary.correctRateByGraded ? summary.correctRateByGraded.display +
+            (summary.gradedCount ? ` (${formatRatePercent(summary.correctRateByGraded)})` : "") : "旧快照未统计"}
+          detail={`已交 ${summary.submittedCount} · 未评分 ${summary.ungradedCount} · 含提示后答对`}
           tone="brand"
         />
         <MetricCard
-          label="按已布置统计（独立答对 / 已布置）"
-          value={`${summary.independentCorrectRateByAssigned.display} (${formatRatePercent(summary.independentCorrectRateByAssigned)})`}
-          detail={`已布置 ${summary.assignedCount} 人次 · 含未交 ${summary.submissionStatusCounts.missing}`}
+          label="独立答对 / 已确认独立作答"
+          value={summary.independentCorrectRate?.display ?? "旧快照未统计"}
+          detail={`已判分中提示情况未知 ${summary.unknownCount} 人次`}
           tone="neutral"
         />
         <MetricCard
-          label="提示后答对（独立统计）"
+          label="提示后答对"
           value={`${summary.classificationCounts.prompted_correct} 人次`}
           detail={`文字依据 ${pc.withExplanationCount} · 仅选项 ${pc.optionOnlyCount} · 仅图片 ${pc.imageOnlyCount}`}
           tone="warning"
@@ -74,7 +80,7 @@ export function QuestionMatrixTable({
         <MetricCard
           label="错题与未交分布"
           value={`提示仍错 ${summary.classificationCounts.prompted_wrong} · 独立错 ${summary.classificationCounts.independent_wrong}`}
-          detail={`未交 ${summary.classificationCounts.missing} · 未评分 ${summary.ungradedCount} · 未知 ${summary.unknownCount}`}
+          detail={`未交 ${summary.classificationCounts.missing} · 未评分 ${summary.ungradedCount} · 已布置 ${summary.assignedCount}`}
           tone="danger"
         />
       </div>
@@ -87,7 +93,8 @@ export function QuestionMatrixTable({
         </div>}
         <details className={styles.matrixKey}>
           <summary>统计口径与图例</summary>
-          <p className="text-sm">按学生、班级和课次分行，每题取该课次最近一条记录。无课次的作答单列，比例按作答人次计算。</p>
+          <p className="text-sm">按学生、班级和课次分行，每题取该课次最近一条记录。无课次的作答单列，比例按作答人次计算。答对率以已判分为分母，部分正确计入分母。独立作答只计明确未获提示且已判分的记录。</p>
+          <p>已证实独立答对 / 已交 {summary.independentCorrectRateBySubmitted.display} · 已证实独立答对 / 已布置 {summary.independentCorrectRateByAssigned.display}</p>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted)]">
           <div className="flex flex-wrap items-center gap-2">
             <span>状态图例：</span>
@@ -99,7 +106,7 @@ export function QuestionMatrixTable({
             <Badge tone="neutral">未布置 ({summary.submissionStatusCounts.not_assigned})</Badge>
             <Badge tone="neutral">未采集 ({summary.submissionStatusCounts.not_collected})</Badge>
             <Badge tone="neutral">未评分 ({summary.ungradedCount})</Badge>
-            <Badge tone="neutral">未知 ({summary.unknownCount})</Badge>
+            <Badge tone="neutral">提示情况未知 ({summary.unknownCount})</Badge>
           </div>
           <span>点击任一单元格或题号查看原题、版本差异与四层作答证据</span>
           </div>
@@ -139,9 +146,10 @@ export function QuestionMatrixTable({
                           {col.appearancesSummary[0]?.materialTitle ?? col.stemText ?? col.questionId}
                         </div>
                         <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-normal text-[var(--color-muted)]">
-                          <span>已交 {col.questionStats.independentCorrectRateBySubmitted.display}</span>
-                          <span>·</span>
-                          <span>已布置 {col.questionStats.independentCorrectRateByAssigned.display}</span>
+                          <span>答对 {col.questionStats.correctRateByGraded?.display ?? "旧快照未统计"}</span>
+                          <span>{col.questionStats.independentGradedCount
+                            ? `独立答对 ${col.questionStats.independentCorrectRate?.display}`
+                            : col.questionStats.independentCorrectRate?.display ?? "独立情况未统计"}</span>
                         </div>
                       </button>
                     </th>
@@ -176,6 +184,8 @@ export function QuestionMatrixTable({
                           >
                             <div className="flex flex-wrap items-center gap-1">
                               <Badge tone={display.tone}>{display.label}</Badge>
+                              {cell?.sheet&&<small className="text-xs text-[var(--color-ink-soft)]">卡 {cell.sheet.no} · 看原答
+                                {cell.sheet.classModes.length?" · 课堂"+cell.sheet.classModes.map(m=>modeLabel[m]).join(" / "):""}</small>}
                               {cell?.isOutdatedVersion && cell.questionVersionNumber !== null && (
                                 <Badge tone="warning">v{cell.questionVersionNumber}旧版</Badge>
                               )}

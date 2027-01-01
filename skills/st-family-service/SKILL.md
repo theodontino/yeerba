@@ -3,6 +3,10 @@ name: st-family-service
 description: 基于 叶儿粑 研究服务承诺、履约证据、家校关系和续班周期。用于核对成交、意愿、逾期和跟进顺序，不提供销售模拟或自动联系。
 ---
 
+每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。
+
+动笔前读 get_feedback_items 的 contactBackground，按本班近几次出勤和待办，结合 WCG 中按学号及姓名同时查到的本家各窗口核对请假、常用联系人和上次托付。长期缺勤、关系不明或不宜打扰的家庭先单列给教师。没查到消息不能当作没请假。家校消息默认只交草稿。“发吧”“可以发了”指备稿，已授权预填时只填空白框。到此停手，不按发送键，不借桌面工具代发或补附件。只在教师明确说明已发送后按实际范围核销。
+
 # 服务与续班研究 · v1.0.0
 
 输入为冻结周期、班级和截止日，可附教师提供的核实名册。仅用指定 叶儿粑 MCP，st-trial 限合成库。先查 student_track_catalog，再通过 student_track_call 读取 list_semesters、list_classes、list_students、b5_class_overview、b5_student_work、list_commitments、list_due_commitments、list_confirmed_preferences、get_student_profile_analytics。无法从这些入口获得交易明细时，明确列出缺失字段，申请教师提供授权导出或指向 叶儿粑 续班经营页。不要改查数据库、缓存或真实联系人。

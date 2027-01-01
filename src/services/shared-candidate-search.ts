@@ -19,6 +19,7 @@ import { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
 import { parseStoredMaterialMeta } from "./question-capture-service";
 import { bankEntries, canReadBank, agentCanFindMaterial } from "./bank-search-entries";
 import { ServiceError } from "./service-error";
+import { bankCrops, evidenceImages } from "./agent-evidence";
 
 export function reviewKey(json: string) {
   return createHash("sha256").update(json).digest("hex");
@@ -137,11 +138,35 @@ export async function pendingTarget(db:Prisma.TransactionClient,questionId:strin
 
 // Only the selected version and question may supply text to a review. No
 // raster IDs, local filenames, drawing regions or full source pages leave ST.
+// Suggestions follow the same version and access checks as the original question.
+// Recheck the other end of a relation as it may have been updated or unshared.
+export async function readableVersions(db:Prisma.TransactionClient,ids:string[]){
+  const rows=await db.question.findMany({where:{id:{in:[...new Set(ids)]},reviewState:{not:"withdrawn"}},
+    select:{id:true,currentVersionId:true,reviewState:true}});
+  const allowed=new Map<string,string>();
+  for(const q of rows){
+    const v=q.currentVersionId;
+    if(v && (q.reviewState==="recorded" || (canReadBank() && await pendingTarget(db,q.id,v))))allowed.set(q.id,v);
+  }
+  return allowed;
+}
+
+export async function pendingAdvice(db:Prisma.TransactionClient,versionId?:string|null){
+  if(!versionId || !canReadBank())return [];
+  const notes=await db.questionTagProposal.findMany({where:{status:"pending",OR:[{versionId},{peerVersionId:versionId}]},
+    select:{dimension:true,tag:true,part:true,evidence:true,questionId:true,versionId:true,peerQuestionId:true,peerVersionId:true},
+    orderBy:{createdAt:"desc"}});
+  const peers=notes.flatMap(n=>n.peerQuestionId?[n.versionId===versionId?n.peerQuestionId:n.questionId]:[]);
+  const visible=peers.length?await readableVersions(db,peers):new Map<string,string>();
+  return notes.filter(n=>permittedIntakeText(JSON.stringify(n)) && (!n.peerQuestionId ||
+    (n.versionId===versionId?visible.get(n.peerQuestionId)===n.peerVersionId:visible.get(n.questionId)===n.versionId)));
+}
+
 const selectionUsage = "已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。";
 
 export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma, tool?: "preview"|"review") {
   if (target.origin || target.recordId) {
-    if (tool || !target.origin || !target.recordId || !canReadBank()) throw denied();
+    if ((tool && (tool !== "preview" || target.origin !== "bank")) || !target.origin || !target.recordId || !canReadBank()) throw denied();
     for await (const entry of bankEntries(target.materialId, target, db)) {
       if(entry.origin==="candidate")continue;
       const { q, context, origin, revision } = entry;
@@ -151,7 +176,13 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         (t) => t.part === target.part && t.ref === target.ref,
       );
       if (!task) throw stale();
+      const crops = origin === "bank" && entry.questionVersionId
+        ? await bankCrops(db, entry.questionId, entry.questionVersionId, entry.materialId, target.no)
+        : [];
+      if (tool === "preview" && !crops.length) throw new ServiceError("本题没有可共享的裁图，可在题库核对原件。", 403);
       return {
+        canPreview: crops.length > 0,
+        ...(tool === "preview" ? { content: await evidenceImages(crops) } : {}),
         status: "question_detail",
         usage: selectionUsage,
         origin,
@@ -159,6 +190,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         title: entry.title,
         task,
         teacherPath: entry.teacherPath,
+        pendingAdvice:await pendingAdvice(db,entry.questionVersionId),
         questionId:entry.questionId,
         versionId: entry.questionVersionId,
         original: {
@@ -172,8 +204,8 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         needsVisualReview: !!context.hasImages || !!entry.contentIssue,
         contentIssue: entry.contentIssue,
         notice:
-          origin === "bank"
-            ? "已收录题当前版本，选题时核对题图与适用范围。"
+          crops.length ? "已收录题当前版本。需要看图时，原样传回 target，使用 inspect 和 tool=preview。" : origin === "bank"
+            ? "已收录题当前版本，暂无可分享的裁图。"
             : "已入库，来自旧导入记录，原答案缺失时留空。",
       };
     }
@@ -222,6 +254,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
   return {
     ...(images ? {content:images} : {}),
     ...(pending ? {pendingSuggestions:pending} : {}),
+    pendingAdvice:await pendingAdvice(db,link?.question.currentVersionId),
     questionId:link?.questionId,versionId:link?.question.currentVersionId??undefined,group:source.group,
     canPreview: permitted && !!q.regions?.length && !q.requiresManualCrop && !q.hasLeakMarkers,
     canSuggest:!!meta.review?.shared,
@@ -360,6 +393,18 @@ export async function searchSharedTasks(
   // Read and discard one small group of materials at a time. This avoids
   // building a complete intake sheet and running duplicate checks per paper.
   const library = canReadBank();
+  // A proposed term is only a search hint. candidateTasks checks its exact part and quotation.
+  const hints=new Map<string,import("@/lib/contracts/question-intake").IntakeLabel[]>();
+  if(library && query.trim()){
+    const notes=await prisma.questionTagProposal.findMany({where:{status:"pending",peerQuestionId:null},
+      select:{versionId:true,dimension:true,tag:true,part:true,evidence:true}});
+    for(const {versionId,dimension,tag,part,evidence} of notes){
+      if(!permittedIntakeText(JSON.stringify([tag,part,evidence])))continue;
+      const group=hints.get(versionId)??[];
+      group.push({dimension,tag,part:part??"",evidence});
+      hints.set(versionId,group);
+    }
+  }
   const clauses = taskSearch(query, library
     ? intakeAliases((await teacherTerms()).filter(t=>permittedIntakeText(JSON.stringify([t.tag,t.aliases]))))
     : undefined);
@@ -440,7 +485,9 @@ export async function searchSharedTasks(
     if(entry.questionId)sharedIds?.add(entry.questionId);
     totals[origin]++;
     let counted = false;
-    for (const hit of candidateTasks(q, context, query, clauses)) {
+    const advice=entry.questionVersionId && hints.get(entry.questionVersionId);
+    const scoped=advice?{...context,suggested:[...("suggested" in context?context.suggested??[]:[]),...advice]}:context;
+    for (const hit of candidateTasks(q, scoped, query, clauses)) {
       if (!counted) {
         matched[origin]++;
         counted = true;

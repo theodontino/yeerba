@@ -104,7 +104,7 @@ async function collection(sessionIds: string[]) {
       id: true, classId: true, code: true,
       feedbackIntakeRuns: { select: { id: true, status: true, issues: true, appliedSummary: true, updatedAt: true }, orderBy: { createdAt: "desc" } },
       recordings: { select: { id: true, status: true, processingErrorCode: true, revision: true } },
-      stepBridgeTransfers: { where: { direction: "from_step" }, select: { id: true, status: true } },
+      stepBridgeTransfers: { where: { direction: "from_step" }, select: { id: true, status: true, resultCode: true, draftId: true, committedAt: true } },
       _count: { select: { events: true, sessionMetrics: true, attendances: true,
         stepElementEncounters: { where: { deletedAt: null } } } },
     },
@@ -155,7 +155,7 @@ async function collection(sessionIds: string[]) {
 
 async function checkpoint(input: Extract<AfterClassOp, { operation: "save_checkpoint" }>) {
   const { jobId, expectedRevision, requestKey } = input;
-  if (/^lesson(-review)?:/i.test(jobId)) conflict();
+  if (/^lesson(-review)?:|^grading-/i.test(jobId)) conflict();
   const snapshot = JSON.stringify(input.snapshot);
   return prisma.$transaction(async tx => {
     const prior = await tx.agentCheckpoint.findUnique({ where: { jobId_requestKey: { jobId, requestKey } } });
@@ -176,6 +176,10 @@ async function resume(jobId: string, revision?: number) {
   const row = await prisma.agentCheckpoint.findFirst({ where: { jobId, revision }, orderBy: { revision: "desc" } });
   if (!row) missing();
   const snapshot: Extract<AfterClassOp, { operation: "save_checkpoint" }>["snapshot"] = JSON.parse(row.snapshot);
+  if(jobId.startsWith("grading-")){
+    const report=(snapshot as typeof snapshot&{sheetReview?:{batchId?:string}}).sheetReview;
+    if(report&&(!report.batchId||!await prisma.sheetBatch.findFirst({where:{id:report.batchId,shared:true,class:{deletedAt:null,semester:{deletedAt:null}}}})))missing();
+  }
   const [rawStudents, checkpointSessions] = await Promise.all([
     prisma.student.findMany({
       where: { id: { in: snapshot.studentIds } },

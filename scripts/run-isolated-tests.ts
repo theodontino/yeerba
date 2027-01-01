@@ -109,6 +109,7 @@ async function main() {
     const teacherSalt = Buffer.alloc(16, 7);
     testEnvironment.env.STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER =
       `scrypt-v1$${teacherSalt.toString("hex")}$${scryptSync(TEST_TEACHER_CONFIRMATION,teacherSalt,32).toString("hex")}`;
+    if (fixtureProfile === "course-cycle") testEnvironment.env.STUDENT_TRACK_STEP_BRIDGE_TOKEN = crypto.randomUUID();
     testEnvironment.env.STUDENT_TRACK_AGENT_ENABLED = "1";
     testEnvironment.env.STUDENT_TRACK_AGENT_TOKEN = "test-agent-token-0123456789abcdef0123456789";
   }

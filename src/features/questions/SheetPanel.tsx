@@ -4,16 +4,19 @@ import {useEffect,useRef,useState} from "react";
 import {ArrowLeft,Download,RefreshCw,ScanLine} from "lucide-react";
 import {AgentHandoff} from "@/features/system/AgentHandoff";
 import {downloadFile,requestJson} from "@/lib/api-client";
+import {modeLabel} from "@/lib/contracts/grading";
 import type {SheetDesk,Setup,PageView,TeacherSheetOp,Mark} from "@/lib/contracts/grading";
 import css from "./SheetPanel.module.css";
 
 const api="/api/questions/grading";
-const statusText={ready:"可确认",review:"待处理",missing:"未交",confirmed:"已确认"};
+const statusText={ready:"可确认",review:"待处理",missing:"未收到",confirmed:"已入库"};
 const img=(id:string,page:string)=>api+"?batchId="+encodeURIComponent(id)+"&pageId="+encodeURIComponent(page);
 type Save=(p:TeacherSheetOp)=>Promise<void>;
 function FixPage({desk,row,save,busy,change}:{desk:SheetDesk;row:PageView;save:Save;busy:boolean;change:()=>void}){
   const [token,setToken]=useState(row.token??"");
   const [page,setPage]=useState(row.page??1);
+  const [fix,setFix]=useState<Mark|null>(null);
+  const [why,setWhy]=useState("");
   const [marks,setMarks]=useState<Mark[]>(row.marks);
   const [studentId,setStudent]=useState("");
   const [name,setName]=useState(row.name??""),[number,setNumber]=useState(row.number??"");
@@ -24,7 +27,7 @@ function FixPage({desk,row,save,busy,change}:{desk:SheetDesk;row:PageView;save:S
   const data=boxes.map(b=>marks.find(m=>m.no===b.no)??{no:b.no,answer:"",score:null,reason:"",uncertain:true,assistance:"unknown"} as Mark);
   function update(no:number,fields:Partial<Mark>){
     change();
-    setMarks(data.map(m=>m.no===no?{...m,...fields,parts:undefined}:m));
+    setMarks(data.map(m=>m.no===no?{...m,...fields,parts:undefined,...(fields.score!=null?{unscored:undefined}:{})}:m));
   }
   return <div className={css.review}>
     <div className={css.scan}>
@@ -34,8 +37,8 @@ function FixPage({desk,row,save,busy,change}:{desk:SheetDesk;row:PageView;save:S
       </button>
     </div>
     <section className={css.detail}>
-      <div className={css.row}><b>{row.confirmed?"已确认":row.ignored?"已排除":"核对答题卡"}</b>
-        <small>{row.edited?"教师改过":row.agent?"助教已交回":"本机识别"} · 第 {row.filePage} 个扫描页</small>
+      <div className={css.row}><b>{row.confirmed?"已入库":row.ignored?"已排除":"核对答题卡"}</b>
+        <small>{row.edited?(row.history?.at(-1)?.by==="agent"?"助教已更正":"教师改过"):row.agent?"助教已交回":"本机识别"} · 第 {row.filePage} 个扫描页</small>
         {!row.confirmed&&<button disabled={busy} onClick={()=>save({...base,action:"ignore",pageId:row.id,ignore:!row.ignored})}>{row.ignored?"恢复本页":"排除本页"}</button>}
       </div>
       {row.issue&&<p className={css.warn}>{row.issue}</p>}
@@ -61,18 +64,31 @@ function FixPage({desk,row,save,busy,change}:{desk:SheetDesk;row:PageView;save:S
           const q=desk.key[m.no-1];
           return <div className={css.mark} key={m.no}>
             <div className={css.row}><strong>第 {m.no} 题</strong>
-              <small>{!row.edited&&row.local.includes(m.no)?"本机判分":m.uncertain?"待复核":""}</small>
+              <small>{!row.edited&&row.local.includes(m.no)?"本机判分":m.unscored==="blank"?"留白未计":m.unscored?"待辨未计":m.uncertain?"待复核":""}</small>
               <label><input aria-label={"第 "+m.no+" 题得分"} type="number" step=".5" min="0" max={q.points} value={m.score??""} readOnly={row.confirmed}
                 onChange={e=>update(m.no,{score:e.target.value===""?null:+e.target.value,uncertain:false})}/> / {q.points} 分</label></div>
             <details><summary>题目与参考答案</summary><div>{q.stem}</div><b>{q.answer||"原题无答案，请核实"}</b></details>
             <textarea aria-label={"第 "+m.no+" 题原答"} placeholder="保留原答，未作答填写空白" value={m.answer} readOnly={row.confirmed} onChange={e=>update(m.no,{answer:e.target.value})}/>
             <input aria-label={"第 "+m.no+" 题依据"} placeholder="给分依据" value={m.reason} readOnly={row.confirmed} onChange={e=>update(m.no,{reason:e.target.value})}/>
+            {desk.reviewInfo?.guidance.filter(v=>v.no===m.no).map((v,i)=><small key={i}>{v.part} · {modeLabel[v.mode]}　{v.evidence}</small>)}
+            {row.history?.filter(h=>h.before.no===m.no).map((h,i)=><small key={i}>{h.by==="agent"?"助教":"教师"}更正前 {h.before.answer} · {h.before.score??"未计"}　{h.reason}</small>)}
+            {row.confirmed&&desk.automatic&&(fix?.no===m.no?<div className={css.claim}>
+              <label>原答转录<input value={fix.answer} onChange={e=>setFix({...fix,answer:e.target.value})}/></label>
+              <label>更正得分<input type="number" step=".5" min={0} max={q.points} value={fix.score??""}
+                onChange={e=>setFix({...fix,score:e.target.value===""?null:+e.target.value,parts:undefined})}/></label>
+              <label>更正依据<input value={why} onChange={e=>setWhy(e.target.value)} /></label>
+              <div className={css.row}>
+                <button disabled={busy||!why.trim()||fix.score===null||!fix.answer.trim()} onClick={()=>save({...base,action:"correct",pageId:row.id,
+                  correction:{mark:{...fix,reason:why,unscored:undefined,uncertain:false},reason:why}})}>保存本题更正</button>
+                <button onClick={()=>setFix(null)}>取消</button>
+              </div>
+            </div>:<button disabled={busy||!!fix} onClick={()=>{setFix(m);setWhy("")}}>更正本题</button>)}
             {!row.confirmed&&<select aria-label={"第 "+m.no+" 题提示情况"} value={m.assistance} onChange={e=>update(m.no,{assistance:e.target.value as Mark["assistance"]})}>
               <option value="unknown">提示情况未知</option><option value="independent">独立作答</option><option value="prompted">接受过提示</option>
             </select>}
           </div>
         })}
-        {!row.confirmed&&<button className={css.primary} disabled={busy||!token||data.some(m=>m.score===null)||row.issue.includes("卷号与本批不符")||row.issue.startsWith("已确认学生")}
+        {!row.confirmed&&<button className={css.primary} disabled={busy||!token||data.some(m=>m.score===null&&!m.unscored)||row.issue.includes("卷号与本批不符")||row.issue.startsWith("已确认学生")}
           onClick={()=>save({...base,action:"edit",pageId:row.id,token,page,grading:{marks:data.map(m=>({...m,uncertain:false})),issue:""}})}>
           已逐题核对，保存本页</button>}
       </>}
@@ -115,7 +131,7 @@ export function SheetPanel({paperId,title,back}:{paperId:string;title:string;bac
       if(p.action==="create"){key.current="";inspect("")}
       if(p.action==="confirm")inspect("");
       await load(v.id);
-      say(({create:"已生成本批卡号，可下载打印。",edit:"本页已保存，核对完成后可整批确认。",ignore:"已更新本页。",bind:"已关联学生，保留原卡。",confirm:"成绩已确认。其余答卷未改动。",share:p.action==="share"&&p.shared?"本批已共享。":"已停止共享。"})[p.action]);
+      say(({correct:"本题已更正，原答和更正前记录已保留。",create:"已生成本批卡号，可下载打印。",edit:"本页已保存。",ignore:"已更新本页。",bind:"已关联学生，保留原卡。",confirm:"成绩已确认。其余答卷未改动。",share:p.action==="share"&&p.shared?"本批已共享。":"已停止共享。"})[p.action]);
     });
   };
   async function intake(files:File[]){
@@ -142,7 +158,7 @@ export function SheetPanel({paperId,title,back}:{paperId:string;title:string;bac
   return <div className={css.panel}>
     <header><button onClick={()=>{if(leave())back()}} disabled={busy}><ArrowLeft size={15}/>试卷</button>
       <strong>{title} · 答题卡与批改</strong>
-      <input type="password" aria-label="批改教师凭据" autoComplete="off" placeholder="共享、建档或确认时填教师凭据" ref={secret}/>
+      {(!desk?.automatic||!desk.shared||unknown.length>0)&&<input type="password" aria-label="批改教师凭据" autoComplete="off" placeholder="仅开启共享、认领或人工确认时填写" ref={secret}/>}
     </header>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     <div className={css.body}>
@@ -173,20 +189,30 @@ export function SheetPanel({paperId,title,back}:{paperId:string;title:string;bac
           </button>
           <div className={css.row}><button disabled={busy} onClick={()=>save({action:"share",batchId:desk.id,expectedRevision:desk.revision,shared:!desk.shared})}>{desk.shared?"停止共享给助教":"交给助教批改"}</button>
             <small>{desk.shared?"已共享，助教交回后点刷新":"仅本机"}</small></div>
-          {desk.shared&&<AgentHandoff label="复制批改任务" task={"请批改叶儿粑批次 "+desk.id+"（卷号 "+desk.code+"）。有随附的作答扫描件时只交到此批次。先读 grade_papers 的评分依据，逐页查看待判题框，交回建议。多涂、模糊和存疑项留给我。不要确认或覆盖手改。"}/>}
-          <p>共享后，已接入的 Agent 可读评分依据、待判题框、备用卡手填栏和已确认结果。资料可能进入外部模型。</p>
-          <div className={css.row}><b>收到 {desk.progress.receivedPages} 页</b><span>可确认 {desk.progress.ready} 人</span><span>已确认 {desk.progress.confirmed} 人</span>
-            <button disabled={busy||!ready.length} className={css.primary} onClick={()=>save({action:"confirm",batchId:desk.id,expectedRevision:desk.revision,students:ready.map(s=>s.studentId)})}>整批确认 {ready.length} 人</button></div>
+          {desk.shared&&<AgentHandoff label="复制批改任务" task={"请批改叶儿粑批次 "+desk.id+"（卷号 "+desk.code+"）。有随附的作答扫描件时只交到此批次。核对本班实授安排与考勤，使用 grade_papers 批改并处理重扫，正常课堂卷自动入库。最后 read 核对，交回 recap、复测建议和教师报告。"}/>}
+          <p>已共享批次可供助教判分、查看报告和抽检作答。资料可能进入外部模型。</p>
+          <div className={css.row}><b>收到 {desk.progress.receivedPages} 页</b>{desk.automatic?<span>正常卷自动入库 · 可随时抽检</span>:<span>可确认 {desk.progress.ready} 人</span>}<span>已入库 {desk.progress.confirmed} 人</span>
+            {!desk.automatic&&<button disabled={busy||!ready.length} className={css.primary} onClick={()=>save({action:"confirm",batchId:desk.id,expectedRevision:desk.revision,students:ready.map(s=>s.studentId)})}>整批确认 {ready.length} 人</button>}</div>
           <div className={css.row} aria-label="收卷核对">
-            <span>未交 {desk.progress.missing} 人</span><span>缺页 {desk.progress.incomplete} 人</span>
+            {desk.sessionId?<><span>到课未交 {desk.progress.presentMissing} 人</span><span>未到无卡 {desk.progress.absent} 人</span>
+              {!!desk.progress.unknownMissing&&<span>未收卡 · 考勤待核 {desk.progress.unknownMissing} 人</span>}
+              {!!desk.progress.attendanceConflicts&&<span>有卡但记为未到 {desk.progress.attendanceConflicts} 人</span>}</>:<span>未收到 {desk.progress.missing} 人</span>}<span>缺页 {desk.progress.incomplete} 人</span>
             <span>重复页 {desk.progress.duplicates} 人</span><span>待认领 {desk.progress.unclaimedPages} 页</span>
           </div>
+          {desk.reviewInfo&&<section className={css.mark}>
+            <strong>课堂复盘</strong>{desk.reviewInfo.stale&&<span className={css.warn}>批次已有变化，以下为原复盘。</span>}
+            <p>{desk.reviewInfo.summary}</p>
+            <div className={css.row}>
+              <a href={"/tasks?jobId="+encodeURIComponent(desk.reviewInfo.jobId)}>下次复测建议 ↗</a>
+              {desk.reviewInfo.pdfPath&&<a href={desk.reviewInfo.pdfPath}>教师报告 PDF ↓</a>}
+            </div>
+          </section>}
           {unknown.length>0&&<div className={css.warn}><strong>异常页与待认领</strong>{unknown.map(p=><div key={p.id}>{desk.roster.find(r=>r.token===p.token)?.name}　{p.name} {btn(p)}</div>)}</div>}
-          <div className={css.row}>{["all","review","missing","ready","confirmed"].map(f=><button aria-pressed={filter===f} key={f} onClick={()=>setFilter(f)}>
-            {f==="all"?"全部":statusText[f as keyof typeof statusText]} {desk.students.filter(s=>s.state===f||f==="all").length}</button>)}</div>
+          <div className={css.row}>{["all","review","missing","ready","confirmed"].filter(f=>!desk.automatic||f!=="ready"||ready.length).map(f=><button aria-pressed={filter===f} key={f} onClick={()=>setFilter(f)}>
+            {f==="all"?"全部":desk.automatic&&f==="ready"?"学籍待核":statusText[f as keyof typeof statusText]} {desk.students.filter(s=>s.state===f||f==="all").length}</button>)}</div>
           {desk.students.filter(s=>filter==="all"||s.state===filter).map(s=><div className={css.student} key={s.studentId}>
             <div className={css.row}><b>{s.name}</b><small>{s.number}</small>
-              <span>{statusText[s.state]}</span><strong>{s.score===null?"—":s.score+" / "+total}</strong></div>
+              <span>{s.state==="missing"&&desk.sessionId?(s.present===true?"到课未交":s.present===false?"未到课":"未交 · 考勤待核"):s.present===false?"有卡 · 核对考勤":desk.automatic&&s.state==="ready"?"学籍待核":statusText[s.state]}</span><strong>{s.score===null?"—":s.score+" / "+(s.scoredMax??total)}</strong></div>
             {!!s.reasons.length&&<small>{s.reasons.join(" · ")}</small>}
             <div className={css.row}>{s.pageIds.map(id=>btn(desk.pages.find(p=>p.id===id)!))}</div>
           </div>)}
@@ -195,8 +221,11 @@ export function SheetPanel({paperId,title,back}:{paperId:string;title:string;bac
       </div>
       {desk&&active?<FixPage key={active.id+":"+desk.revision} row={active} desk={desk} busy={busy} save={save} change={()=>changed(true)}/>:<div className={css.empty}>
         <ScanLine size={35}/><b>先认卷，再批改</b><p>扫描件按卷号、学生和页码归位。单选题在本机读卡，手写内容交给助教。缺页和疑点保留待核。</p>
-        {!!done.length&&desk&&<section><b>已确认的逐题得分 · {done.length} 人</b>
-          {desk.key.map(q=><div className={css.stat} key={q.no}>第 {q.no} 题 <strong>{(done.reduce((n,s)=>n+(s.marks.find(m=>m.no===q.no)?.score??0),0)/done.length).toFixed(1)} / {q.points}</strong></div>)}</section>}
+        {!!done.length&&desk&&<section><b>已入库的逐题得分 · {done.length} 人</b>
+          {desk.key.map(q=>{
+            const graded=done.flatMap(s=>s.marks.filter(m=>m.no===q.no&&m.score!==null));
+            return graded.length?<div className={css.stat} key={q.no}>第 {q.no} 题 · {graded.length} 份 · {graded.filter(m=>m.score===q.points).length} 满分 <strong>{(graded.reduce((n,m)=>n+(m.score??0),0)/graded.length).toFixed(1)} / {q.points}</strong></div>:null;
+          })}</section>}
       </div>}
     </div>
   </div>

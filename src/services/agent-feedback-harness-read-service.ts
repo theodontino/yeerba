@@ -14,6 +14,8 @@ import { effectiveFeedbackPlanConfig, generationProgress, isHistoricalStudentPla
 import { createStudentFeedbackPlan } from "@/services/feedback-plan/student-plan";
 import { toFeedbackPlanItemView } from "@/services/feedback-plan/view";
 
+import {contactBackground} from "./teaching-handoff";
+
 function resolveConfirmedMaterial(session: {
   code: string;
   commonMaterialSnapshot: string | null;
@@ -144,6 +146,9 @@ export async function getAgentFeedbackItems(input: {
   const selected = plan.items.filter((item) => (!itemFilter || itemFilter.has(item.id)) && (!statusFilter || statusFilter.has(item.status)));
   const sessionIds = selected.map(item => parseStudentContext(item.contextSnapshot)?.session?.id ?? item.sessionId)
     .filter((id): id is string => Boolean(id));
+  const background = await contactBackground(plan.semesterId,selected.map(item=>({
+    classId:item.classId??plan.classId,studentId:item.studentId,
+  })));
   const additions = sessionIds.length ? await prisma.sessionRecording.findMany({
     where: {
       sessionId: { in: sessionIds },
@@ -201,6 +206,7 @@ export async function getAgentFeedbackItems(input: {
       itemId: item.id, studentId: item.studentId,
       student: item.student ? { id: item.student.id, name: item.student.name, studentNumber: item.student.studentId, communicationPreference: pref?.success ? pref.data : null } : null,
       evidenceUpdatePending: pendingRecordingIds.length > 0, pendingRecordingIds,
+      contactBackground:item.studentId?background.get(item.classId??plan.classId??"")?.get(item.studentId):undefined,
       sessionKey, status: item.status, itemRevision: item.itemRevision, reviewMode: item.reviewMode,
       writable: planWritable && !["approved", "exported", "queued", "generating", "pause_requested"].includes(item.status) && !(plan.batchId && item.status === "evidence_ready"),
       effectiveConfig,
@@ -220,6 +226,7 @@ export async function getAgentFeedbackItems(input: {
   });
   return {
     plan: { id: plan.id, displayName: plan.displayName, type: plan.type, status: plan.status, planRevision: plan.planRevision, archived: Boolean(plan.archivedAt), itemStatusCounts: generationProgress(plan.items) },
+    contactGuide:"近期出勤取本班最近六次有考勤的课；null 为未知。待办先核实。结合本家多个会话查请假和约定。长期缺勤、关系不清先单列。只交草稿，发送留给教师。",
     materialsByKey, sessionsById, items,
   };
 }

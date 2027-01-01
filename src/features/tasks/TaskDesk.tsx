@@ -67,6 +67,8 @@ function Task({job}:{job:Job}){
       <select aria-label="筛选产物" value={filter} onChange={e=>setFilter(e.target.value)}>
         <option value="all">全部状态</option>{Object.entries(states).map(([key,title])=><option key={key} value={key}>{title}</option>)}
       </select></div>
+      {s.sheetReview&&<div><p>{s.sheetReview.summary}</p>
+        {s.sheetReview.pdf&&<a href={"/api/questions/grading?batchId="+encodeURIComponent(s.sheetReview.batchId)+"&report="+job.revision}>下载本次教师批改报告 PDF ↗</a>}</div>}
       {!s.results.length&&<p>未记录阶段产物</p>}
       {s.results.filter(r=>filter==="all"||r.status===filter).map((r,i)=><div className="task-result" key={i}>
         <span data-state={r.status}>{states[r.status]}</span><b>{kinds[r.kind??"external"]}</b>{r.kind==="feedback_item"&&products.has(r.ref)?<span title={r.ref}>{products.get(r.ref)?.student?.name??"班级反馈"} · 交接 r{r.version} · 当前 r{products.get(r.ref)?.itemRevision} · {products.get(r.ref)?.approvedAt?"已审批":"未审批"}</span>:<small>{r.ref} · {r.version}</small>}

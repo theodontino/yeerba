@@ -118,6 +118,35 @@ export function DraftReviewEditor({ result, review, processing, onScoreChange, o
   onReject: () => void;
   onConfirm: () => void;
 }) {
+  if (review?.stepConflicts) {
+    return <div className="entry-review-editor">
+      <StatusBanner tone="info">只列有分歧的项目，左边是原值，右边是 STEP 回传值。其余课堂记录已归档。</StatusBanner>
+      {review.suggestions.map((text) => <StatusBanner key={text} tone="warning">{text}</StatusBanner>)}
+      {result.students.map((student, index) => <article className="entry-draft-student" key={student.studentId}>
+        <header><strong>{review.issues[index]}</strong></header>
+        <AttendanceEditor value={student.present} onChange={(present) => onAttendanceChange(index, present)} />
+        <div className="entry-metrics">
+          {DIMENSIONS.map((dim) => {
+            const conflict = review.stepConflicts![index];
+            const incoming = conflict.incoming[dim];
+            if (incoming === null) return null;
+            if (dim === "A" && conflict.derivedA) return <small key={dim}>A 由原始成绩换算，保留原值。如需修改请核对原始成绩。</small>;
+            return <label key={dim} className="entry-metric-editor">
+              <span>{DIM_LABEL[dim]}</span>
+              <Select value={student.scores[dim] ?? ""} onChange={(event) => onScoreChange(index, dim, event.target.value === "" ? null : incoming)}>
+                <option value="">保留原值 {conflict.scores[dim] ?? "—"}</option>
+                <option value={incoming}>采用 STEP {incoming}</option>
+              </Select>
+            </label>;
+          })}
+        </div>
+      </article>)}
+      <div className="entry-review-actions">
+        <Button variant="secondary" disabled={processing} onClick={onReject}>全部保留原值</Button>
+        <Button disabled={processing} onClick={onConfirm}>确认所选值</Button>
+      </div>
+    </div>;
+  }
   return (
     <div className="entry-review-editor">
       <ReviewSummary review={review} />

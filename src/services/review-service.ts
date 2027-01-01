@@ -24,6 +24,7 @@ import { restrictStepResultToTeacherObservations } from "@/services/step-classro
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { STEP_BRIDGE_RECEIPT_V1 } from "@/lib/contracts/step-direct-bridge";
 import { draftFingerprint } from "@/lib/draft-fingerprint";
+import { checkStepConflictEdits, STEP_CONFLICTS } from "@/services/step-fact-archive";
 import { reviewTranscriptDraft } from "@/services/classroom-transcript-service";
 
 type ReviewAction = "confirm" | "reject";
@@ -213,6 +214,10 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         resultCode: true,
       },
     });
+    const conflictsOnly = stepBridgeTransfer?.resultCode === STEP_CONFLICTS;
+    if (stepBridgeTransfer && draft.status === "archived") {
+      throw new ServiceError("这份 STEP 原始记录已直接归档，无需复核", 409);
+    }
     if (stepBridgeTransfer && draft.status === "confirmed" && input.action === "confirm") {
       return {
         status: "confirmed" as const,
@@ -270,7 +275,9 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
       if (stepBridgeTransfer) {
         await tx.stepBridgeTransfer.update({
           where: { id: stepBridgeTransfer.id },
-          data: { status: "needs_attention", resultCode: "teacher_rejected" },
+          data: conflictsOnly
+            ? { status: "committed", resultCode: "kept_existing" }
+            : { status: "needs_attention", resultCode: "teacher_rejected" },
         });
       }
       return {
@@ -282,9 +289,9 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
             format: STEP_BRIDGE_RECEIPT_V1,
             transferId: stepBridgeTransfer.transferId,
             revision: stepBridgeTransfer.revision,
-            status: "needs_attention" as const,
+            status: conflictsOnly ? "committed" as const : "needs_attention" as const,
             studentCount: stepBridgeTransfer.studentCount,
-            resultCode: "teacher_rejected",
+            resultCode: conflictsOnly ? "kept_existing" : "teacher_rejected",
           },
         } : {}),
       };
@@ -326,6 +333,10 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
       throw new ServiceError("WCC 草案必须关联有效课次才能确认", 409);
     }
 
+    if (conflictsOnly) {
+      if (!session || !stepDraft) throw new ServiceError("STEP 冲突缺少课次或学生", 409);
+      await checkStepConflictEdits(tx, session, draft, parsedData);
+    }
     let stepRestrictedByAssistantRoster = false;
     if (stepDraft && !feedbackIntakeDraft && session) {
       const assistantRosterDraft = await tx.draftRecord.findFirst({
@@ -456,7 +467,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
     const logs: Array<{ studentId: string; studentName: string; scores: { A: number | null; B: number | null; C: number | null } }> = [];
     let confirmedCommunicationId: string | null = null;
 
-    if (session && stepBridgeTransfer?.stepSessionId) {
+    if (session && stepBridgeTransfer?.stepSessionId && !conflictsOnly) {
       await tx.event.deleteMany({
         where: {
           sessionId: session.id,

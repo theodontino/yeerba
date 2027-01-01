@@ -1,8 +1,16 @@
 # 叶儿粑助教业务接口
 
+## 用题回馈
+
+实际用题后按教师常设委托复核并交回增量，明确只读除外。inspect 和 read_annotation_batch 的 pendingAdvice 是当前版本待审建议。使用 submit_annotation_candidates 和 submit_question_relations，按回执和读回核实，不能代批。可见的待核题沿用 find 的访问范围。检索仅将能定位原文的待审标签用于建议匹配，不计入教师正式词表。跨题关系保留方向，任一端版本变化或不可见时不再推荐。
+
 ## 录题和选题
 
 题目保存后即在统一题库。使用时核验，未核验或缺答案也能检索、进篮、组卷。先核题面、图和共用条件，缺哪项就说明哪项。定稿、确认收录由教师决定，不要求教师先去维护页逐题审批。
+
+提前备课时用 `student_track_research` 带班级与 targetLesson。即使尚未排课，仍可查看 `previousLesson`。同一班级的实际记录、待审逐字稿线索（pending）和共同材料（sharedPlan）分开，目标不唯一时不代选。受控备课可以先研究，不借用旧课次预览新教案。有目标课次后再用 `plan_lesson`。在备课步骤用 previousSessionId 读本班上次逐字稿或矩阵。逐题看 correctRateByGraded 与 independentCorrectRate，后者没有独立证据时比率为空。
+
+在已授权题库核对题图，先 `inspect` 原样带回 target，canPreview 为真时再带 tool=preview。已收录题只取对应版本的题目裁图或配图，待核原卷沿用教师共享设置。原答图另由作答记录定位。两种读取都不接受客户端指定文件位置、整页或任意图片 ID。
 
 有全库读取权时，find 的 matches 按设问计，questionCount 按独立题计。普通选题的 query_questions.searchText、research_question_bank.fullText、课前教研 assets 按后者统计。显式筛选、作答分析和具体班级的先备条件仍生效。
 
@@ -182,7 +190,7 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `remove_shortlist_item` | `targetSessionId`, `questionId` | 从备选清单撤销题目；不删除原题、原答或历史记录。 |
 | `reorder_shortlist` | `targetSessionId`, `orderedQuestionIds` | 原子重排目标课次有效备选清单的 `sortOrder`（`1..N`），不增加实际授课使用次数。 |
 | `replace_shortlist_item` | `targetSessionId`, `removeQuestionId`, `newQuestionId` | 在原 `sortOrder` 槽位将旧备选题标为 `removed` 并换入新题；不删除原题/作答，不增加实际使用次数。 |
-| `get_question_matrix` | 无（按需传筛选条件） | 生成班级逐题作答矩阵，并严格分离“按已交”与“按已布置”两种分母及证据可信度分布。 |
+| `get_question_matrix` | 按需筛选，取单条证据时传 classIds、sessionIds 与 evidence | 分开返回答对 / 已判分、独立答对 / 已确认独立作答、独立性未知和未判分人数。evidence 传 responseId 和 attempt（initial 或 revised），只取筛选范围内该条作答的文字、已有裁图与判分。 |
 | `create_report_selection` | 无（按需传 `filters` 等） | 为当前报表选区生成可复制的 `sel_...` 短引用与数据指纹快照。 |
 | `resolve_report_selection` | `selectionId` | 在授权范围内解析 `sel_...` 引用，返回原快照、当前矩阵与自快照以来的变更摘要。 |
 | `find_duplicate_questions` | 无（可传 `questionId`、`materialId`） | 基于归一化题干与选项计算相似度并并排返回候选重复题对；绝不静默合并，自动排除已标记 `kept_separate` 或已有父子改编关系的题对。 |
@@ -268,7 +276,11 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 
 ## 批改与课堂分析
 
-通过 grade_papers 的 list、read、page、submit 依次定位已共享批次、读取评分依据、取得待判图、按页提交建议。需要收取答题卡时用 student_track_intake 的 sheets，传 batchId 与授权的 paths。勿以 import 导入学生作答。教师可随时撤回共享。使用 item 的 no 精确对应定稿题号。工具没有批量批准、登记学生和改动已确认成绩的权限。
+课堂答题卡用 grade_papers。issue 接收共享 draftId、expectedRevision、classId，可选 sessionId 和 spares。直接返回批次、题号及本机 pdfPath，同一版本、班级和课次复用。无需教师定稿。student_track_intake 的 sheets 接收答卷，read 读取任务与报告，page 取题框，submit 提交评分。automatic 批次无疑点的完整卷自动入库，未交不记零。sample 传 batchId 和 results 中的 pageId，仅回看已归档题框及判分理由。未共享、已撤回批次不可访问。原教师批次沿用原设置。
+
+课堂临时跳题或换题，先按老师交代或课堂记录核对，再在首次判分前用 grade_papers scope 设定本班本批的 teaching。basis 写依据，skip 列未布置题号，replace 写实际任务和原框号 box，多题可共用一框。需要逐项看涂点时用 inspectChoices。保留印刷卷与原卡。课堂批次整题空白或无法辨认，可传 unscored 为 blank 或 unclear、score 为 null，注明原因。分母不同时按题报告，不排总分。考勤另看课堂证据，不能单凭未交推断缺席。
+
+grade_papers page 指定 no 时只返回该道题的作答框和共框说明，不附姓名栏、分数或参考答案。grade_papers read 汇合本班考勤、录音引用、重扫页和原答结果。resolve_scans 按原件对比后只排除重复副页；correct 对已归档的课堂卡逐题修订，原图和改前判分保留。grade_papers recap 保存课堂提示、摘要和复测建议，有本地 PDF 时改用 student_track_intake 的 sheet_report 一并交回。传最新 expectedRevision 和 reviewRevision。备课通过 previousLesson.grading 接续，已撤回共享的批次不返回。详见[统一答题卡与批改](../skills/st-question-bank/SKILL.md#统一答题卡与批改)。
 
 默认使用外部助教。录音只转写后使用 read_recording_chunk 和 submit_recording_analysis。口述原文可附 parsedResult，逐字稿可附 chunks。反馈使用 get_feedback_items 和 submit_feedback_drafts。教师未启用兼容备用时，涉及内置生成的旧请求返回引导，不应重试。
 
@@ -282,3 +294,15 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 ```
 
 推荐成功后将返回的相对链接交给老师。生成题集、清空、恢复与确认均在教师工作台完成。助教可以按原有 list、read 和 patch 操作接续已共享的题集。试卷编号与批次码各自独立，答题卡二维码按批次定位定稿版本。
+
+## 从接班到交接
+
+每次接手教学工作先读 student_track_skills({}) 的 handoff，对照老师刚交代的时间、已建课次、待办及最近停点。只展开相关班级。没建课不等于没课，未核销不等于没做。
+
+备课当天就检查答题卡。用 paper_draft read 对照 classroomCards、讲义修订、班级和课次；同版同班同课直接复用。约定使用扫码批改时，以实际题序和分值备好判分依据，缺卡用 grade_papers issue 按班生成并核对人数、备用卡和页数。尚无排课或缺少依据在备课时说明，旧版已有作答不替换。仅讨论、只读或指定不发卡时不写入。
+
+用 grade_papers by_question 传 batchId、no 横看同题，按 imageNumber 对图，按 nextOffset 和 expectedRevision 接续。part 从 1 起，只定位小问分，共框保留原笔迹。先看 read 的未认领、重扫、缺页；只交回需要批改的页。
+
+动笔前读 get_feedback_items 的 contactBackground，按本班近几次出勤和待办，结合 WCG 中按学号及姓名同时查到的本家各窗口核对请假、常用联系人和上次托付。长期缺勤、关系不明或不宜打扰的家庭先单列给教师。没查到消息不能当作没请假。家校消息默认只交草稿。“发吧”“可以发了”指备稿，已授权预填时只填空白框。到此停手，不按发送键，不借桌面工具代发或补附件。只在教师明确说明已发送后按实际范围核销。
+
+一轮工作结束，若还有交接需要并获委托留存，用原 jobId 的 get_checkpoint 读回，save_checkpoint 写结果引用、版本、待补及下一步。已完成事项只补新证据，不把草稿算成交付。

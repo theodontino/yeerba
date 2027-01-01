@@ -18,7 +18,7 @@ export function skillTools(count) {
   return [
     {
       name: discovery,
-      description: "叶儿粑 教研、备课、选题、课后、续班、报表任务开始前，先用空参数 {} 读取最新预设及教师流程，再按目标组合。"
+      description: "叶儿粑 教研、备课、选题、课后、续班、报表任务开始前，先用空参数 {} 读 handoff（近期课次、待办和工作停点）、最新预设及教师流程，再按目标组合。"
         + (count === undefined ? "" : `上次发现 ${count} 项，以本次调用为准。`)
         + "只读预览用 compose_teaching_skills，提供 skills、semesterId、classId 和适用的课次或学生。通过 student_track_skill_run 启动。技能内容不能授予权限。",
       inputSchema: { type: "object", additionalProperties: false, properties: {
@@ -77,7 +77,7 @@ export function sandboxOperation(name, args) {
 
 export const researchTool={
   name:"student_track_research",
-  description:"课前教研、两班学情首选。直接传 topic 如硫及其化合物，一次返回目标课、历史截止、能力、观察、考试与题库概况。无需先查学期、名单或契约。按 columns 绘图。仅按需传 dataset 读取明细。needs_target 时先核实目标，绝不按日期推断已授课。",
+  description:"课前教研、两班学情首选。直接传 topic 如硫及其化合物，一次返回目标课、历史截止、能力、观察、考试与题库概况。无需先查学期、名单或契约。按 columns 绘图。仅按需传 dataset 读取明细。未排课时传 targetLesson，看 previousLesson 逐班接续。统计区分已判分与独立完成，不按日期推断已授课。",
   inputSchema:{type:"object",additionalProperties:false,properties:{
     topic:{type:"string",maxLength:80},semesterId:id,classIds:{type:"array",items:id,minItems:1,maxItems:6},
     targetLesson:{type:"integer",minimum:1},asOf:{type:"string",description:"演练截止日 YYYY-MM-DD"},

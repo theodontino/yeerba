@@ -130,7 +130,7 @@ export async function queryEvidenceEpisodes(
     const transfers = await prisma.stepBridgeTransfer.findMany({
       where: {
         sessionId: { in: sessionIds.slice(i, i + 400) },
-        status: "committed",
+        OR: [{ status: "committed" }, { status: "received_pending_action", resultCode: "step_fact_conflicts" }],
         committedAt: { lte: scope.asOf },
         updatedAt: { lte: scope.asOf },
       },

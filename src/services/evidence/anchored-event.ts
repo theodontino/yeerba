@@ -8,7 +8,7 @@ export async function readEventAnchors(db:DB,event:EventAnchor,asOf:Date){
   if(event.stepBridgeSessionId!==null||event.stepBridgeRevision!==null){
     const matches=event.stepBridgeSessionId!==null&&event.stepBridgeRevision!==null?await db.stepBridgeTransfer.findMany({where:{
       direction:"from_step",sessionId:event.sessionId,stepSessionId:event.stepBridgeSessionId,revision:event.stepBridgeRevision,
-      status:"committed",committedAt:{lte:asOf},updatedAt:{lte:asOf},
+      OR:[{status:"committed"},{status:"received_pending_action",resultCode:"step_fact_conflicts"}],committedAt:{lte:asOf},updatedAt:{lte:asOf},
     },select:{id:true,revision:true,bundleSha256:true}}):[];
     if(matches.length!==1)valid=false;
     else refs.push({type:"step_transfer",id:matches[0]!.id,revision:matches[0]!.revision,

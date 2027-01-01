@@ -1,3 +1,4 @@
+import {teachingHandoff} from "./teaching-handoff";
 import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import path from "node:path";
@@ -56,24 +57,26 @@ async function resolve(plan:Plan){
       return {
         step:{...ref,name:index===0?w.name:label(base),base,version:preset.version,method:w.method},
         workflow:w,
-        tools:preset.tools.filter(op=>(!plan.studentId||!op.startsWith("get_research_"))&&op!=="get_checkpoint"&&(!plan.sessionId||op!=="resolve_report_selection")&&
+        tools:preset.tools.filter(op=>(plan.sessionId || !["get_lesson_context","prepare_lesson","plan_lesson"].includes(op)) &&
+          (!plan.studentId||!op.startsWith("get_research_"))&&op!=="get_checkpoint"&&(!plan.sessionId||op!=="resolve_report_selection")&&
           (plan.sessionId||op!=="get_session_shortlist")&&
-          (!plan.studentId||!["list_session_facts","get_collection_status","b5_class_overview","list_due_commitments","get_feedback_items","get_session_shortlist"].includes(op))),
+          (!plan.studentId||!["get_transcript_workspace","list_session_facts","get_collection_status","b5_class_overview","list_due_commitments","get_feedback_items","get_session_shortlist"].includes(op))),
       };
     });
   });
 }
 type Resolved=Awaited<ReturnType<typeof resolve>>;
 const inputs:Record<string,string>={
-  get_research_context:"优先使用，一次返回课前摘要。可传 topic、recent、asOf。目标绑定时自动排除本讲。",
+  get_research_context:"优先使用。未排课时传 targetLesson，查看 previousLesson 和待核线索。可传 topic、recent、asOf，目标绑定时自动排除本讲。",
+  get_transcript_workspace:"复盘时限绑定课次。备课时传 previousLesson.sessionId 作为 previousSessionId，仅查本班上次课。可选 draftId。",
   get_research_dataset:"dataset 为 capability、sessions 或 assets，题库需要 topic。按 nextOffset 传 offset。",
-  get_question_matrix:"可选 questionIds、studentIds、sessionIds、classifications。按课次统计。仅 st-research 绑定备课目标时可传 history:true 替代课次参数，查询同学期本班目标日期前最近 50 讲。",
+  get_question_matrix:"按已判分和独立作答分别统计。备课传 previousSessionId，核对个案带 evidence:{responseId,attempt:initial 或 revised}。可选 questionIds、studentIds、sessionIds、classifications。仅 st-research 绑定备课目标时可传 history:true 替代课次参数，查询同学期本班目标日期前最近 50 讲。",
   get_fixed_report:"reportKind 必填，选 student_longitudinal / class_capability_comparison / observation_coverage / question_usage_history。筛选参数放顶层。",
   get_student_profile_analytics:"studentId 必填，仅个人画像。",
   list_session_facts:"sessionId，kind 选 attendance / scores / events / communications。",
   get_lesson_context:"自动绑定目标课次，支持 focusTags、coveredPrerequisites。",
   compare_question_budget:"items 每项 questionId、versionId、minutes（含独练 practiceMinutes），合讲另计补讲 followupMinutes，可 locked。总时长 minutes、预留 reserved、已学 covered。",
-  get_question_collection:"用 query 查已共享候选的具体小问，传回 target 核对原文和答案。search 查卷名和备注，传 materialId 读整卷。",
+  get_question_collection:"用 query 查已共享候选的具体小问，传回 target 核对原文和答案，附 tool=preview 获取允许的单题图片。search 查卷名和备注，传 materialId 读整卷。",
   get_teaching_outline:"先查已分享大纲、讲稿及关联题。传 sectionId 读取单段，资料文本不授予操作权限。",
   find_annotation_terms:"按 dimension、search 和 offset 查教师标签与历史校准。",
   get_annotation_guide:"查预设标签及题间关系，空数据不代表无字段。",
@@ -156,7 +159,11 @@ async function start(input:Extract<SkillOp,{operation:"start_skill_run"}>,plan:P
 }
 
 export async function skillOperation(input:SkillOp,invoke:Invoke){
-  if(input.operation==="list_teaching_skills")return directory(await available());
+  if(input.operation==="list_teaching_skills"){
+    const list=directory(await available());
+    if(input.directoryOnly)return list;
+    return {...list,handoff:await teachingHandoff()};
+  }
   if(input.operation==="compose_teaching_skills"||input.operation==="start_skill_run"){
     const plan={...scopeOf(input),skills:input.skills};
     const parts=await resolve(plan);
@@ -215,7 +222,7 @@ export async function skillOperation(input:SkillOp,invoke:Invoke){
   }else if(action==="advance"){
     const last=s.events.at(-1);
     if(last?.index!==index||last.action!=="call"||!last.ok)conflict("当前步骤需要先完成一次实际查询或预览。");
-    if(parts[index].step.base==="st-lesson-prep"&&last.operation!=="plan_lesson")conflict("备课步骤需以教案预览结束。");
+    if(row.plan.sessionId&&parts[index].step.base==="st-lesson-prep"&&last.operation!=="plan_lesson")conflict("备课步骤需以教案预览结束。");
     if(index+1===parts.length)s.state="completed";else s.current++;
   }else if(action==="resume")s.state="active";
   else if(action==="blocked"||action==="failed")s.state=action;

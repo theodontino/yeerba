@@ -15,6 +15,8 @@ import {printPaper} from "./paper-print";
 // The source pins protect the originals. The full paper is an immutable basket snapshot.
 export const EDITOR_OWNER="local_teacher:editable";
 const ownerKey=EDITOR_OWNER;
+// A classroom print locks one revision, without asserting teacher approval or publishing the draft.
+export const CLASSROOM_ACTOR="agent:classroom";
 type DB=PrismaClient|Prisma.TransactionClient;
 type Author=DraftView["author"];
 type Snapshot={initial?:Pick<Tray,"revision"|"items"|"recommended">;shared:boolean;author:Author;body:DraftBody;changed:string[];sourceDigest:string;issues:DraftView["issues"]};
@@ -47,7 +49,8 @@ export async function gradingPaper(db:DB,paperId:string){
   const paper=await db.paperSetRevision.findFirst({where:{id:paperId,ownerKey},include:{basketRevision:{include:{items:pins}}}});
   if(!paper)throw new ServiceError("请先确认试卷",404);
   const row=paper.basketRevision;
-  if(row.contentHash!==paper.basketContentHash||paper.paperKey!==row.basketKey)conflict("定稿版本已变化");
+  if(row.contentHash!==paper.basketContentHash||(paper.approvedBy!==CLASSROOM_ACTOR && paper.paperKey!==row.basketKey))conflict("定稿版本已变化");
+  if(paper.approvedBy===CLASSROOM_ACTOR && paper.paperKey!=="classroom:"+row.id)conflict("课堂卡题目版本不匹配");
   return {body:snap(row).body,revision:row.revision,draftId:row.basketKey.slice("editable-".length)};
 }
 
@@ -56,9 +59,10 @@ async function display(db:DB,row:Row):Promise<DraftView>{
   const current=await composePaper(db,s.body);
   if(digest(current.rows)!==digest(row.items)||current.sourceDigest!==s.sourceDigest)
     conflict("来源版本、图片或出处有变动，请重新核对");
-  const paper=await db.paperSetRevision.findFirst({where:{ownerKey,basketRevisionId:row.id}});
+  const paper=await db.paperSetRevision.findFirst({where:{ownerKey,approvedBy:{not:CLASSROOM_ACTOR},basketRevisionId:row.id}});
   const issues=current.issues.map((i,index)=>({...i,warnings:[...new Set([...i.warnings,...s.issues[index].warnings])]}));
-  return {...summary(row,s,paper?.id??null),initial:s.initial,body:s.body,changed:s.changed,issues,
+  const classroom=await db.paperSetRevision.findFirst({where:{ownerKey,approvedBy:CLASSROOM_ACTOR,basketRevisionId:row.id},select:{id:true}});
+  return {...summary(row,s,paper?.id??null),classroomPaperId:classroom?.id,initial:s.initial,body:s.body,changed:s.changed,issues,
     sources:current.sources,digest:digest([row.contentHash,issues])};
 }
 export async function listDrafts(db:DB,actor:Author,search="",offset=0,limit=50) {
@@ -74,7 +78,7 @@ export async function listDrafts(db:DB,actor:Author,search="",offset=0,limit=50)
       .some(x=>x.toLowerCase().includes(search.trim().toLowerCase()));
   });
   const page=matches.slice(offset,offset+limit);
-  const published=await db.paperSetRevision.findMany({where:{ownerKey,basketRevisionId:{in:page.map(r=>r.id)}}});
+  const published=await db.paperSetRevision.findMany({where:{ownerKey,approvedBy:{not:CLASSROOM_ACTOR},basketRevisionId:{in:page.map(r=>r.id)}}});
   return {total:matches.length,items:page.map(r=>summary(r,snap(r),published.find(p=>p.basketRevisionId===r.id)?.id??null))};
 }
 export async function readDraft(db:DB,id:string,actor:Author,revision?:number){
@@ -226,7 +230,17 @@ export async function agentPaperDraft(db:PrismaClient,raw:unknown){
     const selectionNotes=noted.flatMap((r,i)=>revoked.includes(i+1)?[]:[
       {initialPosition:positions.get(pickRevision(r)),kept:initial!.items.some(v=>pickRevision(v)===pickRevision(r)),note:r.decisionNote}
     ]);
-    return {...paper,recommendedCount:initial?.recommended.length,selectedAtCreation,selectionNotes,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
+    const cards=await db.sheetBatch.findMany({
+      where:{shared:true,class:{deletedAt:null,semester:{deletedAt:null}},
+        paper:{ownerKey,approvedBy:CLASSROOM_ACTOR,basketRevision:{basketKey:basketKeyOf(p.draftId)}}},
+      select:{id:true,classId:true,sessionId:true,paperId:true,paper:{select:{basketRevision:{select:{revision:true}}}},
+        class:{select:{code:true,name:true}},_count:{select:{pages:true}}},
+      orderBy:{createdAt:"desc"},
+    });
+    const classroomCards=cards.map(b=>({batchId:b.id,classId:b.classId,className:b.class.name||b.class.code,sessionId:b.sessionId,
+      revision:b.paper.basketRevision.revision,sameRevision:b.paperId===paper.classroomPaperId,scans:b._count.pages,
+      pdfPath:"/api/questions/grading?batchId="+encodeURIComponent(b.id)+"&pdf=1"}));
+    return {...paper,classroomCards,printGuide:"备课时逐班核对课次和讲义版本。同版同班同课直接复用；缺卡用 grade_papers issue。旧版已印先核对，不替换原卡。",recommendedCount:initial?.recommended.length,selectedAtCreation,selectionNotes,sources:Object.fromEntries(Object.entries(sources).map(([id,s])=>[id,{version:s.version,locations:s.locations}]))};
   }
   if(p.action==="create"&&(!p.title||!p.items?.length||p.draftId||p.expectedRevision||p.changes))fail("create 需要 title、items 和 requestKey");
   if(p.action==="patch"&&(!p.draftId||!p.expectedRevision||p.items||p.selection||p.revision||!(p.changes?.length||p.title||p.minutes||p.instructions!==undefined)))fail("patch 需指定 draftId、expectedRevision 和 changes，不能整体覆盖或改变选题约束");
@@ -240,13 +254,13 @@ export async function agentPaperDraft(db:PrismaClient,raw:unknown){
 export const collectedQuestionId=(draftId:string,i:DraftItem)=>
   "paper-"+digest(i.kind==="candidate"&&i.candidateRef?["candidate",i.candidateRef]:
     [draftId,i.itemId,i.kind,i.sources,i.stem,i.options,i.answer,i.analysis,...(i.candidateRef?[i.candidateRef]:[])]);
-async function collectItem(db:DB,draftId:string,i:DraftItem,subject:string){
+async function collectItem(db:DB,draftId:string,i:DraftItem,subject:string,author:Author="teacher"){
   const id=collectedQuestionId(draftId,i);
   if(await db.question.findUnique({where:{id}}))return id;
   const pin=i.candidateRef?await readPin(db,i.candidateRef,"publish"):undefined;
   if(i.kind==="candidate" && pin?.questionId && !pin.part){
     const q=await db.question.findUniqueOrThrow({where:{id:pin.questionId}});
-    if(q.reviewState!=="recorded"){
+    if(author==="teacher" && q.reviewState!=="recorded"){
       if(q.currentVersionId!==pin.versionId)conflict("原题已变更，请重新选题");
       await db.question.update({where:{id:q.id,reviewState:"unreviewed",currentVersionId:pin.versionId},data:{reviewState:"recorded"}});
     }
@@ -258,10 +272,33 @@ async function collectItem(db:DB,draftId:string,i:DraftItem,subject:string){
     parentQuestionId:i.sources[0]?.questionId??pin?.questionId??null,
     versions:{create:{id:versionId,versionNumber:1,stemText:i.stem,optionsJson:JSON.stringify(i.options),
       diagramAssetIdsJson:JSON.stringify(diagrams),answerText:i.answer||null,analysisText:i.analysis||null,analysisStatus:status,
-      changeKind:i.sources.length?"adaptation":"initial_capture",createdBy:"teacher",
+      changeKind:i.sources.length?"adaptation":"initial_capture",createdBy:author,
       changeNote:JSON.stringify({kind:i.kind,sources:i.sources,candidateRef:i.candidateRef,candidatePart:i.candidatePart,draftId,itemId:i.itemId})}}}});
   return id;
 }
+export async function classroomRevision(db:DB,draftId:string,revision:number){
+  const row=visible(await latest(db,draftId),"agent");
+  if(row.revision!==revision) conflict("讲义已更新，请重新读取再发卡");
+  const {body}=snap(row);
+  await checkDraftAccess(db,body);
+  const view=await display(db,row);
+  const blockers=view.issues.flatMap(i=>i.blockers);
+  if(blockers.length) conflict(blockers.join("、"));
+  const key="classroom:"+row.id;
+  return db.paperSetRevision.upsert({where:{requestKey:key},update:{},create:{
+    paperKey:key,revision:1,requestKey:key,requestHash:row.contentHash,title:row.title,
+    ownerKey,basketRevisionId:row.id,basketContentHash:row.contentHash,approvedBy:CLASSROOM_ACTOR,
+  }});
+}
+
+// Save each derived item under its own ID. Never promote the source or record its attempt on a parent.
+export async function storeClassroomItems(db:DB,draftId:string,body:DraftBody){
+  for(const item of body.items){
+    if(item.kind==="bank"||item.kind==="candidate")continue;
+    await collectItem(db,draftId,item,body.selection.subject,"agent");
+  }
+}
+
 export async function approveDraft(db:PrismaClient,raw:unknown,actor:{role:string;actorId:string}){
   if(actor.role!=="teacher"||actor.actorId!=="local_teacher")throw new ServiceError("仅教师本人可以确认出卷与收录",403);
   const p=approvePaperDraft.parse(raw),requestKey="publish-composed:"+p.requestKey;
@@ -291,7 +328,7 @@ export async function approveDraft(db:PrismaClient,raw:unknown,actor:{role:strin
 export async function exportComposedPaper(db:PrismaClient,raw:unknown,actor:{role:string;actorId:string}){
   if(actor.role!=="teacher"||actor.actorId!=="local_teacher")throw new ServiceError("请由教师本人导出",403);
   const p=z.strictObject({paperId:z.string().min(1),mode:z.enum(["student","teacher"])}).parse(raw);
-  const paper=await db.paperSetRevision.findFirst({where:{id:p.paperId,ownerKey}});
+  const paper=await db.paperSetRevision.findFirst({where:{id:p.paperId,ownerKey,approvedBy:{not:CLASSROOM_ACTOR}}});
   if(!paper)throw new ServiceError("找不到已定稿的试卷",404);
   const row=await db.questionBasketRevision.findFirst({where:{id:paper.basketRevisionId,ownerKey},include:{items:pins}});
   if(!row||row.contentHash!==paper.basketContentHash)throw new ServiceError("固定试卷已变化",409);

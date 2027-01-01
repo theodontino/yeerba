@@ -78,6 +78,13 @@ export interface DraftStructuredResult {
 }
 
 export interface DraftReviewResult {
+  stepConflicts?: Array<{
+    id: string;
+    present?: boolean;
+    scores: DraftStudent["scores"];
+    incoming: DraftStudent["scores"];
+    derivedA: boolean;
+  }>;
   is_valid: boolean;
   issues: string[];
   suggestions: string[];

@@ -215,7 +215,12 @@ export async function runAgentOperation(input: AgentOperation, intake?:IntakeCon
 async function dispatchOperation(input:AgentOperation,intake?:IntakeContext){
   if(builtinOperations.has(input.operation)) requireBuiltin();
   switch (input.operation) {
-    case "grade_papers":return response(input.operation,input.action==="submit"?"needs_attention":"completed",await gradePapers(prisma,input),["grade_papers"]);
+    case "grade_papers":{
+      const result=await gradePapers(prisma,input);
+      const attention=input.action==="submit" && (!("automatic" in result && result.automatic) ||
+        !!input.proposal?.issue || !!input.proposal?.marks.some(m=>m.uncertain||(!m.unscored&&m.score===null)));
+      return response(input.operation,attention?"needs_attention":"completed",result,["grade_papers"]);
+    }
     case "paper_draft":return response(input.operation,["create","patch","recommend"].includes(input.action)?"needs_attention":"completed",await agentPaperWorkflow(prisma,input),["paper_draft"]);
     case "read_recording_chunk":return response(input.operation,"completed",await readRecordingChunk(input),[]);
     case "submit_recording_analysis":return response(input.operation,"needs_attention",await submitRecordingAnalysis(input),["get_transcript_workspace"]);

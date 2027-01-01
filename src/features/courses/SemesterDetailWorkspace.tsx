@@ -358,7 +358,7 @@ export default function SemesterDetailWorkspace() {
             <div><span>课堂重点</span><strong>{stepPreview.materials.classroomFocus.length}</strong></div>
             <div><span>课后任务</span><strong>{stepPreview.materials.homework.length}</strong></div>
           </div>
-          {!stepTransfer && <StatusBanner tone="info">发送后，请在 iPhone 的 STEP 中打开“接收下一节课”。两端会保存同一个班级与稳定授课编号 #{stepPreview.session.number}，完成课堂后按这个编号检索；手动发送回叶儿粑后仍需教师复核确认。调整时间线或插入检查点不会改变绑定。</StatusBanner>}
+          {!stepTransfer && <StatusBanner tone="info">发送后，请在 iPhone 的 STEP 中打开“接收下一节课”。两端会保存同一个班级与稳定授课编号 #{stepPreview.session.number}，完成课堂后按这个编号检索；回传后课堂记录直接归档，冲突项单独核对。调整时间线或插入检查点不会改变绑定。</StatusBanner>}
           {stepTransfer?.status === "pending_send" && <StatusBanner tone="warning">已进入发送队列，正在等待 STEP 前台接收。你可以关闭此窗口，发送状态会保留。</StatusBanner>}
           {stepTransfer?.status === "sent" && <StatusBanner tone="success">STEP 已收到这节课，可以在 iPhone 上开始课堂。</StatusBanner>}
           {stepTransfer?.status === "needs_attention" && <StatusBanner tone="danger">本次发送需要处理，请检查 STEP 直连状态后重试。</StatusBanner>}

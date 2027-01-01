@@ -8,7 +8,6 @@ import { STEP_CLASSROOM_RESULT_V1 } from "@/lib/contracts/step-direct-bridge";
 import { STEP_CLASSROOM_HEADER_V2 } from "@/lib/step-classroom-format";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
-import { processDraftReview } from "@/services/review-service";
 import { reverseReviewedEntry, settleReviewedPeriod } from "@/services/reward-settlement-service";
 import {
   STEP_INTERPRETATION_PROMPT_V2,
@@ -423,7 +422,7 @@ describe("Beta 1 §7 STEP Elements & Independent Reward Settlement", () => {
     });
 
     const res1 = await ingestStepUsbBundleDir({ bundleDir: b1, targetSessionId: session.id }, prisma);
-    expect(res1.sessions[0].transferStatus).toBe("received_pending_action");
+    expect(res1.sessions[0].transferStatus).toBe("committed");
     expect(res1.sessions[0].audioSegmentsIngested).toBe(2);
     expect(res1.sessions[0].encountersIngested).toBe(3);
     expect(res1.sessions[0].conflicts.map((c) => [c.kind, c.recordId])).toEqual(expect.arrayContaining([
@@ -431,12 +430,8 @@ describe("Beta 1 §7 STEP Elements & Independent Reward Settlement", () => {
       ["audio_anchor_out_of_bounds", "enc-bad-offset"],
     ]));
 
-    // Confirm semantic field draft -> attendance & observations recover, SessionMetric & StudentQuestionResponse untouched
-    const transfer = await prisma.stepBridgeTransfer.findUniqueOrThrow({
-      where: { direction_transferId_revision: { direction: "from_step", transferId: transferId1, revision: 2 } },
-    });
-    await processDraftReview({ draftId: transfer.draftId!, action: "confirm", semesterId: semester.id });
-
+    // No teacher confirmation round; blank scores must stay absent.
+    expect(await prisma.draftRecord.count({ where: { sessionCode: session.code, status: "pending" } })).toBe(0);
     const attendances = await prisma.attendance.findMany({ where: { sessionId: session.id } });
     expect(attendances.find((a) => a.studentId === s1.id)?.present).toBe(true);
     expect(attendances.find((a) => a.studentId === s2.id)?.present).toBe(false);

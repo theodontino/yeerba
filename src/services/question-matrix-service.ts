@@ -1,3 +1,4 @@
+import { matrixSheetHints } from "./sheet-review";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
@@ -46,6 +47,7 @@ export interface RateMetric {
 }
 
 export interface MatrixCell extends ResponseLayersView {
+  sheet?:{no:number;classModes:(keyof typeof import("@/lib/contracts/grading").modeLabel)[]};
   responseId: string | null;
   questionId: string;
   questionVersionId: string | null;
@@ -73,7 +75,16 @@ export interface MatrixRow {
   cells: Record<string, MatrixCell>;
 }
 
-export interface MatrixSummary {
+// Grading and assistance are independent. A marked choice can have no assistance record.
+export interface MatrixGrading {
+  gradedCount: number;
+  correctCount: number;
+  correctRateByGraded: RateMetric;
+  independentGradedCount: number;
+  independentCorrectRate: RateMetric;
+}
+
+export interface MatrixSummary extends MatrixGrading {
   aggregation: "latest_per_student_class_session_question";
   ungradedCount: number;
   unknownCount: number;
@@ -125,14 +136,7 @@ export interface MatrixColumn {
     pageStart: number | null;
     pageEnd: number | null;
   }>;
-  questionStats: {
-    submittedCount: number;
-    assignedCount: number;
-    independentCorrectCount: number;
-    independentCorrectRateBySubmitted: RateMetric;
-    independentCorrectRateByAssigned: RateMetric;
-    classificationCounts: Record<ResponseClassification, number>;
-  };
+  questionStats: ReturnType<typeof columnStats>;
 }
 
 export interface QuestionResponseMatrixResult {
@@ -184,6 +188,17 @@ function makeRate(numerator: number, denominator: number): RateMetric {
   };
 }
 
+export function columnStats(s: MatrixSummary) {
+  const { gradedCount, correctCount, correctRateByGraded, independentGradedCount,
+    independentCorrectRate, unknownCount, ungradedCount, submittedCount, assignedCount,
+    independentCorrectCount, independentCorrectRateBySubmitted, independentCorrectRateByAssigned,
+    classificationCounts } = s;
+  return { gradedCount, correctCount, correctRateByGraded, independentGradedCount,
+    independentCorrectRate, unknownCount, ungradedCount, submittedCount, assignedCount,
+    independentCorrectCount, independentCorrectRateBySubmitted, independentCorrectRateByAssigned,
+    classificationCounts };
+}
+
 function emptyClassificationCounts(): Record<ResponseClassification, number> {
   return {
     independent_correct: 0,
@@ -212,6 +227,7 @@ export function computeMatrixSummary(
   let submittedCount = 0;
   let assignedCount = 0;
   let independentCorrectCount = 0;
+  let correctCount = 0;
   let withExplanationCount = 0;
   let optionOnlyCount = 0;
   let imageOnlyCount = 0;
@@ -238,7 +254,10 @@ export function computeMatrixSummary(
         classificationCounts[cell.classification] += 1;
       }
 
-      if (isSubmittedResponse(cell.submissionStatus)) submittedCount += 1;
+      if (isSubmittedResponse(cell.submissionStatus)) {
+        submittedCount += 1;
+        if (cell.outcome === "correct") correctCount++;
+      }
       if (isAssignedResponse(cell.submissionStatus)) assignedCount += 1;
       if (isIndependentCorrect(cell.classification)) independentCorrectCount += 1;
 
@@ -285,6 +304,14 @@ export function computeMatrixSummary(
     }))
     .sort((a, b) => b.count - a.count || a.expression.localeCompare(b.expression));
 
+  const gradedCount = submittedCount - ungradedCount;
+  const independentGradedCount = independentCorrectCount + classificationCounts.independent_wrong;
+  const noAssistanceEvidence = gradedCount === unknownCount;
+  const unavailable = gradedCount ? "独立性未知" : "暂无判分";
+  // Preserve both historical denominators, without reporting an unknown result as 0%.
+  const independentRate = (denominator: number) => noAssistanceEvidence && denominator > 0
+    ? { numerator: independentCorrectCount, denominator, ratio: null, display: unavailable }
+    : makeRate(independentCorrectCount, denominator);
   return {
     aggregation: "latest_per_student_class_session_question",
     ungradedCount, unknownCount,
@@ -293,8 +320,12 @@ export function computeMatrixSummary(
     submittedCount,
     assignedCount,
     independentCorrectCount,
-    independentCorrectRateBySubmitted: makeRate(independentCorrectCount, submittedCount),
-    independentCorrectRateByAssigned: makeRate(independentCorrectCount, assignedCount),
+    gradedCount, correctCount, independentGradedCount,
+    correctRateByGraded: gradedCount ? makeRate(correctCount, gradedCount) : { ...makeRate(0, 0), display: "暂无判分" },
+    independentCorrectRate: independentGradedCount ? makeRate(independentCorrectCount, independentGradedCount)
+      : { ...makeRate(0, 0), display: noAssistanceEvidence ? unavailable : "无独立作答" },
+    independentCorrectRateBySubmitted: independentRate(submittedCount),
+    independentCorrectRateByAssigned: independentRate(assignedCount),
     classificationCounts,
     submissionStatusCounts,
     evidenceCredibilitySummary: {
@@ -433,6 +464,7 @@ export async function buildQuestionResponseMatrix(
     });
   }
 
+  const sheetHints=await matrixSheetHints(prisma,[...collapsedMap.values()].map(v=>v.row));
   const studentMetaMap = new Map<string, {
     sessionId: string | null;
     sessionCode: string | null;
@@ -520,6 +552,7 @@ export async function buildQuestionResponseMatrix(
       const layers = projectResponseLayers(row);
       cells[qId] = {
         responseId: row.id,
+        ...(sheetHints.has(row.id)?{sheet:sheetHints.get(row.id)}:{}),
         sourceAppearanceId: row.sourceAppearanceId,
         questionId: qId,
         questionVersionId: row.questionVersionId,
@@ -562,14 +595,7 @@ export async function buildQuestionResponseMatrix(
         pageStart: a.pageStart,
         pageEnd: a.pageEnd,
       })),
-      questionStats: {
-        submittedCount: colSummary.submittedCount,
-        assignedCount: colSummary.assignedCount,
-        independentCorrectCount: colSummary.independentCorrectCount,
-        independentCorrectRateBySubmitted: colSummary.independentCorrectRateBySubmitted,
-        independentCorrectRateByAssigned: colSummary.independentCorrectRateByAssigned,
-        classificationCounts: colSummary.classificationCounts,
-      },
+      questionStats: columnStats(colSummary),
     };
   });
 
@@ -730,14 +756,7 @@ function filterMatrixByRows(
     const colSummary = computeMatrixSummary(allowedRows, [col.questionId]);
     return {
       ...col,
-      questionStats: {
-        submittedCount: colSummary.submittedCount,
-        assignedCount: colSummary.assignedCount,
-        independentCorrectCount: colSummary.independentCorrectCount,
-        independentCorrectRateBySubmitted: colSummary.independentCorrectRateBySubmitted,
-        independentCorrectRateByAssigned: colSummary.independentCorrectRateByAssigned,
-        classificationCounts: colSummary.classificationCounts,
-      },
+      questionStats: columnStats(colSummary),
     };
   });
   return {

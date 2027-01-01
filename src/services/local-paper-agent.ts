@@ -218,6 +218,8 @@ async function sessionCLI(
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
         ANTHROPIC_BASE_URL: LOCAL_URL,
         ANTHROPIC_API_KEY: readLocalOmlxKey(),
+        // Keep reader calls in the current turn. A background result can close stdin before draft receipts arrive.
+        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         DISABLE_AUTOUPDATER: "1",
         ANTHROPIC_DEFAULT_HAIKU_MODEL: DEFAULT_MODEL,
