@@ -6,6 +6,7 @@ export type LogAction =
   | "student.deleted"
   | "student.enrollment.transferred"
   | "student.roster-status.updated"
+  | "agent.set_student_roster_status"
   | "session.created"
   | "session.deleted"
   | "data.exported";
@@ -35,8 +36,8 @@ export async function logAction(entry: LogEntry): Promise<void> {
         detail: JSON.stringify(entry.detail ?? {}),
       },
     });
-  } catch (err) {
-    console.error("[SystemLog] Failed to write log:", err);
+  } catch {
+    console.error("[SystemLog] Failed to write log", entry.action);
   }
 }
 
@@ -51,7 +52,6 @@ export async function logStudentEnrollmentTransfer(input: {
     action: "student.enrollment.transferred",
     targetType: "Student",
     targetId: input.studentId,
-    targetName: input.studentName,
     detail: {
       semesterId: input.semesterId,
       fromClass: input.previousClass,

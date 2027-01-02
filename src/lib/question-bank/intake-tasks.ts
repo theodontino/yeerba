@@ -1,16 +1,20 @@
+import {namedAsks} from "./prompt-outline";
 import { answerSections } from "./intake-analysis";
 import { dimensions } from "../contracts/question-network";
 import { stripMarkdownJsonFence, type AnnotationValidationResult } from "./annotation-validator";
 import type { ParsedQuestionCandidate } from "./paper-parser";
 
-export type IntakeTask = { ref: string; part: string; text: string };
+export type IntakeTask = { ref: string; part: string; text: string; id?:string; excerpt?:string; background?:string; incomplete?:boolean; optionCount?:number };
 
 // References live only for this request. Two outputs of the same numbered
 // part retain that number; each gets its own original passage as evidence.
 export function intakeTasks(
-  q: Pick<ParsedQuestionCandidate, "stemText" | "options">,
+  q: Pick<ParsedQuestionCandidate, "stemText" | "options" | "outline">,
   fullEvidence = false,
 ): IntakeTask[] {
+  const named=namedAsks(q);
+  if(named.length)return named.map((v,i)=>fullEvidence ? {...v,ref:"T"+(i+1)} :
+    {ref:"T"+(i+1),id:v.id,part:v.part,text:v.text.slice(-300),incomplete:v.incomplete});
   const tasks: IntakeTask[] = [];
   for (const { part, text } of answerSections(q)) {
     const clauses = text.split(

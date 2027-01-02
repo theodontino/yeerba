@@ -1,5 +1,5 @@
 import {liveAgentCatalog} from "@/services/agent-catalog";
-import { after, NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import {prisma} from "@/lib/prisma";
 import {deliverAnswerFile} from "@/services/grading";
 import { acceptDelivery } from "@/services/intake-delivery";
@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
       throw new ApiError("调用业务操作前须向教师说明学生数据可能进入 agent 配置的外部模型", 400, "invalid_request", false);
     }
     const key=request.headers.get("x-st-intake-client");
-    const context={client:key&&/^[a-f0-9]{64}$/.test(key)?key:undefined,schedule:(job:()=>Promise<void>)=>after(job)};
+    const context={client:key&&/^[a-f0-9]{64}$/.test(key)?key:undefined};
     if(request.headers.get("content-type")?.includes("multipart/form-data")){
       if(!context.client||Number(request.headers.get("content-length"))>129*1024*1024)
         throw new ApiError("材料交接参数无效",400,"invalid_request",false);

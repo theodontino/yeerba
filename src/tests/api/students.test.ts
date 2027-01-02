@@ -80,6 +80,30 @@ describe("/api/students", () => {
     expect(body).toHaveProperty("error");
   });
 
+  it("在读状态来回变化后，旧名单不能覆盖新决定，重复提交仍返回原结果",async()=>{
+    const semesterId=TEST_FIXTURE.semester.id, studentId=TEST_FIXTURE.students[1].id;
+    const where={studentId_semesterId:{studentId,semesterId}};
+    const original=await prisma.studentClassEnrollment.findUniqueOrThrow({where});
+    const patch=(status:string,expectedStatusEffectiveAt:string)=>PATCH_STATUS(new NextRequest("http://localhost/api/students/demo/status",{
+      method:"PATCH",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({semesterId,status,expectedStatusEffectiveAt}),
+    }),{params:Promise.resolve({id:studentId})});
+    const previous=original.statusEffectiveAt.toISOString();
+    const start=original.rosterStatus==="ACTIVE"?"active":"inactive";
+    const target=start==="active"?"inactive":"active";
+    try{
+      const first=await (await patch(target,previous)).json();
+      expect(first.changed).toBe(true);
+      expect((await (await patch(target,previous)).json()).changed).toBe(false);
+      const restored=await (await patch(start,first.statusEffectiveAt)).json();
+      expect(restored.statusEffectiveAt>first.statusEffectiveAt).toBe(true);
+      expect((await patch(target,previous)).status).toBe(409);
+      expect((await prisma.studentClassEnrollment.findUniqueOrThrow({where})).rosterStatus).toBe(original.rosterStatus);
+    }finally{
+      await prisma.studentClassEnrollment.update({where,data:{rosterStatus:original.rosterStatus,statusEffectiveAt:original.statusEffectiveAt}});
+    }
+  });
+
   it("changes roster status idempotently while default list remains backward compatible", async () => {
     const studentId = TEST_FIXTURE.students[1].id;
     const beforeLogs = await prisma.systemLog.count({

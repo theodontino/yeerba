@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import {parseStoredMaterialMeta} from "./material-meta";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -126,7 +128,7 @@ async function writeFileAtomic(destination: string, bytes: Uint8Array, expectedS
   }
 }
 
-async function probeImageDimensions(
+export async function probeImageDimensions(
   buffer: Buffer,
   mimeType: string,
 ): Promise<{ width?: number; height?: number }> {
@@ -231,6 +233,42 @@ export async function storeQuestionAsset(
   });
 
   return toQuestionAssetDto(stored);
+}
+
+// A teacher can see a page, a student's response or an original document only
+// through its actual owner. A bare image URL is for question illustrations.
+export async function openTeacherAsset(id:string, query:URLSearchParams) {
+  const record=await prisma.questionAsset.findUnique({where:{id}});
+  if(!record)throw new QuestionAssetNotFoundError(id);
+  const documentId=query.get("documentId"), materialId=query.get("materialId"), responseId=query.get("responseId");
+  const image=record.mimeType.startsWith("image/")&&record.sizeBytes<=MAX_ASSET_BYTES;
+  let allowed=false, download=false;
+  if (documentId) {
+    download=allowed=!!await prisma.teachingDocument.findFirst({where:{id:documentId,originalAssetId:id},select:{id:true}});
+  } else if (image && responseId) {
+    allowed=!!await prisma.studentQuestionResponse.findFirst({
+      where:{id:responseId,OR:[{initialImageAssetId:id},{revisedImageAssetId:id}]},select:{id:true}});
+  } else if(materialId){
+    const source=await prisma.sourceMaterial.findUnique({where:{id:materialId},select:{fileAssetId:true,pagesJson:true}});
+    if(source?.fileAssetId===id){
+      allowed=true;
+      download=!image&&record.mimeType!=="application/pdf";
+    }else if(source&&image)allowed=parseStoredMaterialMeta(source.pagesJson).pageRasterAssetIds.includes(id);
+  } else if(image) {
+    allowed=["question_crop","diagram_crop","display_derivative"].includes(record.assetKind);
+  }
+  if(!allowed)throw new QuestionAssetNotFoundError(id);
+  const filename=resolveSafeAssetPath(record.relativeLocator);
+  const handle=await fs.open(filename,"r").catch((e:NodeJS.ErrnoException)=>{
+    if(e.code==="ENOENT")throw new QuestionAssetFileMissingError(id,path.basename(filename));
+    throw e;
+  });
+  try {
+    const file=await handle.stat();
+    if(!file.isFile()||file.size!==record.sizeBytes||!file.size)throw new QuestionAssetFileMissingError(id,path.basename(filename));
+    const stream=Readable.toWeb(handle.createReadStream({end:file.size-1})) as ReadableStream<Uint8Array>;
+    return {asset:record,stream,download,privateContent:!!(responseId||materialId||documentId)};
+  } catch(error) {await handle.close();throw error;}
 }
 
 export async function readQuestionAsset(

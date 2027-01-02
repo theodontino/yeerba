@@ -15,7 +15,7 @@ const id=prefix+"src";
 const request=(action:string,args:object={})=>agentPaperWorkflow(prisma,AgentOperationSchema.parse({operation:"paper_draft",action,...args}));
 afterEach(async()=>{
   vi.unstubAllEnvs();
-  const revisions=await prisma.questionBasketRevision.findMany({where:{OR:[{ownerKey:"local_teacher:tray"},{ownerKey:"local_teacher:source-pin"},{title:prefix}]}});
+  const revisions=await prisma.questionBasketRevision.findMany({where:{OR:[{ownerKey:"local_teacher:tray",requestKey:{contains:prefix}},{ownerKey:"local_teacher:source-pin",selectionJson:{contains:prefix}},{requestKey:{startsWith:"paper:teacher:tray-"+prefix}}]}});
   const filter={in:revisions.map(x=>x.id)};
   await prisma.paperSetRevision.deleteMany({where:{basketRevisionId:filter}});
   await prisma.questionBasketRevision.deleteMany({where:{id:filter}});

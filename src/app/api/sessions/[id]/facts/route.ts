@@ -8,7 +8,6 @@ function failure(error: unknown, operation: string) {
     const failure = safeApiError(error, fallback);
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
-  console.error(`${operation} /api/sessions/[id]/facts`, error);
   const failure = safeApiError(error, fallback);
   return NextResponse.json(apiErrorBody(failure), { status: failure.status });
 }

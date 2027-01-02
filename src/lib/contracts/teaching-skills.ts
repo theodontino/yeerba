@@ -14,19 +14,19 @@ export const presets:Record<SkillId,Preset> = {
     name:"课前教研",input:"教学主题、已完成的课次范围、想验证的问题",
     steps:"实际用题后核对版本与 pendingAdvice，按教师常设委托单独交回新增建议并读回，明确只读除外。从 previousLesson 接续上次实课。对照具体设问、已判分作答与提示，独立性未知时单列。找出最值得补的能力，给出能验证判断的个案与练习。",
     output:"班级对照、原始证据、复测建议",gate:"教师决定教学重点，不自动登记干预。",
-    tools:["get_research_context","get_research_dataset","get_question_matrix","get_fixed_report","get_student_profile_analytics","list_session_facts"],session:false,version:"1.0.0",
+    tools:["research_exams","get_teaching_outline","get_research_context","get_research_dataset","get_question_matrix","get_fixed_report","get_student_profile_analytics","list_session_facts"],session:false,version:"1.0.0",
   },
   "st-lesson-prep":{
     name:"智能备课",input:"教学重点、已学范围、时间预算与巡堂时长",
     steps:"实际用题后核对版本与 pendingAdvice，按教师常设委托单独交回新增建议并读回，明确只读除外。按本班上次课和现有教材做取舍。未排下讲用目标讲次取教研摘要，已排课再预览。备课时同步检查分班答题卡、讲义版本及判分依据。核对版本和先备，区分进门诊断与出门检测，再用真实预览检验时间与替代题。",
     output:"按班级接续实际进度，安排讲练与独立复测，排课后可预览",gate:"受控步骤只做预览。发卡与打印走已有授权入口，教师定稿独立。",
-    tools:["get_research_context","get_transcript_workspace","get_question_matrix","get_question_collection","compare_question_budget","get_teaching_outline","get_lesson_context","query_questions","get_question_detail","prepare_lesson","plan_lesson"],session:false,version:"1.0.0",
+    tools:["research_exams","get_research_context","get_transcript_workspace","get_question_matrix","get_question_collection","compare_question_budget","get_teaching_outline","get_lesson_context","query_questions","get_question_detail","prepare_lesson","plan_lesson"],session:false,version:"1.0.0",
   },
   "st-question-bank":{
     name:"题库选题",input:"知识主题、能力组合、题量、排除条件",
     steps:"实际用题后核对版本与 pendingAdvice，按教师常设委托单独交回新增建议并读回，明确只读除外。标注先查 get_annotation_guide，用 find_annotation_terms 检索并沿用教师标准词，再用 read_annotation_batch 批量读取。样本为空不代表系统不支持。按能力分组检索，查重并核对图表、题干、答案、先备和使用历史。保留不能选用的具体原因。",
     output:"组卷用 paper_draft，发卡用 grade_papers issue。课堂卷批改后正常成绩自动入库，read 取报告，sample 抽检。",gate:"保留题库原题及教师手改。课堂卡固定共享稿版本，不代签正式出卷。",
-    tools:["get_question_collection","get_annotation_guide","find_annotation_terms","read_annotation_batch","research_question_bank","query_questions","get_question_detail","get_question_lineage","get_session_shortlist","get_fixed_report"],session:false,version:"1.0.0",
+    tools:["research_exams","get_question_collection","get_annotation_guide","find_annotation_terms","read_annotation_batch","research_question_bank","query_questions","get_question_detail","get_question_lineage","get_session_shortlist","get_fixed_report"],session:false,version:"1.0.0",
   },
   "st-class-review":{
     name:"课后复核",input:"已完成课次、待核实材料或已有反馈计划",
@@ -87,3 +87,11 @@ export function fromPreset(base:SkillId):Workflow{
   return {name,base,baseVersion:version,method:null,input,steps,output,enabled:true,
     lesson:base==="st-lesson-prep"?{minutes:120,walk:20,restrictions:"排除未学知识、缺图未核实题。已学范围以本班进度为准。"}:undefined};
 }
+
+export type LessonPrepSessionOption = {
+  id: string;
+  code: string;
+  date: string;
+  type: string;
+  displayLabel: string | null;
+};

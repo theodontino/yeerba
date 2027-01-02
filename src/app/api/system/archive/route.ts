@@ -13,7 +13,6 @@ export async function POST() {
       rowCounts: result.manifest.verification.rowCounts,
     });
   } catch (error) {
-    console.error("[/api/system/archive] error:", error);
     const failure = safeApiError(error, "数据库备份失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

@@ -72,7 +72,10 @@ test("isolated 叶儿粑 Web and synthetic MCP Apps resource", async ({ page, re
   await app.getByRole("checkbox").check();
   await expect(app.getByRole("img")).toHaveAccessibleName("3 → 4");
   await app.locator("summary").click();
-  await expect(app.getByText(/H₂SO₄/)).toBeVisible();
+  const acid=app.getByText(/阅读下表，比较 H/);
+  await expect(acid).toBeVisible();
+  await expect(acid).toContainText("H2SO4");
+  await expect(acid.locator("sub")).toHaveText(["2","4"]);
   await expect(app.getByText(/begin\{array\}/)).toBeVisible();
   await expect(app.getByText("出现沉淀")).toBeVisible();
   await expect(app.getByText(/缺图/).first()).toBeVisible();

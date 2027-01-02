@@ -59,8 +59,9 @@ test.describe.serial("v0.17.0 information architecture", () => {
     await settingsPage.close();
 
     const reportPage = await context.newPage();
-    await reportPage.goto("/report");
+    await reportPage.goto("/report?semesterId="+TEST_FIXTURE.semester.id+"&focus=a&focus=b");
     await expect(reportPage).toHaveURL(/\/daily-report/);
+    expect(new URL(reportPage.url()).searchParams.getAll("focus")).toEqual(["a","b"]);
     await expect(reportPage.getByRole("heading", { name: "教学总结" })).toBeVisible();
     await reportPage.close();
   });

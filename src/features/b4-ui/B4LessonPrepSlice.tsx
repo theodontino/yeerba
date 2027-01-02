@@ -1,16 +1,10 @@
 "use client";
+import type {LessonPrepSessionOption} from "@/lib/contracts/teaching-skills";
+export type {LessonPrepSessionOption} from "@/lib/contracts/teaching-skills";
 
 import { useState } from "react";
 import { SkillLibrary } from "@/features/teaching/SkillLibrary";
 import { requestJson } from "@/lib/api-client";
-
-export type LessonPrepSessionOption = {
-  id: string;
-  code: string;
-  date: string;
-  type: string;
-  displayLabel: string | null;
-};
 
 export type SelectionSnapshotOption = {
   id: string;

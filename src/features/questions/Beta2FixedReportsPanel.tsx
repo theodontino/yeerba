@@ -31,6 +31,8 @@ interface ResolvedViewPayload {
 }
 
 interface Beta2FixedReportsPanelProps {
+  viewId?:string;
+  selectView?:(id:string)=>void;
   mode: FixedReportKind | "saved_views";
   semesterId: string;
   classId: string;
@@ -49,7 +51,7 @@ function downloadText(filename: string, content: string, mimeType: string) {
 }
 
 export function Beta2FixedReportsPanel({
-  mode, semesterId, classId, studentId, questionId, denominatorMode,
+  viewId, selectView, mode, semesterId, classId, studentId, questionId, denominatorMode,
 }: Beta2FixedReportsPanelProps) {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -101,6 +103,17 @@ export function Beta2FixedReportsPanel({
   }, [mode, semesterId, classId, studentId, questionId, dateFrom, dateTo, denominatorMode]);
 
   useEffect(() => { void loadViews(); void loadReport(); }, [loadViews, loadReport]);
+
+  useEffect(()=>{
+    if(mode!=="saved_views" || !viewId)return;
+    let current=true;
+    setActiveResolved(null); setLoading(true); setError("");
+    requestJson<ResolvedViewPayload>("/api/reports/views/"+encodeURIComponent(viewId))
+      .then(value=>{if(current)setActiveResolved(value);})
+      .catch(err=>{if(current)setError(err instanceof Error?err.message:"打开失败");})
+      .finally(()=>{if(current)setLoading(false);});
+    return ()=>{current=false;};
+  },[mode,viewId]);
 
   async function runAction(fn: () => Promise<void>, fallbackErr: string) {
     setBusyAction(true); setError("");
@@ -185,13 +198,14 @@ export function Beta2FixedReportsPanel({
                 <span className="text-xs text-[var(--color-muted)]">{v.reportKind} · {v.denominatorMode}</span>
               </div>
               <div className="flex items-center gap-2">
-                <Button variant="secondary" uiSize="sm" onClick={() => void runAction(async () => setActiveResolved(await requestJson(`/api/reports/views/${encodeURIComponent(v.id)}`)), "打开失败")}>查看</Button>
-                <Button variant="ghost" uiSize="sm" onClick={() => void runAction(async () => { await requestJson(`/api/reports/views/${encodeURIComponent(v.id)}`, { method: "DELETE" }); if (activeResolved?.view.id === v.id) setActiveResolved(null); await loadViews(); }, "删除失败")}>删除</Button>
+                <Button variant="secondary" uiSize="sm" onClick={() => selectView ? selectView(v.id) : void runAction(async () => setActiveResolved(await requestJson(`/api/reports/views/${encodeURIComponent(v.id)}`)), "打开失败")}>查看</Button>
+                <Button variant="ghost" uiSize="sm" onClick={() => void runAction(async () => { await requestJson(`/api/reports/views/${encodeURIComponent(v.id)}`, { method: "DELETE" }); if (activeResolved?.view.id === v.id || viewId===v.id) {setActiveResolved(null); selectView?.("");setLoading(false);} await loadViews(); }, "删除失败")}>删除</Button>
               </div>
             </div>
           ))}
         </Card>
       )}
+      {activeResolved&&<strong>当前收藏 · {activeResolved.view.name}</strong>}
       {loading && <LoadingState label="正在计算统计报表…" />}
       {!loading && displayedReport && <ReportTableBody report={displayedReport} />}
     </div>

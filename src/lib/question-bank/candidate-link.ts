@@ -41,9 +41,9 @@ export function locateTask(
 
 // A repeated request such as “写出离子方程式” may occur in several
 // subparts. Walk the source in task order instead of picking its first copy.
-export function taskOffset(stemText: string, options: string[], ref: string, quote: string) {
+export function taskOffset(stemText: string, options: string[], ref: string, quote: string, outline?:import("./prompt-outline").Outline) {
   let cursor = 0;
-  for (const task of intakeTasks({ stemText, options }, true)) {
+  for (const task of intakeTasks({ stemText, options, outline }, true)) {
     const i = stemText.indexOf(task.text, cursor);
     if (i < 0) return -1;
     if (task.ref === ref) return task.text.startsWith(quote) ? i : -1;

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
 import { getStepSessionBundle, listStepInboxSessions } from "@/services/step-inbox-service";
-import { ingestStepUsbBundleDir } from "@/services/step-usb-ingest-service";
+import { getAndroidUsbStatus, ingestStepUsbBundleDir } from "@/services/step-usb-ingest-service";
 
 const tempDirs: string[] = [];
 
@@ -27,6 +27,11 @@ afterEach(async () => {
 });
 
 describe("step-usb-ingest-service & step-inbox-service", () => {
+  it("隔离测试无需本机设备探测，也不能尝试访问已配对手机",()=>{
+    vi.stubEnv("STUDENT_TRACK_DISABLE_ADB","1");
+    expect(getAndroidUsbStatus()).toEqual({adbAvailable:false,connected:false,devices:[],outboxDates:[]});
+  });
+
   it("verifies SHA-256, ingests audio + element encounters idempotently, and exposes them to inbox & Agent API", async () => {
     const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const semester = await prisma.semester.create({

@@ -34,7 +34,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ...result, source: useExistingFacts ? "existing_facts" : "inbox" });
   } catch (error) {
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
-    console.error("POST /api/feedback/intake/group-scan", error);
     const failure = safeApiError(error, "准备班级组反馈材料失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

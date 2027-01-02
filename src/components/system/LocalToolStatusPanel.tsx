@@ -62,7 +62,7 @@ export default function LocalToolStatusPanel() {
             const open = expanded.has(tool.id);
             return <article key={tool.id} className={`local-tool-card is-${tool.status}`}>
               <header>
-                <div className="local-tool-card__identity"><span aria-hidden="true">{tool.id === "apple-speech" ? "ASR" : "WC"}</span><div><h3>{tool.name}</h3><p>{tool.summary}</p></div></div>
+                <div className="local-tool-card__identity"><span aria-hidden="true">{tool.id === "apple-speech" ? "ASR" : tool.id==="print"?"PDF":"WC"}</span><div><h3>{tool.name}</h3><p>{tool.summary}</p></div></div>
                 <Badge tone={STATUS_TONE[tool.status]}>{STATUS_LABEL[tool.status]}</Badge>
               </header>
               {tool.notice && <p className="local-tool-card__notice">{tool.notice}</p>}

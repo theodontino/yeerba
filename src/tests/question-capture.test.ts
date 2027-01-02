@@ -1,5 +1,5 @@
 import { buildTestPdf } from "./synthetic-paper";
-import { updateReview,reviewKey } from "@/services/material-review";
+import { originalWordParagraphs, updateReview,reviewKey } from "@/services/material-review";
 import { spawnSync } from "node:child_process";
 import { assertSafeTestDatabaseUrl } from "../../scripts/test-environment";
 import { getQuestionDetail as getImportedQuestion, queryQuestions } from "@/services/question-response-service";
@@ -11,10 +11,11 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { deflateRawSync } from "node:zlib";
+import { buildMinimalZip } from "./synthetic-word";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
+import { assertSheetDrafts } from "./assert-sheet-drafts";
 import { parseSourceMaterial } from "@/lib/question-bank/paper-parser";
 import { readQuestionAsset, storeQuestionAsset, studentCrop } from "@/services/question-asset-storage";
 import { intakeContentIssue } from "@/lib/question-bank/intake-analysis";
@@ -51,47 +52,6 @@ async function makePng(width: number, height: number, color: { r: number; g: num
   return sharp({
     create: { width, height, channels: 4, background: { ...color, alpha: 1 } },
   }).png().toBuffer();
-}
-
-function buildMinimalZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
-  const localParts: Buffer[] = [];
-  const cdParts: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, "utf8");
-    const compressed = deflateRawSync(entry.data);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(entry.data.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    localParts.push(local, nameBuf, compressed);
-
-    const cd = Buffer.alloc(46);
-    cd.writeUInt32LE(0x02014b50, 0);
-    cd.writeUInt16LE(20, 4);
-    cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(8, 10);
-    cd.writeUInt32LE(compressed.length, 20);
-    cd.writeUInt32LE(entry.data.length, 24);
-    cd.writeUInt16LE(nameBuf.length, 28);
-    cd.writeUInt32LE(offset, 42);
-    cdParts.push(cd, nameBuf);
-
-    offset += local.length + nameBuf.length + compressed.length;
-  }
-
-  const cdBuf = Buffer.concat(cdParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(cdBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
 function buildSampleDocx(pngBuffer: Buffer): Buffer {
@@ -145,6 +105,9 @@ describe("question-capture & chem-qb import", () => {
     const {questions,pages}=await parseSourceMaterial({title:"test-overlay",buffer,mimeType:"application/pdf",pageImages:[await makePng(612,792,{r:0,g:0,b:0})]});
     expect(questions).toEqual([]);
     expect(intakeContentIssue({options:[],stemText:"填空_____2H2+O2=2H2O"})).toContain("现成答案");
+    for (const stemText of ["量甲_____M（填 >、= 或 <）","_____AB + _____C = _____D + _____E"]){
+      expect(intakeContentIssue({options:[],stemText})).toBeUndefined();
+    }
     const mask=pages[0].textLines.flatMap(l=>l.overprints??[])[0].rect;
     const source=await makePng(612,792,{r:0,g:0,b:0});
     const digest=createHash("sha256").update(source).digest("hex");
@@ -175,7 +138,7 @@ describe("question-capture & chem-qb import", () => {
     const reopened=await ingestSourceMaterial({title:"合成副本",mimeType,buffer});
     expect(reopened.material).toMatchObject({id:row.id,sourceKind:"chem_qb_import",fileAssetId:file.id});
     expect(reopened.parsed.questions[0].stemText).toBe("合成旧卷校验修订");
-    expect(await prisma.questionSourceAppearance.count({where:{materialId:row.id}})).toBe(0);
+    await assertSheetDrafts(row.id, 1);
   });
   it("parses PDF with shared stem, cross-page Q3 stitching, missing analysis status, and SHA-256 deduplication", async () => {
     const pdfBuffer = buildTestPdf([
@@ -283,6 +246,27 @@ describe("question-capture & chem-qb import", () => {
     }
   });
 
+  it("Word 图形层沿用公式预览，文本框只读一次，表格按原行列保留", async()=>{
+    const {readDocxBuffer}=await import("@/lib/question-bank/docx-reader");
+    const caption="<w:txbxContent><w:p><w:r><w:t>合成图注</w:t></w:r></w:p></w:txbxContent>";
+    const cell=(v:string)=>"<w:tc><w:p><w:r><w:t>"+v+"</w:t></w:r></w:p></w:tc>";
+    const xml="<w:document><w:body><w:p><w:r><w:t>甲</w:t>"+
+      '<w:drawing><a:blip r:embed="rId2"/></w:drawing><w:t>乙</w:t></w:r></w:p>'+
+      "<w:p><mc:AlternateContent><mc:Choice><w:drawing>"+caption+"</w:drawing></mc:Choice>"+
+      "<mc:Fallback><w:pict>"+caption+"</w:pict></mc:Fallback></mc:AlternateContent></w:p>"+
+      "<w:tbl><w:tr>"+cell("试剂")+cell("读数")+"</w:tr><w:tr>"+cell("A|B")+cell("0.30 mL")+"</w:tr></w:tbl>"+
+      '<w:p><w:drawing><a:blip r:link="rId3"/></w:drawing></w:p></w:body></w:document>';
+    const source=buildMinimalZip([
+      {name:"word/document.xml",data:Buffer.from(xml)},
+      {name:"word/_rels/document.xml.rels",data:Buffer.from('<Relationships><Relationship Id="rId2" Target="media/e.wmf"/>'+
+        '<Relationship Id="rId3" TargetMode="External" Target="https://example.invalid/figure.png"/></Relationships>')},
+      {name:"word/media/e.wmf",data:Buffer.from("MathType synthetic marker")},
+    ]);
+    const doc=readDocxBuffer(source,id=>id==="rId2"?"与":"[FORMULA]");
+    expect(doc.lines.map(l=>l.text.trim())).toEqual(["甲与乙","合成图注","| 试剂 | 读数 |\n| A\\|B | 0.30 mL |","![缺图](docx-missing-rId3)"]);
+    expect(doc.embeddedImages).toEqual([]);
+  });
+
   it("extracts DOCX chemical subscripts/superscripts & OMML without [FORMULA], embeds diagrams, and rejects student answer leaks", async () => {
     const diagramPng = await makePng(180, 120, { r: 220, g: 240, b: 220 });
     const docxBuf = buildSampleDocx(diagramPng);
@@ -299,6 +283,17 @@ describe("question-capture & chem-qb import", () => {
     for(const formula of ["H₂SO₄","SO₂","SO₄²⁻"]) expect(raw).toContain(formula);
     expect(raw).not.toContain("[FORMULA]");
     const material=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:ing.material.id}});
+    const revision=reviewKey(material.pagesJson);
+    const word=await originalWordParagraphs(material.id,revision);
+    expect(word.lines.join("\n")).toContain("H₂SO₄");
+    expect(word.images).toEqual([{ref:"docx-img-1",storedRef:"docx-img-1",id:ing.embeddedImageAssetMap["docx-img-1"]}]);
+    await expect(originalWordParagraphs(material.id,"old")).rejects.toMatchObject({status:409});
+    const {GET}=await import("@/app/api/questions/materials/[id]/route");
+    const url="http://localhost/api/questions/materials/"+material.id+"?view=word&revision="+revision;
+    for(const headers of [new Headers({authorization:"Bearer synthetic"}),new Headers({"x-st-caller-kind":"agent"})]){
+      const result=await GET(new Request(url,{headers}),{params:Promise.resolve({id:material.id})});
+      expect(result.status).toBe(403);
+    }
     const meta=JSON.parse(material.pagesJson);
     delete meta.layoutPending;
     meta.needsManualRegion=false;
@@ -307,10 +302,15 @@ describe("question-capture & chem-qb import", () => {
       analysisText:null,analysisStatus:"pending_supplement",pageStart:1,pageEnd:1,hasCrossPage:false,
       regions:[],diagramRefs:Object.keys(ing.embeddedImageAssetMap),visualCount:1,hasLeakMarkers:false}];
     await prisma.sourceMaterial.update({where:{id:material.id},data:{pagesJson:JSON.stringify(meta)}});
+    const diagram = {id:ing.embeddedImageAssetMap["docx-img-1"]};
+    await prisma.questionAsset.update({where:diagram,data:{width:null,height:null}});
     const cap = await captureQuestionFromMaterial({ materialId: ing.material.id, questionNo: "1" });
     expect(cap.status).toBe("captured");
     if (cap.status !== "captured") return;
     expect(cap.version.diagramAssetIds).toHaveLength(1);
+    expect(await prisma.questionAsset.findUniqueOrThrow({where:diagram})).toMatchObject({width:null,height:null});
+    const appearance=await prisma.questionSourceAppearance.findUniqueOrThrow({where:{id:cap.appearance.id}});
+    expect(JSON.parse(appearance.imagesJson)).toEqual([{ref:"docx-img-1",id:cap.version.diagramAssetIds[0]}]);
 
     // Explicit leak override or response_crop asset must be rejected
     await expect(captureQuestionFromMaterial({

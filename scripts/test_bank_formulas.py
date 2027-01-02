@@ -27,6 +27,19 @@ class FormulaTests(unittest.TestCase):
                     check(obj, Mock(), cv), preview if preview == "Fe²⁺" else None
                 )
 
+    def test_symbol_font_is_not_latin(self):
+        decode = api["decode"]
+
+        def read(font, text):
+            runs = [((font, 384, False), (0, 256), text, [200] * len(text), 0)]
+            with patch.dict(decode.__globals__, {"runs": lambda _: runs, "records": lambda _: ()}):
+                return decode(b"", preview=True)
+
+        self.assertEqual(read("Symbol", b"r"), "ρ")
+        self.assertEqual(read("Symbol", b"awDm"), "αωΔμ")
+        self.assertEqual(read("Times New Roman", b"r"), "r")
+        self.assertIsNone(read("Unknown", b"r"))
+
     def test_geometry(self):
         fn = api["extended"]
         obj = {"hash": "h", "wmf_part": "a.wmf"}

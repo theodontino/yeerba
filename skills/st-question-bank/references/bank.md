@@ -15,7 +15,7 @@
 
 先用 student_track_intake 的 find 查授权题库，按 nextOffset 和 revision 翻页。把老师的意图转成几个短词，空格表示同时满足，竖线分隔同组备选，? 前缀表示优先，- 前缀表示排除。例如 `陌生氧还 离子方程式 ?酸性 -电极`。必需条件不要暗中放宽。用 matchReasons 核对命中依据，来源标题和未核标签只用于找线索，先读同一小问和共用题干再推荐。陌生程度结合该班实际教学判断，证据不足就标明待核。
 
-回传 target 做 inspect。合列答案只作线索，不能挪给别的小问。对照原件用 teacherPath。canPreview 为真时可再带 tool=preview 核对原题裁图；canSuggest 为真时能用 tool=review 取本问待核意见，按常设委托用 suggest 提交修正。不要把待核意见当作标准答案。用共享题篮和题集的原推荐顺序对照教师选留，不从未选题推断长期偏好。若只是平行校验，勿改动原篮或原稿。
+回传 target 做 inspect。合列答案只作线索，不能挪给别的小问。对照原件用 teacherPath。canPreview 为真时带 tool=preview 取题面图，按 previewIndex 对应共用材料、题干或选项。已收录题的独立解析图仅在 canPreviewAnswer 为真时用 answer_preview 单取。无法取图就读 previewReason，保留 teacherPath 和待核位置。不能据此推断原件缺失，也不能自行扩大共享。canSuggest 为真时能用 tool=review 取本问待核意见，按常设委托用 suggest 提交修正。不要把待核意见当作标准答案。用共享题篮和题集的原推荐顺序对照教师选留，不从未选题推断长期偏好。若只是平行校验，勿改动原篮或原稿。
 
 ## 组卷和续改
 

@@ -78,6 +78,21 @@ describe("route 5xx error safety", () => {
     expect(mocks.recordDiagnosticFailure).not.toHaveBeenCalled();
   });
 
+  it("不把姓名、文件路径和凭据跟原始异常送进诊断或控制台",async()=>{
+    const marker="TEST_PRIVATE_PAYLOAD";
+    const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+    try {
+      mocks.setGroupLessonCommonMaterial.mockRejectedValueOnce(new Error(marker));
+      const response=await saveGroupLessonMaterial(
+        request("/api/group-lessons/test-target/common-material", { lessonNumber: 1 }),context,
+      );
+      const body=await response.json();
+      expect(body.diagnosticId).toBeTruthy();
+      expect(JSON.stringify([body,mocks.recordDiagnosticFailure.mock.calls])).not.toContain(marker);
+      expect(log.mock.calls.flat().map(String).join()).not.toContain(marker);
+    } finally { log.mockRestore(); }
+  });
+
   it("sanitizes ordinary server failures and records a diagnostic id", async () => {
     mocks.setGroupLessonCommonMaterial.mockRejectedValueOnce(new ServiceError("raw group service failure", 503));
     const groupResponse = await saveGroupLessonMaterial(

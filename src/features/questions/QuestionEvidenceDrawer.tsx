@@ -14,7 +14,7 @@ import {
 } from "@/components/ui";
 import { requestJson } from "@/lib/api-client";
 import type { SessionSummary } from "@/features/teaching-context/types";
-import { QuestionAssetImage, QuestionText } from "./QuestionContent";
+import { PromptContent, QuestionAssetImage, TextBlock } from "./QuestionContent";
 import { QuestionResponseDetailPanel } from "./QuestionResponseDetailPanel";
 import type { QuestionDetailData, SeenSummaryEntry } from "./types";
 
@@ -149,13 +149,9 @@ export function QuestionEvidenceDrawer({
   const currentVersion = activeResponse
     ? detail?.versions.find(v => v.id === activeResponse.questionVersionId) ?? null
     : detail?.currentVersion ?? null;
-  const displayText = (text: string) => currentVersion?.createdBy === "import" && currentVersion.diagramAssetIds.length
-    ? text.replace(/!\[[^\]]*\]\([^)]+\)/g, "（见配图）")
-    : text;
-  const assetIds = [
-    ...(currentVersion?.originalImageAssetId ? [currentVersion.originalImageAssetId] : []),
-    ...(currentVersion?.diagramAssetIds ?? []),
-  ];
+  const display = currentVersion && detail?.displayByVersion?.[currentVersion.id];
+  const extraOriginal = currentVersion?.originalImageAssetId;
+  const answerImages = [...(display?.images ?? []), ...(display?.answerImages ?? [])];
 
   return (
     <Drawer open={Boolean(questionId)} title="题目证据与作答详情" size="wide" onClose={onClose}>
@@ -194,37 +190,20 @@ export function QuestionEvidenceDrawer({
                 </StatusBanner>
               )}
 
-              {currentVersion?.sharedStemText && (
-                <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-2.5 text-xs text-[var(--color-ink-soft)]">
-                  <strong>共用题干：</strong>
-                  <QuestionText part="shared_stem" text={displayText(currentVersion.sharedStemText)} />
-                </div>
-              )}
-
-              <div className="text-sm font-medium text-[var(--color-ink)] whitespace-pre-wrap">
-                <QuestionText part="stem" text={displayText(currentVersion?.stemText ?? "（暂无题干文本）")} />
+              <div className="text-sm font-medium text-[var(--color-ink)]">
+                <PromptContent stem={[display?.shared ?? currentVersion?.sharedStemText,
+                  display?.stem ?? currentVersion?.stemText ?? "（暂无题干文本）"].filter(Boolean).join("\n")}
+                  options={display?.options ?? currentVersion?.options ?? []} scan={display?.scan}
+                  allowed={display?.images ?? currentVersion?.diagramAssetIds} />
               </div>
-
-              {currentVersion && currentVersion.options.length > 0 && (
-                <ul className="space-y-1 text-xs text-[var(--color-ink-soft)]">
-                  {currentVersion.options.map((opt, i) => <li key={i}>{displayText(opt)}</li>)}
-                </ul>
-              )}
-
               <div className="text-xs space-y-1">
-                <div><strong>答案：</strong>{displayText(currentVersion?.answerText ?? "待补")}</div>
-                <div>
-                  <strong>解析：</strong>
-                  {currentVersion?.analysisText ? <QuestionText part="analysis" text={displayText(currentVersion.analysisText)} /> : <span className="text-[var(--color-warning)]">待补</span>}
-                </div>
+                <strong>答案：</strong>
+                <TextBlock text={display?.answer || currentVersion?.answerText || "待补"} allowed={answerImages} />
+                <strong>解析：</strong>
+                <TextBlock text={display?.analysis || currentVersion?.analysisText || "待补"} allowed={answerImages} />
               </div>
-
-              {assetIds.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {assetIds.map((assetId, index) => (
-                    <QuestionAssetImage key={index} id={assetId} alt="题目原图或配图（加载失败时请补录）" />
-                  ))}
-                </div>
+              {extraOriginal && !answerImages.includes(extraOriginal) && (
+                <details><summary>查看原题截图</summary><QuestionAssetImage id={extraOriginal} alt="原题截图" /></details>
               )}
 
               {detail.appearances.length > 0 && (
@@ -281,7 +260,7 @@ export function QuestionEvidenceDrawer({
               {activeResponse ? (
                 <QuestionResponseDetailPanel response={activeResponse} />
               ) : (
-                <p className="text-xs text-[var(--color-muted)]">暂无关联作答记录</p>
+                <p className="text-xs text-[var(--color-muted)]">{detail.responses.length ? "选择一条学生作答，查看当时的题面和作答记录。" : "暂无关联作答记录"}</p>
               )}
             </Card>
 

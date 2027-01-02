@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import type { teachingDesk } from "@/services/b4-ui/teaching-desk";
-import type { PostAction } from "./B5LedgerAndApprovalPanels";
+import type { PostAction } from "./approval-types";
 export type Desk=Awaited<ReturnType<typeof teachingDesk>>;
 const field="block w-full rounded border p-1.5";
 const button="rounded border px-2 py-1 disabled:opacity-50";

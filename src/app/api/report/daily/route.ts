@@ -26,7 +26,6 @@ export async function POST(request: NextRequest) {
       studentCount: result.facts.totals.coveredStudentCount,
     });
   } catch (error) {
-    console.error("[/api/report/daily] error:", error);
     const failure = safeApiError(error, "生成日报失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

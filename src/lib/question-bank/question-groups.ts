@@ -21,7 +21,7 @@ export const groupInput=z.array(z.strictObject({
 export type QuestionGroup=z.infer<typeof groupInput>[number];
 
 export function groupIssue(groups:QuestionGroup[],expected:string[]){
-  const keys=new Set(expected),seen=new Set<string>(),ids=new Set<string>();
+  const keys=new Set(expected),ids=new Set<string>();
   for(const g of groups){
     if(ids.has(g.id))return "题组标识重复";
     ids.add(g.id);
@@ -31,21 +31,26 @@ export function groupIssue(groups:QuestionGroup[],expected:string[]){
     if(parts.size!==g.context.length)return "同一题组的材料标识不能重复";
     const earlier=new Set<string>();
     for(const m of g.members){
-      if(seen.has(m.no)||!keys.has(m.no))return "题组成员需在清单中且只能归属一个题组";
+      if(earlier.has(m.no)||!keys.has(m.no))return "同一组内请按清单引用不同条目";
       if(m.uses?.some(k=>!parts.has(k)))return "请核对引用的共同材料标识";
       if(m.dependsOn?.some(k=>!earlier.has(k)))return "依赖必须指向同组前面的问题";
-      earlier.add(m.no);seen.add(m.no);
+      earlier.add(m.no);
     }
   }
 }
 
 export function membership(groups:QuestionGroup[]|undefined,no:string){
-  const g=groups?.find(g=>g.members.some(m=>m.no===no));
-  if(!g)return;
+  const all=memberships(groups,no);
+  if(all.length)return all.length===1?all[0]:{...all[0],otherGroups:all.slice(1)};
+}
+
+export function memberships(groups:QuestionGroup[]|undefined,no:string){
+  return (groups??[]).filter(g=>g.members.some(m=>m.no===no)).map(g=>{
   const position=g.members.findIndex(m=>m.no===no);
   const m=g.members[position];
   return {id:g.id,title:g.title,position:position+1,
     uses:m.uses??g.context.map(c=>c.id), dependsOn:m.dependsOn??[]};
+  });
 }
 
 // Freeze only the chosen context and prerequisite prompts into the existing
@@ -65,23 +70,19 @@ export function applyGroups(items:Item[],groups:QuestionGroup[],previous:Questio
     if(old.size)q.visualCount=q.diagramRefs.length;
     q.sharedStemText=null;q.hasSharedStem=false;
   }
-  for(const group of groups){
-    const members=new Map(group.members.map(m=>[m.no,m]));
-    for(const member of group.members){
-      const q=byNo.get(member.no);
+  for(const no of linked){
+      const q=byNo.get(no);
       if(!q)continue;
-      const required=new Set([member.no]);
-      for(const m of [...group.members].reverse())if(required.has(m.no)){
-        for(const n of m.dependsOn??[])required.add(n);
+      const required=new Set([no]);
+      for(const key of required)for(const group of memberships(groups,key)){
+        for(const parent of group.dependsOn)if(parent!==no)required.add(parent);
       }
-      const uses=group.context.filter(c=>[...required].some(k=>{
-        const keys=members.get(k)?.uses;
-        return !keys||keys.includes(c.id);
-      }));
-      const parents=group.members.flatMap(m=>{
-        if(!required.has(m.no)||member.no===m.no)return [];
-        const prior=byNo.get(m.no);
-        if(!prior)return ["[待补前问 "+m.no+"]"];
+      const uses=groups.flatMap(group=>group.context.filter(c=>group.members.some(m=>
+        required.has(m.no)&&(!m.uses||m.uses.includes(c.id)))));
+      const parents=[...new Set(groups.flatMap(g=>g.members.map(m=>m.no)))].flatMap(key=>{
+        if(!required.has(key)||key===no)return [];
+        const prior=byNo.get(key);
+        if(!prior)return ["[待补前问 "+key+"]"];
         return [["第 "+prior.rawLabel+" 问", prior.stemText,...prior.options].join("\n")];
       });
       const old=new Set(imageRefs(q.sharedStemText??""));
@@ -91,6 +92,5 @@ export function applyGroups(items:Item[],groups:QuestionGroup[],previous:Questio
       const textOnly=!q.diagramRefs.length;
       q.diagramRefs=[...new Set([...q.diagramRefs.filter(r=>!old.has(r)),...refs])];
       q.visualCount=q.diagramRefs.length || (textOnly?q.visualCount:0);
-    }
   }
 }

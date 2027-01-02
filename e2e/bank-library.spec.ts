@@ -26,8 +26,19 @@ test("题库手动录入、版本修订与待修复隔离", async ({ page }, inf
         args: [title, title, title, title],
       },
       {
-        sql: "INSERT INTO BankIntake(id,materialId,fingerprint,originalJson,imagesJson,issues) VALUES (?,?,?,?,'[]','[\"FORMULA_PLACEHOLDER\"]')",
+        sql: "INSERT INTO Question(id,currentVersionId,reviewState,analysisStatus,updatedAt) VALUES (?,?,'unreviewed','pending_supplement',CURRENT_TIMESTAMP)",
+        args: [title, title+"-v1"],
+      },
+      {
+        sql: "INSERT INTO QuestionVersion(id,questionId,versionNumber,changeKind,stemText,analysisStatus,createdBy) VALUES (?,?,1,'initial_capture',?,'pending_supplement','import')",
+        args: [title+"-v1",title,title+"[FORMULA]"],
+      },
+      {
+        sql: `INSERT INTO QuestionSourceAppearance(id,materialId,questionId,locatorFingerprint,questionNo,origin,importId,originalJson,issues)
+              VALUES (?,?,?,?,'4','import',?,?,'["FORMULA_PLACEHOLDER"]')`,
         args: [
+          title,
+          title,
           title,
           title,
           title,
@@ -48,7 +59,7 @@ test("题库手动录入、版本修订与待修复隔离", async ({ page }, inf
   await page.getByLabel("题干").fill(title + "手工题");
   await page.getByLabel("答案").fill("A");
   await page.getByRole("button", { name: "保存题目" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "已保存到正式题库" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "已保存到题库" })).toBeVisible();
   await page.getByRole("button", { name: "浏览选题" }).click();
   const manual = page.locator("article").filter({ hasText: title + "手工题" });
   await expect(manual.getByText(title + "手工题", { exact: true })).toBeVisible();
@@ -58,7 +69,7 @@ test("题库手动录入、版本修订与待修复隔离", async ({ page }, inf
   await page.getByRole("button", { name: "保存题目" }).click();
   await expect(manual.getByText(title + "手工题", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "题库维护" }).click();
-  await page.getByRole("button", { name: /待修复/ }).click();
+  await page.getByRole("button", { name: /^待核对/ }).click();
   await page
     .locator("article")
     .filter({ hasText: title })
@@ -73,10 +84,13 @@ test("题库手动录入、版本修订与待修复隔离", async ({ page }, inf
     .filter({ hasText: title })
     .getByRole("button", { name: "修复题目", exact: true })
     .click();
-  await page.getByRole("button", { name: /确认已核对/ }).click();
-  await expect(page.getByText("已保存到正式题库")).toBeVisible();
+  await page.getByRole("button", { name: "保存并标记已核对" }).click();
+  await expect(page.getByText("已保存到题库")).toBeVisible();
   await page.getByRole("button", { name: "浏览选题" }).click();
-  await expect(page.locator("article").getByText(title + "已修复", { exact: true })).toBeVisible();
+  const repaired=page.locator('[data-question-id="'+title+'"]');
+  await expect(repaired.getByText(title+"已修复",{exact:true})).toBeVisible();
+  await expect(repaired.getByText("v3",{exact:true})).toBeVisible();
+  await expect(repaired.getByText("使用时核验",{exact:true})).toHaveCount(0);
 });
 
 test("RC 独立题篮与固定试卷跨刷新并导出",async({page,request})=>{

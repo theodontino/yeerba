@@ -10,7 +10,12 @@ const tagPath = /(?:\s*[>›→]\s*|\s+\/\s+)/;
 const toggle = (tags: string[], tag: string) => tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag].slice(0, 50);
 export const catalogReasons: Record<string, string> = {
   subject_or_level:"题目超出本卷学科或层级", outside_material_scope:"不在所选材料中",
-  unsafe_student_text:"题面疑含答案或私人批注", unsafe_asset:"含整页原件或学生作答图",
+  empty_option: "选项只有标号，请补回原图或文字", option_layout: "核对选项是否并排错录或重复编号",
+  check_question_boundaries: "核对题目起止，可能混入其他题或说明", repeated_text: "检查重复识别的文字",
+  check_notation: "原文有截断或未识别的记号，请对照原件",
+  check_answer_source: "来源标为答案或评分材料，请对照正卷",
+  source_visual: "原卷记有图示，当前版本未绑定局部图，请回看原题",
+  unsafe_student_text:"题面疑含答案、个人信息或私人批注", unsafe_asset:"含整页原件或学生作答图",
   missing_answer_image:"答案配图待补，教师版将标出缺口",
   empty_stem:"题干缺失", version_missing: "固定版本缺失", missing_answer: "答案待补", excluded_knowledge_tag: "含禁选知识",
   beyond_covered_prerequisites: "超出已学先备", prerequisite_scope_unconfirmed: "先备范围尚未确认",

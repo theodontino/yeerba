@@ -101,7 +101,10 @@ export async function scopedRequest(scope:SkillScope,base:SkillId,raw:Record<str
     case "resolve_report_selection":return parse({selectionId:raw.selectionId});
     case "compare_question_budget":return parse(pick(["items","minutes","reserved","covered"]));
     case "get_question_collection":return parse(pick(["search","query","target","materialId","revision","offset","limit","tool"]));
-    case "get_teaching_outline":return parse(pick(["documentId","sectionId","questionId","tag","search","offset"]));
+    case "research_exams":
+      if(raw.classId!==undefined && (raw.classId!==classId || studentId))denied();
+      return parse(pick(["view","materialId","district","school","kind","course","from","to","paperKey","search","role","offset","limit","classId"]));
+    case "get_teaching_outline":return parse(pick(["edition","volume","kind","view","pdfPage","printedPage","documentId","sectionId","questionId","tag","search","offset"]));
     case "find_annotation_terms":return parse(pick(["dimension","search","offset"]));
     case "get_annotation_guide":return parse({});
     case "read_annotation_batch":return parse(pick(["questionIds"]));

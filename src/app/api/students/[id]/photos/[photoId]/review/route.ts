@@ -1,3 +1,4 @@
+import {withoutMediaPaths} from "@/lib/private-media-view";
 import { NextRequest, NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { ServiceError } from "@/services/service-error";
@@ -13,12 +14,12 @@ export async function POST(
     if ((body?.action !== "confirm" && body?.action !== "reject") || typeof body.expectedUpdatedAt !== "string") {
       throw new ServiceError("请提供复核动作和当前照片版本", 400);
     }
-    const { relativeLocator: _, avatarRelativeLocator: __, ...photo } = await reviewStudentPhoto({
+    const photo = withoutMediaPaths(await reviewStudentPhoto({
       studentId: id,
       photoId,
       action: body.action,
       expectedUpdatedAt: body.expectedUpdatedAt,
-    });
+    }));
     return NextResponse.json(photo, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof ServiceError) return NextResponse.json({ error: error.message }, { status: error.status });

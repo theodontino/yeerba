@@ -1,3 +1,4 @@
+import {readOutline} from "@/lib/question-bank/prompt-outline";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -35,6 +36,7 @@ export type RecordRow = {
   no: string | null;
   pageStart: number | null;
   pageEnd: number | null;
+  outline?:string|null;
   stem: string;
   shared: string | null;
   options: string;
@@ -84,6 +86,7 @@ function asEntry(row: RecordRow, origin: Origin) {
     sectionTitle: null,
     sharedStemText: row.shared,
     stemText: stem,
+    ...(row.outline&&permittedIntakeText(row.outline)?{outline:readOutline(row.outline)}:{}),
     options,
     answerText: answer,
     analysisText: analysis,
@@ -126,8 +129,8 @@ function asEntry(row: RecordRow, origin: Origin) {
 
 // A single version scan. Original files and receipt JSON never supply the
 // editable text. Source sharing is evaluated again when following a link.
-export async function* bankEntries(material?: string, target?: SharedTaskTarget, db: Prisma.TransactionClient = prisma) {
-  const library=canReadBank();
+export async function* bankEntries(material?: string, target?: SharedTaskTarget, db: Prisma.TransactionClient = prisma, localTeacher=false) {
+  const library=localTeacher||canReadBank();
   const source=material??null;
   const id=target?.recordId??null;
   let after="";
@@ -135,7 +138,7 @@ export async function* bankEntries(material?: string, target?: SharedTaskTarget,
     const rows=await db.$queryRaw<RecordRow[]>`
       SELECT q.id,q.subject,q.reviewState AS state,v.id AS versionId,coalesce(a.materialId,q.id) AS materialId,
         coalesce(m.title,'独立收录') AS title,a.questionNo AS no,a.pageStart,a.pageEnd,a.origin,a.importId,
-        v.stemText AS stem,v.sharedStemText AS shared,v.optionsJson AS options,
+        v.stemText AS stem,v.outlineJson AS outline,v.sharedStemText AS shared,v.optionsJson AS options,
         v.answerText AS answer,v.analysisText AS analysis,v.diagramAssetIdsJson AS images,
         a.originalJson AS original,a.issues,
         (SELECT json_group_array(tag) FROM QuestionAnnotation t WHERE t.questionId=q.id

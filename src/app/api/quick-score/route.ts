@@ -169,7 +169,6 @@ export async function GET(request: NextRequest) {
       scores: result,
     });
   } catch (error) {
-    console.error("[/api/quick-score] error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
@@ -188,7 +187,6 @@ export async function POST(request: NextRequest) {
     };
     return NextResponse.json(await submitQuickScores({ scores, sessionCode, attendances }));
   } catch (error) {
-    console.error("[/api/quick-score] error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

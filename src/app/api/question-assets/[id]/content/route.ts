@@ -3,14 +3,14 @@ import { ApiError, apiErrorBody, safeApiError } from "@/lib/api-errors";
 import {
   QuestionAssetFileMissingError,
   QuestionAssetNotFoundError,
-  readQuestionAsset,
+  openTeacherAsset,
 } from "@/services/question-asset-storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
@@ -23,19 +23,21 @@ export async function GET(
       );
     }
 
-    const { asset, buffer } = await readQuestionAsset(trimmedId);
+    if (request.headers.has("authorization") || request.headers.get("x-st-caller-kind")==="agent")
+      return NextResponse.json({error:"助教请使用已授权的查题或原答入口"},{status:403,headers:{"Cache-Control":"no-store"}});
+    const { asset, stream, download, privateContent } = await openTeacherAsset(trimmedId, new URL(request.url).searchParams);
     const headers: Record<string, string> = {
       "Content-Type": asset.mimeType,
-      "Content-Length": String(buffer.byteLength),
-      "Cache-Control": "private, max-age=3600",
+      "Content-Length": String(asset.sizeBytes),
+      "Cache-Control": privateContent?"private, no-store":"private, max-age=3600",
       "X-Content-Type-Options": "nosniff",
-      "Content-Disposition": "inline",
+      "Content-Disposition": download?"attachment":"inline",
     };
     if (asset.mimeType.toLowerCase().includes("svg")) {
       headers["Content-Security-Policy"] = "sandbox";
     }
 
-    return new NextResponse(new Uint8Array(buffer), { status: 200, headers });
+    return new NextResponse(stream, { status: 200, headers });
   } catch (error) {
     if (error instanceof QuestionAssetNotFoundError || error instanceof QuestionAssetFileMissingError) {
       return NextResponse.json(

@@ -1,7 +1,8 @@
+import type {OriginalScore} from "./types";
+export type {OriginalScore} from "./types";
 import type { CardScore } from "@/lib/types";
 import type { QuickScoreSavePayload } from "./api";
 
-export type OriginalScore = Pick<CardScore, "scoreA" | "scoreB" | "scoreC" | "present">;
 export type ScoreField = keyof OriginalScore | "note";
 export const SCORE_FIELDS = ["scoreA", "scoreB", "scoreC", "present", "note"] as const;
 const emptyScore: OriginalScore = { scoreA: null, scoreB: null, scoreC: null, present: null };

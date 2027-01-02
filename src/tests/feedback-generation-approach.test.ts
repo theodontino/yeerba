@@ -7,14 +7,11 @@ import {
   parseFeedbackGenerationExecutionSnapshot,
   serializeFeedbackGenerationExecutionSnapshot,
 } from "@/lib/feedback-generation-approach";
-import { FeedbackPlanCreateSchema, defaultFeedbackGenerationPreferences } from "@/lib/feedback-plan";
+import { FeedbackPlanCreateSchema } from "@/lib/feedback-plan";
 import { FeedbackPlanBatchActionSchema, FeedbackPlanBatchCreateSchema } from "@/lib/feedback-plan-batch";
 import { prisma } from "@/lib/prisma";
 import {
-  cloneFeedbackPlanBatchDraft,
-  createFeedbackPlanBatch,
   getFeedbackPlanBatch,
-  saveFeedbackPlanBatchAs,
 } from "@/services/feedback-plan-batch-service";
 import {
   cloneFeedbackPlanDraft,
@@ -117,7 +114,7 @@ describe("feedback generation approach", () => {
     for(const action of ["start","pause","continue","retry","force_stop","retry_with_free"]) expect(FeedbackPlanBatchActionSchema.safeParse({action}).success).toBe(false);
   });
 
-  it("persists the approach through create, save, save-as and batch child creation", async () => {
+  it("persists the approach through create, save, save-as and historical batch inspection", async () => {
     const semester = await prisma.semester.create({
       data: { name: marker, startDate: "2099-01-01", endDate: "2099-12-31" },
     });
@@ -261,14 +258,12 @@ describe("feedback generation approach", () => {
     await expect(prisma.feedbackPlan.findUniqueOrThrow({ where: { id: saved.id } }))
       .resolves.toMatchObject({ generationApproach: "legacy" });
 
-    const batch = await createFeedbackPlanBatch({
-      requestKey: `${marker}-BATCH`,
-      semesterId: semester.id,
-      type: "event_micro",
-      outputRequirement: "批次合成反馈要求",
-      generationApproach: "free",
-      plans: [{ classId: classRecord.id, sessionId: session.id, studentIds: [student.id] }],
-    });
+    const history = await prisma.feedbackPlanBatch.create({data:{
+      requestKey:marker+"-BATCH",semesterId:semester.id,type:"event_micro",outputRequirement:"合成批次",generationApproach:"free",
+      plans:{create:{semesterId:semester.id,classId:classRecord.id,sessionId:session.id,batchOrder:1,inputFingerprint:marker,
+        type:"event_micro",outputRequirement:"合成历史",generationApproach:"free",items:{create:{studentId:student.id}}}}
+    }});
+    const batch = (await getFeedbackPlanBatch(history.id))!;
     expect(batch).toMatchObject({
       generationApproach: "free",
       generationApproachLabel: "自由反馈",
@@ -311,24 +306,6 @@ describe("feedback generation approach", () => {
       legacyReadonly: true,
       plans: [expect.objectContaining({ generationApproach: null, legacyReadonly: true })],
     });
-    await expect(cloneFeedbackPlanBatchDraft({ batchId: batch.id, displayName: "缺少方式的批次修订" }))
-      .rejects.toThrow("必须选择受限反馈或自由反馈");
-    const savedBatch = await saveFeedbackPlanBatchAs({
-      batchId: batch.id,
-      displayName: "自由反馈批次修订",
-      patch: {
-        action: "plan_draft",
-        expectedPlanRevision: batch.planRevision,
-        outputRequirement: batch.outputRequirement,
-        generationApproach: "free",
-        generationPreferences: defaultFeedbackGenerationPreferences("event_micro"),
-        studentSelections: [{ classId: classRecord.id, studentIds: [student.id] }],
-        classOverrides: [],
-        studentOverrides: [],
-      },
-    });
-    expect(savedBatch.generationApproach).toBe("free");
-    expect(savedBatch.plans.every((plan) => plan.generationApproach === "free")).toBe(true);
     await prisma.generationRecord.delete({ where: { id: historicalGeneration.id } });
   });
 });

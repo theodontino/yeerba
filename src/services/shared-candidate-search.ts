@@ -1,7 +1,6 @@
 import {fillBodies, readMaterialMeta, recorded} from "./source-questions";
 import {membership} from "@/lib/question-bank/question-groups";
 import type {RecordRow} from "./bank-search-entries";
-import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
 import {taskSearch} from "@/lib/question-bank/task-search";
 import {intakeAliases} from "@/lib/question-bank/annotation-terms";
 import {teacherTerms} from "./annotation-terms";
@@ -16,10 +15,10 @@ import { answerHint } from "@/lib/question-bank/answer-review";
 import { initialNote, intakeContentIssue, likelyFigure, textFor } from "@/lib/question-bank/intake-analysis";
 import { detectStudentAnswerLeakMarkers } from "@/lib/question-bank/student-answer-markers";
 import { permittedIntakeText } from "@/lib/question-bank/intake-privacy";
-import { parseStoredMaterialMeta } from "./question-capture-service";
+import { parseStoredMaterialMeta } from "./material-meta";
 import { bankEntries, canReadBank, agentCanFindMaterial } from "./bank-search-entries";
 import { ServiceError } from "./service-error";
-import { bankCrops, evidenceImages } from "./agent-evidence";
+import { previewBank, previewCandidate } from "./question-preview";
 
 export function reviewKey(json: string) {
   return createHash("sha256").update(json).digest("hex");
@@ -27,15 +26,26 @@ export function reviewKey(json: string) {
 
 const stale = () => new ServiceError("题目内容或题序已变化，请重新搜索后再核对", 409);
 const denied = () => new ServiceError("设问不在当前授权范围，请重新搜索", 403);
-type Source = { eligible?: number | bigint; id: string; title: string; pagesJson: string; taken: string };
+type Source = { eligible: number; id: string; title: string; pagesJson: string; taken: string };
 const blankAliases = new Map<string, string>();
+function usableSource(m: {usageScope:string; sourceKind:string; _count:{paperIntakeBatches:number}}) {
+  return Number(m.usageScope==="private_teaching"&&!m._count.paperIntakeBatches&&
+    ["pdf","docx","image","webarchive","chem_qb_import"].includes(m.sourceKind));
+}
+// Use the same material-local stable key on search and inspection. A printed
+// label alone never identifies a question across sections or across sheets.
+const unavailableSlots = {
+  where: {origin:{not:"import"}, question:{reviewState:{not:"unreviewed"}}},
+  select: {questionNo:true},
+} as const;
+const takenSlots = (a: Array<{questionNo:string}>) => JSON.stringify(a.map(row=>row.questionNo));
 
 // Authorization is read from the material on every request. Never consult
 // per-process upload grants here, or expand a teacher's selected sequence.
-function* sharedQuestions(source: Source, meta:ReturnType<typeof parseStoredMaterialMeta>, only?: string, library = false) {
+function* sharedQuestions(source: Source, meta:ReturnType<typeof parseStoredMaterialMeta>, only?: string, library = false, localTeacher=false) {
   const review = meta.review ?? {};
-  if (review.excludeAgentSearch || !permittedIntakeText(source.title)) return;
-  if (!review.shared && !(library && agentCanFindMaterial(!!source.eligible, review))) return;
+  if (!source.eligible || (!localTeacher && review.excludeAgentSearch) || !permittedIntakeText(source.title)) return;
+  if (!localTeacher && !review.shared && !(library && agentCanFindMaterial(!!source.eligible, review))) return;
   const byNo = new Map(meta.questions.map((q) => [q.questionNo, q]));
   const ambiguous=new Set<string>();
   const found=new Set<string>();
@@ -49,10 +59,16 @@ function* sharedQuestions(source: Source, meta:ReturnType<typeof parseStoredMate
   // If a prerequisite is outside the shared portion, the dependent
   // question would disclose its text, even if its own number was shared.
   const hidden=new Set<string>();
-  for(const g of meta.groups??[])for(const m of g.members){
-    const q=byNo.get(m.no);
-    if(!order.includes(m.no)||meta.intake?.notes?.[m.no]?.excluded||q?.hasLeakMarkers||
-        m.dependsOn?.some(no=>hidden.has(no)))hidden.add(m.no);
+  const members=(meta.groups??[]).flatMap(g=>g.members);
+  for (const m of members) if (!order.includes(m.no)||meta.intake?.notes?.[m.no]?.excluded||byNo.get(m.no)?.hasLeakMarkers)
+    hidden.add(m.no);
+  // A shared question can depend on another group that is out of scope.
+  let changed=true;
+  while(changed){
+    changed=false;
+    for(const m of members)if(!hidden.has(m.no)&&m.dependsOn?.some(no=>hidden.has(no))){
+      hidden.add(m.no);changed=true;
+    }
   }
   for (const no of order) {
     if ((only !== undefined && only !== no) || taken.has(no) || !permittedIntakeText(no)) continue;
@@ -71,7 +87,7 @@ function* sharedQuestions(source: Source, meta:ReturnType<typeof parseStoredMate
       ? original.stemText.replace(/^.*(?:姓名|学号)[ \t]*[:：].*$/gmu, "〔身份栏已隐藏〕")
       : original.stemText;
     const masked = stem !== original.stemText;
-    const q = masked ? { ...original, stemText: stem } : original;
+    const q = masked ? { ...original, outline:undefined, stemText: stem } : original;
     if (!permittedIntakeText(textFor(q))) continue;
     const note = meta.intake?.notes?.[no];
     if (note?.excluded) continue;
@@ -111,25 +127,24 @@ function* sharedQuestions(source: Source, meta:ReturnType<typeof parseStoredMate
 
 // Resolve a saved question ID back into the same scoped read used by find.
 // Never infer a sub-question number or expose unfiltered import payloads.
-export async function pendingTarget(db:Prisma.TransactionClient,questionId:string,versionId?:string){
+export async function pendingTarget(db:Prisma.TransactionClient,questionId:string,versionId?:string,localTeacher=false){
   const a=await db.questionSourceAppearance.findFirst({
     where:{questionId,question:{reviewState:"unreviewed",currentVersionId:versionId}},
     select:{materialId:true,questionNo:true,importId:true,material:{select:{pagesJson:true,title:true,sourceKind:true,
-      usageScope:true,_count:{select:{paperIntakeBatches:true}}}}}
+      usageScope:true,appearances:unavailableSlots,_count:{select:{paperIntakeBatches:true}}}}}
   });
   if(!a)return;
   const {materialId,material}=a;
   if(a.importId){
-    for await(const e of bankEntries(materialId,undefined,db)){
+    for await(const e of bankEntries(materialId,undefined,db,localTeacher)){
       if(e.origin!=="inbox"||e.id!==a.importId)continue;
       const task=candidateTasks(e.q,e.context).next().value;
       if(task)return {materialId,no:e.q.questionNo,origin:"inbox" as const,recordId:e.id,revision:e.revision,part:task.part,ref:task.ref};
     }
   }else{
-    const eligible=Number(material.usageScope==="private_teaching"&&!material._count.paperIntakeBatches&&
-      ["pdf","docx","image","webarchive","chem_qb_import"].includes(material.sourceKind));
-    const [source]=sharedQuestions({...material,id:materialId,eligible,taken:"[]"},
-      await readMaterialMeta(material.pagesJson,db),a.questionNo,canReadBank());
+    const eligible=usableSource(material);
+    const [source]=sharedQuestions({...material,id:materialId,eligible,taken:takenSlots(material.appearances)},
+      await readMaterialMeta(material.pagesJson,db),a.questionNo,localTeacher||canReadBank(),localTeacher);
     if(!source)return;
     const task=candidateTasks(source.q,source.context).next().value;
     if(task)return {materialId,no:a.questionNo,revision:reviewKey(material.pagesJson),part:task.part,ref:task.ref};
@@ -164,10 +179,10 @@ export async function pendingAdvice(db:Prisma.TransactionClient,versionId?:strin
 
 const selectionUsage = "已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。";
 
-export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma, tool?: "preview"|"review") {
+export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.TransactionClient = prisma, tool?: "preview"|"review"|"answer_preview", localTeacher = false) {
   if (target.origin || target.recordId) {
-    if ((tool && (tool !== "preview" || target.origin !== "bank")) || !target.origin || !target.recordId || !canReadBank()) throw denied();
-    for await (const entry of bankEntries(target.materialId, target, db)) {
+    if ((tool && (tool === "review" || target.origin !== "bank")) || !target.origin || !target.recordId || (!localTeacher && !canReadBank())) throw denied();
+    for await (const entry of bankEntries(target.materialId, target, db, localTeacher)) {
       if(entry.origin==="candidate")continue;
       const { q, context, origin, revision } = entry;
       if (entry.materialId !== target.materialId || q.questionNo !== target.no) throw denied();
@@ -176,13 +191,12 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         (t) => t.part === target.part && t.ref === target.ref,
       );
       if (!task) throw stale();
-      const crops = origin === "bank" && entry.questionVersionId
-        ? await bankCrops(db, entry.questionId, entry.questionVersionId, entry.materialId, target.no)
-        : [];
-      if (tool === "preview" && !crops.length) throw new ServiceError("本题没有可共享的裁图，可在题库核对原件。", 403);
+      const preview = origin === "bank" && entry.questionVersionId
+        ? await previewBank(db, entry.questionId, entry.questionVersionId, entry.materialId, q, tool)
+        : { canPreview: false, canPreviewAnswer: false, previewIndex: [], content:undefined,
+          previewReason:"旧收件箱只提供文字，请教师从题源核对图片。",notice:"旧收件箱只提供文字，请从题源核对，原答案缺失时留空。" };
       return {
-        canPreview: crops.length > 0,
-        ...(tool === "preview" ? { content: await evidenceImages(crops) } : {}),
+        ...preview,
         status: "question_detail",
         usage: selectionUsage,
         origin,
@@ -196,6 +210,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         original: {
           sharedStem: q.sharedStemText,
           stem: q.stemText,
+          outline:q.outline,
           options: q.options,
           answer: q.answerText,
           analysis: q.analysisText,
@@ -203,10 +218,6 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
         catalogTerms: context.catalogTerms,
         needsVisualReview: !!context.hasImages || !!entry.contentIssue,
         contentIssue: entry.contentIssue,
-        notice:
-          crops.length ? "已收录题当前版本。需要看图时，原样传回 target，使用 inspect 和 tool=preview。" : origin === "bank"
-            ? "已收录题当前版本，暂无可分享的裁图。"
-            : "已入库，来自旧导入记录，原答案缺失时留空。",
       };
     }
     throw denied();
@@ -228,15 +239,11 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
   const [source] = sharedQuestions(
     {
       ...row,
-      eligible: Number(
-        row.usageScope === "private_teaching" &&
-          !row._count.paperIntakeBatches &&
-          ["pdf", "docx", "image", "webarchive", "chem_qb_import"].includes(row.sourceKind),
-      ),
+      eligible: usableSource(row),
       taken: JSON.stringify(row.appearances.filter(a=>a.question.reviewState!=="unreviewed" && a.origin!=="import").map((a) => a.questionNo)),
     },
     meta,target.no,
-    canReadBank(),
+    localTeacher||canReadBank(), localTeacher,
   );
   if (!source) throw denied();
   if (reviewKey(row.pagesJson) !== target.revision) throw stale();
@@ -244,19 +251,17 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
   const hit = Array.from(candidateTasks(q, context)).find((t) => t.ref === target.ref && t.part === target.part);
   if (!hit) throw stale();
   const link=row.appearances.find(a=>a.origin==="sheet"&&a.questionNo===target.no);
-  const permitted = !!meta.review?.shared && !!meta.review.shareCrops;
   if (tool && !meta.review?.shared) throw denied();
   const pending = tool==="review" ? (meta.review?.checks??[]).filter(c =>
       !c.outdated && c.questionHash===reviewKey(JSON.stringify(q)) && c.target.no===target.no &&
       c.target.part===target.part && c.target.ref===target.ref
     ).map(c=>c.suggestion).filter(s=>permittedIntakeText(JSON.stringify(s))) : undefined;
-  const images = tool==="preview" ? await previewSharedQuestion(meta,q,permitted) : undefined;
+  const preview = await previewCandidate(db,row,meta,q,tool);
   return {
-    ...(images ? {content:images} : {}),
+    ...preview,
     ...(pending ? {pendingSuggestions:pending} : {}),
     pendingAdvice:await pendingAdvice(db,link?.question.currentVersionId),
     questionId:link?.questionId,versionId:link?.question.currentVersionId??undefined,group:source.group,
-    canPreview: permitted && !!q.regions?.length && !q.requiresManualCrop && !q.hasLeakMarkers,
     canSuggest:!!meta.review?.shared,
     status: "question_detail",
     usage: selectionUsage,
@@ -269,6 +274,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
     original: {
       sharedStem: q.sharedStemText,
       stem: q.stemText,
+          outline:q.outline,
       options: q.options,
       answer: q.answerText,
       analysis: q.analysisText,
@@ -281,32 +287,7 @@ export async function inspectSharedTask(target: SharedTaskTarget, db: Prisma.Tra
     needsVisualReview: context.hasImages || !!q.requiresManualCrop || !!contentIssue,
     contentIssue,
     teacherPath: candidatePath(target),
-    notice: permitted ? "已允许按题核图。用 inspect 带 tool=preview 取裁图，tool=review 查待核建议。建议不等于教师确认。" :
-      "保留原文和教师修订。合列答案仅供查证，不直接视为该小问的答案。已入库，需看图时请教师在本机核对。",
   };
-}
-
-// Use stored regions only. Do not accept a page, asset id or coordinates from a search client.
-async function previewSharedQuestion(
-  meta: ReturnType<typeof parseStoredMaterialMeta>, q: Parameters<typeof candidateTasks>[0], enabled:boolean
-) {
-  if (!enabled) throw new ServiceError("教师尚未允许助教查看本卷裁图。可从核对页管理共享。",403);
-  if (q.hasLeakMarkers || q.requiresManualCrop || !q.regions?.length ||
-      !permittedIntakeText(textFor(q)) || unsafeStudentText(q.stemText) || q.stemText.includes("〔身份栏已隐藏〕")) throw denied();
-  const { studentCrop } = await import("./question-asset-storage");
-  const { readIntakePage } = await import("./qwen-intake-runner");
-  const images = [];
-  for (const rect of q.regions) {
-    const page = rect.page ?? q.pageStart, pg = meta.pages[page-1], id=meta.pageRasterAssetIds[page-1];
-    if (!pg || !id || rect.w<=0 || rect.h<=0 || (rect.w>=pg.width && rect.h>=pg.height) ||
-        (!meta.review?.companion && q.answerPages?.includes(page)) ||
-        meta.intake?.agentPaper?.catalog?.["p"+page]?.answers.length ||
-        pg.textLines.some(l=>l.y+l.height>rect.y && l.y<rect.y+rect.h && (!permittedIntakeText(l.text)||unsafeStudentText(l.text)))) throw denied();
-    const masks=pg.textLines.flatMap(l=>l.overprints?.map(o=>o.rect)??[]);
-    const img=await studentCrop(await readIntakePage(id),rect,masks);
-    images.push({type:"image" as const,mimeType:"image/png",data:img.data.toString("base64")});
-  }
-  return images;
 }
 
 // Corrections never become question text, annotations, sharing settings or
@@ -318,12 +299,13 @@ export async function suggestSharedTask(target: SharedTaskTarget, suggestion: Ta
     throw new ServiceError("请移除学生信息和私人联系方式", 400);
   const row = await prisma.sourceMaterial.findUnique({
     where: { id: target.materialId },
-    select: { id: true, title: true, pagesJson: true, appearances: { select: { questionNo: true,questionId:true,origin:true,question:{select:{currentVersionId:true,reviewState:true}} } } },
+    select: { id:true, title:true, pagesJson:true, sourceKind:true, usageScope:true,
+      _count:{select:{paperIntakeBatches:true}}, appearances:unavailableSlots },
   });
   if (!row) throw denied();
   const meta=await readMaterialMeta(row.pagesJson);
   const [source] = sharedQuestions(
-    { ...row, taken: JSON.stringify(row.appearances.filter(a=>a.question.reviewState!=="unreviewed" && a.origin!=="import").map((a) => a.questionNo)) },
+    { ...row, eligible:usableSource(row), taken:takenSlots(row.appearances) },
     meta,target.no,
   );
   if (!source) throw denied();
@@ -389,10 +371,11 @@ export async function searchSharedTasks(
   revision?: string,
   materialId?: string,
   sharedIds?: Set<string>,
+  localTeacher = false,
 ) {
   // Read and discard one small group of materials at a time. This avoids
   // building a complete intake sheet and running duplicate checks per paper.
-  const library = canReadBank();
+  const library = localTeacher || canReadBank();
   // A proposed term is only a search hint. candidateTasks checks its exact part and quotation.
   const hints=new Map<string,import("@/lib/contracts/question-intake").IntakeLabel[]>();
   if(library && query.trim()){
@@ -454,7 +437,7 @@ export async function searchSharedTasks(
     // Read question bodies exactly once. Fetch the intake notes only for
     // materials represented by these rows, never search the OCR text.
     const sheets=new Map<string,RecordRow[]>();
-    for await(const entry of bankEntries(materialId)){
+    for await(const entry of bankEntries(materialId,undefined,prisma,localTeacher)){
       if(entry.origin!=="candidate"){yield entry;continue;}
       const items=sheets.get(entry.row.materialId)??[];
       items.push(entry.row);sheets.set(entry.row.materialId,items);
@@ -462,17 +445,17 @@ export async function searchSharedTasks(
     const ids=[...sheets.keys()].sort();
     for(let i=0;i<ids.length;i+=24){
       const materials=await prisma.sourceMaterial.findMany({where:{id:{in:ids.slice(i,i+24)}},
-        select:{id:true,title:true,pagesJson:true},orderBy:{id:"asc"}});
+        select:{id:true,title:true,pagesJson:true,appearances:unavailableSlots},orderBy:{id:"asc"}});
       for(const m of materials){
         const rows=sheets.get(m.id)!;
         const byNo=new Map(rows.map(v=>[v.no,v]));
         const meta=parseStoredMaterialMeta(m.pagesJson);
-        const versions=new Map(rows.map(v=>[v.versionId!,{id:v.versionId!,stemText:v.stem,optionsJson:v.options,
+        const versions=new Map(rows.map(v=>[v.versionId!,{id:v.versionId!,stemText:v.stem,optionsJson:v.options,outlineJson:v.outline,
           answerText:v.answer,analysisText:v.analysis,sharedStemText:v.shared}]));
         meta.questions=meta.questions.filter(q=>byNo.has(q.questionNo));
         fillBodies(meta,versions);
         const revision=reviewKey(m.pagesJson);
-        for(const entry of sharedQuestions({...m,taken:"[]",eligible:1},meta,undefined,library)){
+        for(const entry of sharedQuestions({...m,taken:takenSlots(m.appearances),eligible:1},meta,undefined,library,localTeacher)){
           const version=byNo.get(entry.q.questionNo)!;
           yield {...entry,origin:"candidate" as const,materialId:m.id,title:m.title,revision,
             questionId:version.id,questionVersionId:version.versionId!};

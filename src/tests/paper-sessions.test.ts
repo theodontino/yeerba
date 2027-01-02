@@ -2,7 +2,7 @@ import { it, expect, vi } from "vitest";
 import sharp from "sharp";
 import { paperDesk, nativePage } from "@/services/paper-desk";
 import type { StoredMaterialPagesMeta as Paper } from "@/services/question-capture-service";
-import * as reader from "@/services/qwen-intake-runner";
+import * as reader from "@/services/intake-page";
 
 function sheet(texts: string[]): Paper {
   return {
@@ -123,4 +123,42 @@ it("轻量录入缺答案可检索，发现串题会请求复核，核实后保�
  expect(saved.intake?.solutions).toBeUndefined();
  expect(saved.questions.every(q=>!q.answerText)).toBe(true);
  expect(intakeCoverage(saved).repairs).toHaveLength(2);
+});
+
+it("不清楚印刷编号、题目边界或分组时也能交回，不把它算成整卷核对完毕",async()=>{
+  let saved=sheet(["只有一页的合成混排资料，不包含答案。"]);
+  const desk=paperDesk(saved,undefined,undefined,new Map(),async next=>{saved=next},()=>{});
+  await desk.call("paper",{page:1});
+  const placed=await desk.call("draft",{page:1,brief:"多种图形临时合录",stem:"待区分的图形和材料。"});
+  expect(placed).not.toHaveProperty("isError");
+  const no=saved.questions[0].questionNo;
+  expect(no).toMatch(/^片段-/);
+  expect(saved.questions[0].requiresManualCrop).toBe(true);
+  await desk.call("deliver",{items:[{no},{no:"漏记"}]});
+  expect(desk.status()).toMatchObject({received:1,delivered:1,complete:false});
+  await desk.call("review",{expected:[no]});
+  expect(saved.intake?.agentPaper?.unlisted).toBeUndefined();
+  expect(saved.questions[0].stemText).toBe("待区分的图形和材料。");
+});
+
+it("委托内重读 Word 取回新识别的字和匹配图号，旧段落与已存草稿不变",async()=>{
+  const old = sheet(["合成题 [FORMULA] ![图](docx-img-2)"]);
+  old.pageRasterAssetIds = [];
+  const save=vi.fn();
+  const rereadWord=vi.fn(async()=>({
+    lines:["合成题 ρ ![图](docx-img-5) ![未匹配](docx-img-7)"],
+    images:[{id:"test-only",ref:"docx-img-5",storedRef:"docx-img-2"}], unsupported:1,
+  }));
+  const desk=paperDesk(old,undefined,undefined,new Map(),save,()=>{},{rereadWord});
+  const read=async (reread=false)=>JSON.stringify((await desk.call("paper",{view:"word",reread})).content);
+  expect(await read()).toContain("合成题 [FORMULA]");
+  expect(rereadWord).not.toHaveBeenCalled();
+  expect(await read(true)).toContain("合成题 ρ ![图](docx-img-2) [缺图]");
+  expect(await read()).toContain("合成题 [FORMULA]");
+  expect(await desk.call("draft",{no:1,fromLine:1,toLine:1,stem:"合成题",brief:"合成说明\n学生作答：测试内容"})).toHaveProperty("isError",true);
+  expect(save).not.toHaveBeenCalled();
+  rereadWord.mockResolvedValueOnce({lines:["学生作答：某选项"],images:[],unsupported:0});
+  expect(await desk.call("paper",{reread:true})).toHaveProperty("isError",true);
+  expect(await paperDesk(old,undefined,undefined,new Map(),save,()=>{}).call("paper",{reread:true}))
+    .toHaveProperty("isError",true);
 });

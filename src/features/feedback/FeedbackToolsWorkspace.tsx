@@ -15,7 +15,7 @@ import { useFeedbackTaskContext } from "./useFeedbackTaskContext";
 
 const tools = [
   ["manual-facts", "人工补录"], ["fact-editor", "事实编辑器"], ["pdf-manager", "PDF 管理"], ["materials", "公共材料"],
-  ["plan-builder", "特殊计划"], ["active-plans", "当前任务"], ["model-settings", "模型设置"],
+  ["plan-builder", "特殊计划"], ["active-plans", "当前任务"],
 ] as const;
 
 export default function FeedbackToolsWorkspace({ tool }: { tool: string }) {
@@ -57,6 +57,5 @@ export default function FeedbackToolsWorkspace({ tool }: { tool: string }) {
     {currentTool === "fact-editor" && <Section title="当前课次事实" description="这里浏览当前课次所有学生结构化事实；进入学生档案可做精细修改。"><div className="feedback-tool-grid">{(context.data?.students ?? []).map((student) => <article key={student.id}><div><strong>{student.name}</strong><Badge tone={student.preview.today.length ? "info" : "neutral"}>{student.preview.today.length} 条本课事实</Badge></div>{student.preview.today.length ? student.preview.today.map((fact) => <p key={fact}>{fact}</p>) : <p>暂无本课事实</p>}<Link href={`/students/${student.id}`}>打开学生档案 →</Link></article>)}</div></Section>}
     {currentTool === "pdf-manager" && <Section title="PDF 管理" description="查看本次导入的试卷和答卷，可返回核对页调整绑定。">{run ? <><p>{run.sourceManifest.filter((source) => source.kind === "assessment_pdf").length} 份 PDF · {Object.keys(run.appliedSummary.assessmentEvidence ?? {}).length} 名学生已匹配</p><div className="feedback-tool-grid">{run.sourceManifest.filter((source) => source.kind === "assessment_pdf").map((source, index) => <article key={`${source.name}:${index}`}><strong>{source.name}</strong><span>当前运行：{run.status}</span></article>)}</div><Link className="ui-button ui-button--secondary ui-button--md" href={`/feedback?semesterId=${encodeURIComponent(context.context.semesterId)}&class=${encodeURIComponent(context.context.className)}&sessionCode=${encodeURIComponent(context.context.sessionCode)}&intakeRunId=${encodeURIComponent(run.id)}`}>返回统一核对</Link></> : <StatusBanner tone="info">尚未选择导入任务。请从课后任务或当前任务打开需要管理的材料运行。</StatusBanner>}</Section>}
     {currentTool === "materials" && <Section title="公共材料" description="公共材料只作为课程背景，确认修订后复制进任务快照。">{context.data?.groupProgress?.lesson?.confirmedMaterial ? <pre className="feedback-tool-material">{context.data.groupProgress.lesson.confirmedMaterial.groupFeedbackRaw}</pre> : context.data?.sessionCommonMaterial?.material ? <pre className="feedback-tool-material">{context.data.sessionCommonMaterial.material.groupFeedbackRaw}</pre> : <p>当前课次没有已确认公共材料。</p>}<Link className="ui-button ui-button--secondary ui-button--md" href={`/semesters/${encodeURIComponent(context.context.semesterId)}#semester-common-materials`}>管理学期公共材料</Link></Section>}
-    {currentTool === "model-settings" && <Section title="模型设置" description="可在系统设置中调整模型与角色分配。"><Link className="ui-button ui-button--primary ui-button--md" href="/system/configuration">打开系统模型配置</Link></Section>}
   </main>;
 }

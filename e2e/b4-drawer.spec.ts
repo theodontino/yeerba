@@ -51,13 +51,19 @@ test("题目抽屉显示各部分表格并在切换版本后重试配图", async
       await expect(rendered.getByRole("cell", { name: "甲" })).toBeVisible();
     }
     expect(await drawer.locator("p table, p p").count()).toBe(0);
+    // Full source scans live outside the student prompt. Expand the
+    // teacher-only comparison and keep it open while changing versions.
+    await expect(drawer.getByText("暂无关联作答记录")).toHaveCount(0);
+    await expect(drawer.getByText("查看原题截图")).toBeVisible();
+    await expect(drawer.getByAltText("原题截图")).not.toBeVisible();
+    await drawer.getByText("查看原题截图").click();
     await expect(drawer.getByText(/缺图，配图暂时无法显示/)).toBeVisible();
     await drawer.getByLabel("选择学生作答").selectOption(responseId);
-    await expect(drawer.getByAltText(/题目原图或配图/)).toHaveJSProperty("naturalWidth", 16);
+    await expect(drawer.getByAltText("原题截图")).toHaveJSProperty("naturalWidth", 16);
     await drawer.getByLabel("选择学生作答").selectOption("");
     await expect(drawer.getByText(/缺图，配图暂时无法显示/)).toBeVisible();
     await drawer.getByLabel("选择学生作答").selectOption(responseId);
-    await expect(drawer.getByAltText(/题目原图或配图/)).toHaveJSProperty("naturalWidth", 16);
+    await expect(drawer.getByAltText("原题截图")).toHaveJSProperty("naturalWidth", 16);
   } finally {
     await db.execute({ sql: "DELETE FROM StudentQuestionResponse WHERE id=?", args: [responseId] });
     await db.execute({ sql: "DELETE FROM Question WHERE id=?", args: [id] });

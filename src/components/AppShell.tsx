@@ -47,7 +47,6 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
       ["手动评分", "/quick-score"],
       ["录音转写", "/diarize"],
       ["教学总结", "/daily-report"],
-      ["教学报表", "/report"],
     ],
   },
   {

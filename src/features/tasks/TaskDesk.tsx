@@ -1,4 +1,6 @@
 "use client";
+
+import {pollVisible} from "@/lib/visible-poll";
 import Link from "next/link";
 import {useSearchParams} from "next/navigation";
 import {useEffect,useState} from "react";
@@ -51,7 +53,6 @@ function Task({job}:{job:Job}){
   const [filter,setFilter]=useState("all");
   const [plan,edit]=useState("");
   const [opened,remember]=useState<string[]>([]);
-  const {workspaceState}=useCommand();
   const {snapshot:s}=job;
   const historical=job.revision!==job.latest;
   const done=s.results.filter(i=>i.status==="completed").length;
@@ -109,27 +110,35 @@ export default function TaskDesk(){
  const {semesterId,workspaceState,reload}=useCommand();
  const [data,set]=useState<{url:string;feed:Feed}>();
  const [error,fail]=useState(false);
- const [refresh,update]=useState(0);
+ const [refresh,update]=useState<{url:string;jobId?:string}>();
  const [delegating,toggle]=useState(params.has("delegate"));
  const [goal,change]=useState("处理本次课后工作，整理课堂证据和作答，生成反馈草稿，列出待确认事项与下次练习建议。");
  const url="/api/tasks?"+params;
  useEffect(()=>{
-   const c=new AbortController();
-   const read=()=>requestJson<Feed>(url,{signal:c.signal}).then(feed=>{if(!c.signal.aborted){set(old=>old?.url===url && old.feed.task && feed.task && old.feed.task.id!==feed.task.id ? old : {url,feed});fail(false)}}).catch(()=>{if(!c.signal.aborted)fail(true)});
-   void read();
-   const tick=setInterval(()=>{
-     if(document.hidden)return;
-     requestJson<Feed>(url,{signal:c.signal}).then(next=>{
-       if(!c.signal.aborted)set(old=>old?.url===url && old.feed.task ? {url,feed:{...next,task:old.feed.task}}:old);
-     }).catch(()=>{if(!c.signal.aborted)fail(true)});
-   },15000);
-   return ()=>{clearInterval(tick);c.abort()};
+   let first=true;
+   let selected=refresh?.url===url ? refresh.jobId : undefined;
+   return pollVisible(15000,signal=>{
+     const target=new URL(url,window.location.origin);
+     if(selected)target.searchParams.set("jobId",selected);
+     return requestJson<Feed>(target,{signal});
+   },feed=>{
+     const replace=first;
+     first=false;
+     selected??=feed.task?.id;
+     set(old=>{
+       const current=old?.url===url ? old.feed.task : null;
+       // Refresh the list on every successful read. An incoming checkpoint
+       // must not replace the teacher's active task or erase their edits.
+       return {url,feed:current&&!replace?{...feed,task:current}:feed};
+     });
+     fail(false);
+   },()=>fail(true));
  },[url,refresh]);
  const feed=data?.url===url?data.feed:null;
  const task=feed?.task;
  const scope=Object.fromEntries(["classId","studentId","sessionId","sessionCode"].flatMap(k=>params.get(k)?[[k,params.get(k)]]:[]));
  return <div className="task-desk">
-   <header><Bot/><h1>Agent 任务</h1><button onClick={()=>{reload();update(v=>v+1)}}><RefreshCw size={14}/>刷新</button><button className="task-primary" onClick={()=>toggle(!delegating)}>委派任务</button></header>
+   <header><Bot/><h1>Agent 任务</h1><button onClick={()=>{reload();update({url,jobId:task?.id})}}><RefreshCw size={14}/>刷新</button><button className="task-primary" onClick={()=>toggle(!delegating)}>委派任务</button></header>
    {error&&<p role="alert">检查点读取失败，请刷新。已显示的记录可能过期。</p>}
    {task && !params.has("revision") && feed?.jobs.some(j=>j.id===task.id&&j.revision>task.revision)&&
      <p role="status">有新交接，请保存当前编辑后刷新。</p>}
@@ -140,7 +149,7 @@ export default function TaskDesk(){
    </aside>
    {delegating||(!task&&feed&&!params.has("jobId"))?<article><h2>委派给外部助教</h2>
      <p>使用 student-track-after-class · {params.has("sessionId")?"当前课次":params.has("classId")?"当前班级":"请在任务中注明班级和日期"}</p>
-     <textarea aria-label="任务目标" value={goal} onChange={e=>change(e.target.value)}/>
+     <textarea aria-label="任务目标" value={goal} onChange={e=>{toggle(true);change(e.target.value)}}/>
      <div className="task-row"><CopyTask label="复制委派内容" text={goal+"\n"+JSON.stringify({skill:"student-track-after-class",semesterId,...scope,preference:workspaceState?.presentation.preference??"auto",instruction:"使用面向教师的简洁中文，内部编号和技术字段只放在引用中。按阶段 save_checkpoint，遇到不确定项记录 questions，保留已完成项。等待教师审批，不对外发送。"})}/></div></article>
    :task?<Task key={task.id+":"+params.get("revision")} job={task}/>:<p>{feed?"该检查点不可用":error?"暂时无法读取":"读取交接记录…"}</p>}
    </div>

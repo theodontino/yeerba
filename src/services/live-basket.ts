@@ -3,8 +3,9 @@ import type {DraftView} from "@/lib/contracts/editable-paper";
 import {trayAction,samePick,type Tray,type PickRow,type PickRequest} from "@/lib/contracts/live-basket";
 import {canonicalSha256} from "./evaluation/canonical-hash";
 import {inspectSharedTask,pendingTarget} from "./shared-candidate-search";
+import {readOutline} from "@/lib/question-bank/prompt-outline";
 import {intakeTasks} from "@/lib/question-bank/intake-tasks";
-import {optionLines,imageRefs,imageRoles} from "@/lib/question-bank/paper-images";
+import {appearanceImages,bindVersionImages,imageRefs} from "@/lib/question-bank/paper-images";
 import {pinCandidate,readPin,excerptText} from "./picked-candidates";
 import {ServiceError} from "./service-error";
 import {canReadBank} from "./bank-search-entries";
@@ -81,57 +82,44 @@ export async function materializePick(db:PrismaClient,p:PickRequest,author:Actor
   if(p.target&&(p.questionId||p.versionId))fail("原题引用与候选定位只能选一种",400);
   if(unsafeStudentText(reason))fail("推荐理由请勿填写学生信息",400);
   if(!p.target&&p.questionId&&p.versionId&&!p.excerpt){
-    const target=await pendingTarget(db,p.questionId,p.versionId);
+    const target=await pendingTarget(db,p.questionId,p.versionId,author==="teacher");
     if(target)p={...p,target};
   }
   if(p.target&&p.target.origin!=="bank"){
-    const {pin,id}=await pinCandidate(db,p.target,!!p.excerpt);
+    const {pin,id}=await pinCandidate(db,p.target,!!p.excerpt,author);
     if(p.questionId&&(pin.questionId!==p.questionId||pin.versionId!==p.versionId))return fail("原题已更新，请重新选入");
     const {target,warning,href,part,type,topic,difficulty,source,location}=pin;
     const key=JSON.stringify([pin.questionId,part]);
     return {key,questionId:pin.questionId!,versionId:pin.versionId!,candidateRef:id,
-      author,target,part,reason,title:pin.description,type,topic,difficulty,location,warning,href,
-      stem:source.stem,options:source.options,answer:source.answer,analysis:source.analysis,images:source.images};
+      author,target,part,points:pin.points,reason,title:pin.description,type,topic,difficulty,location,warning,href,
+      stem:source.stem,options:source.options,answer:source.answer,analysis:source.analysis,images:source.images,
+      answerImages:source.answerImages,scan:source.scan};
   }
-  const hit=p.target?await inspectSharedTask(p.target,db):undefined;
+  const hit=p.target?await inspectSharedTask(p.target,db,undefined,author==="teacher"):undefined;
   const questionId=hit&&"questionId" in hit?hit.questionId:p.questionId;
   const versionId=hit&&"versionId" in hit?hit.versionId:p.versionId;
   if(!questionId||!versionId||author==="agent"&&!canReadBank())return fail("需要可访问的原题与固定版本",403);
   const v=await db.questionVersion.findFirst({where:{id:versionId,questionId},
-    include:{question:{include:{appearances:{take:1,include:{material:{select:{title:true}}}},annotations:{where:{isActive:true},take:60}}}}});
+    include:{question:{include:{appearances:{orderBy:[{createdAt:"asc"},{id:"asc"}],select:{questionNo:true,maxScore:true,imagesJson:true,material:{select:{title:true}}}},annotations:{where:{isActive:true},take:60}}}}});
   if(!v||v.question.reviewState==="withdrawn"||v.question.reviewState==="unreviewed"&&v.question.currentVersionId!==versionId)return fail("题目版本已不可用，请刷新选题结果");
   if(v.question.reviewState!=="recorded"&&author==="agent")return fail("待核题请直接交回检索结果的 target",403);
   const a=v.question.appearances[0];
   const label=(key:string)=>v.question.annotations.find(l=>(!l.questionVersionId||l.questionVersionId===v.id)&&l.dimension===key)?.tag??"";
-  const options=optionLines(v.optionsJson), part=p.excerpt?p.target?.part??"":"";
+  const content=bindVersionImages(v,appearanceImages(v.question.appearances));
+  const options=content.options, part=p.excerpt?p.target?.part??"":"";
   if(p.excerpt&&!part)fail("请先指定要摘取的小问",400);
-  const task=intakeTasks({stemText:v.stemText,options},true);
+  const task=intakeTasks({stemText:content.stem,options,outline:readOutline(v.outlineJson)},true);
   const chosen=part?task.find(t=>t.ref===p.target?.ref&&t.part===part):null;
   if(part&&!chosen)fail("此题的小问已变化");
-  let stem=part&&chosen?excerptText(v.sharedStemText,v.stemText,options,part,chosen.text):
-    [v.sharedStemText,v.stemText].filter(Boolean).join("\n");
-  const answer=v.answerText??"";
-  const images:string[]=[];
-  if(imageRefs([stem,...options].join("\n")).length){
-    const data=await db.questionSourceAppearance.findFirst({where:{questionId,origin:{in:["import","sheet"]}},select:{imagesJson:true}});
-    const roles=imageRoles(v,JSON.parse(data?.imagesJson||"[]"));
-    const aliases=new Map<string,string>();
-    if(!roles.conflict)for(const [id,keys] of roles.refsById){
-      if(roles.student.includes(id))for(const k of keys)aliases.set(k,id);
-    }
-    const fix=(s:string)=>s.replace(/!\[[^\]]*\]\(([^)\s]+)\)/g,(_,ref:string)=>{
-      const key=aliases.get(ref);
-      if(!key)return "[缺图]";
-      if(!images.includes(key))images.push(key);
-      return "![]("+key+")";
-    });
-    stem=fix(stem);
-    if(!part)options.splice(0,options.length,...options.map(fix));
-  }
+  const stem=chosen?.excerpt?[content.shared,chosen.excerpt].filter(Boolean).join("\n"):part&&chosen?excerptText(content.shared,content.stem,options,part,chosen.text):
+    [content.shared,content.stem].filter(Boolean).join("\n");
+  const answer=content.answer;
+  const images=part?content.images.filter(id=>imageRefs(stem).includes(id)):content.images;
   return {key:JSON.stringify([questionId,part]),questionId,versionId,author,reason,part,target:p.target,
+    points:!part&&a?.maxScore&&a.maxScore<=1000&&a.maxScore>0&&Number.isInteger(a.maxScore*2)?a.maxScore:undefined,
     title:"",type:label("question_type")||(options.length?"选择题":"解答题"),topic:label("knowledge_point"),difficulty:label("difficulty"),
     href:"/questions/library?"+new URLSearchParams({filters:JSON.stringify({subject:"chemistry",searchText:questionId})}),
-    location:a?a.material.title+" · 第"+a.questionNo+"题":"题库原题",stem,options:part?[]:options,answer:part?hit?.task.answer??"":answer,analysis:part?"":v.analysisText??"",
+    location:a?a.material.title+" · 第"+a.questionNo+"题":"题库原题",stem,options:part?[]:options,answer:part?hit?.task.answer??"":answer,analysis:part?"":content.analysis,answerImages:part?[]:content.answerImages,scan:part?undefined:content.scan,
     warning:[v.question.reviewState==="unreviewed"?"来源为待核题":"",part?"摘问需核对背景与答案":answer?"":"答案待补"].filter(Boolean).join(" · "),images};
 }
 type Create=(tx:Prisma.TransactionClient,b:Tray)=>Promise<DraftView>;

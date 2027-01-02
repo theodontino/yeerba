@@ -56,7 +56,7 @@ async function llmCall(
     } catch (error: unknown) {
       lastErr = error;
       if (attempt < maxRetries) {
-        console.warn(`[llmCall] retry ${attempt + 1}/${maxRetries + 1}: ${errorMessage(error, "unknown error")}`);
+        console.warn(`[llmCall] retry ${attempt + 1}/${maxRetries + 1}`);
         await new Promise((r) => setTimeout(r, 1500));
       }
     }
@@ -89,16 +89,12 @@ export async function llmCallStream(
     } catch (error: unknown) {
       lastErr = error;
       if (attempt < maxRetries) {
-        console.warn(`[llmCall] retry ${attempt + 1}/${maxRetries + 1}: ${errorMessage(error, "unknown error")}`);
+        console.warn(`[llmCall] retry ${attempt + 1}/${maxRetries + 1}`);
         await new Promise((r) => setTimeout(r, 1500));
       }
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error("LLM failed after retries");
-}
-
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 export interface NameCorrection {
@@ -175,7 +171,7 @@ ${rawText}`;
 /**
  * Call LLM to parse teacher's natural language input
  */
-export async function parseInput(rawText: string, studentNames: string[]): Promise<ParseResult> {
+export async function parseInput(rawText: string, studentNames: string[], onChunk?: (delta:string)=>void): Promise<ParseResult> {
   const userPrompt = `已知学生名单：${studentNames.join("、")}
 
 教师的输入文本：
@@ -183,10 +179,11 @@ ${rawText}
 
 请按照 System Prompt 的要求，分析文本并返回 JSON。`;
 
-  const content = await llmCall([
+  const messages:ChatCompletionMessageParam[] = [
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: userPrompt },
-  ]);
+  ];
+  const content = onChunk ? await llmCallStream(messages,onChunk) : await llmCall(messages);
   return DraftStructuredResultSchema.parse(parseJSONValue(content));
 }
 

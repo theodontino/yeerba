@@ -42,6 +42,7 @@ function visible(row:Row|null,actor:Author):Row{
 const summary=(row:Row,s:Snapshot,paperId:string|null)=>{
   const draftId=row.basketKey.slice("editable-".length);
   return {draftId,revision:row.revision,title:row.title,shared:s.shared,author:s.author,count:s.body.items.length,
+    ...(!paperId&&s.body.items.some(i=>i.provisionalPoints)?{provisionalPoints:true}:{}),
     points:s.body.items.reduce((v,i)=>v+i.points,0),updatedAt:row.createdAt.toISOString(),paperId,url:pathFor(draftId)};
 };
 // Use immutable published content, even when the teacher has edited a later draft.
@@ -107,7 +108,7 @@ function changeItems(body:DraftBody,p:PaperDraftOp){
     if(c.action!=="insert"&&index<0)conflict("找不到指定卷内题目，请重新读取草稿");
     if(c.action==="remove"){items.splice(index,1);continue}
     if(c.action==="move"||c.action==="insert"){
-      const row=c.action==="move"?items.splice(index,1)[0]:{...paperItem.parse(c.item),itemId:randomUUID()};
+      const row=c.action==="move"?items.splice(index,1)[0]:{...paperItem.parse(c.item),itemId:randomUUID(),provisionalPoints:c.item?.points===undefined?true:undefined};
       if(c.action==="move"&&c.afterId===undefined)fail("移动请指定 afterId，null 为卷首");
       const at=c.afterId===undefined?items.length-1:c.afterId===null?-1:items.findIndex(i=>i.itemId===c.afterId);
       if(c.afterId&&at<0)conflict("插入位置已变化，请重新读取草稿");
@@ -118,7 +119,8 @@ function changeItems(body:DraftBody,p:PaperDraftOp){
       const next=c.action==="replace"
         ?{title:old.title,section:old.section,points:old.points,lines:old.lines,columns:old.columns,pageBreak:old.pageBreak,...c.item}
         :{...old,...c.item};
-      items[index]={...paperItem.parse(next),itemId:old.itemId};
+      items[index]={...paperItem.parse(next),itemId:old.itemId,
+        provisionalPoints:c.item?.points===undefined?old.provisionalPoints:undefined};
     }
   }
   return paperBody.parse({...body,title:p.title??body.title,instructions:p.instructions??body.instructions,minutes:p.minutes??body.minutes,items});
@@ -144,7 +146,7 @@ async function writeInTx(tx:Prisma.TransactionClient,p:Save|PaperDraftOp,actor:A
     if((p.expectedRevision??0)!==(old?.revision??0))conflict("老师或另一位助教已保存新稿，请重新读取后只改指定题");
     const prev=old?snap(old):null;
     const body=agent?(prev?changeItems(prev.body,p):paperBody.parse({title:p.title,minutes:p.minutes,
-      instructions:p.instructions,selection:p.selection,items:p.items})):p.body;
+      instructions:p.instructions,selection:p.selection,items:p.items?.map(i=>i.points===undefined?{...i,provisionalPoints:true}:i)})):p.body;
     if(agent)await checkDraftAccess(tx,body);
     for(const i of body.items)if(i.candidateRef){
       if(agent&&!prev?.body.items.some(v=>v.candidateRef===i.candidateRef))throw new ServiceError("请先通过试题篮推荐候选",403);
@@ -335,4 +337,15 @@ export async function exportComposedPaper(db:PrismaClient,raw:unknown,actor:{rol
   const view=await display(db,row);
   if(view.issues.some(i=>i.blockers.length))conflict("题目或图片有缺口，请查看固定版本");
   return printPaper(view,p.mode);
+}
+
+// Same material and version checks as the editor. A proof carries a visible
+// label on every page. This operation creates no paper, grade or approval.
+export async function draftProof(db:PrismaClient,raw:unknown){
+  const p=z.strictObject({draftId:z.string().min(1),revision:z.int().positive(),digest:z.string().min(1),
+    mode:z.enum(["student","teacher"])}).parse(raw);
+  const view=await readDraft(db,p.draftId,"teacher",p.revision);
+  if(view.digest!==p.digest)conflict("草稿内容已更新，请重新打开");
+  if(view.issues.some(i=>i.blockers.length))conflict("请先核对本卷标出的题面缺口");
+  return printPaper({...view,paperId:null},p.mode,true);
 }

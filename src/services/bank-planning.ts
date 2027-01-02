@@ -6,7 +6,7 @@ import {
   reviewRequest,
   tagDecision,
 } from "@/lib/contracts/bank-planning";
-import { verifyPinnedLessonActivities } from "./lesson-plan-service";
+import { verifyPinnedLessonActivities } from "./pinned-questions";
 
 // These are hypotheses attached to an exact span. They do not certify prerequisite coverage.
 const clues: [string, string, RegExp][] = [

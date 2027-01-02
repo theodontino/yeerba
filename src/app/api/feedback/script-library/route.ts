@@ -8,19 +8,16 @@ import {
   replaceFeedbackScriptLibrary,
   saveFeedbackScriptLibrary,
 } from "@/services/feedback-script-library-service";
-import { ApiError, apiErrorBody } from "@/lib/api-errors";
+import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { ServiceError } from "@/services/service-error";
 
 function errorResponse(error: unknown, fallback: string) {
-  if (error instanceof ApiError) return NextResponse.json(apiErrorBody(error), { status: error.status });
   if (error instanceof FeedbackScriptLibraryConflictError) {
     return NextResponse.json({ error: error.message, code: "append_conflicts", preview: error.preview }, { status: error.status });
   }
-  if (error instanceof ServiceError) return NextResponse.json({ error: error.message }, { status: error.status });
-  return NextResponse.json(
-    { error: error instanceof Error ? error.message : fallback },
-    { status: 400 },
-  );
+  if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
+  const safe = safeApiError(error,fallback);
+  return NextResponse.json(apiErrorBody(safe), {status:safe.status});
 }
 
 export async function GET(request: NextRequest) {
@@ -30,7 +27,6 @@ export async function GET(request: NextRequest) {
     if (!semesterId) return NextResponse.json({ error: "请选择学期" }, { status: 400 });
     return NextResponse.json(await getFeedbackScriptLibrary(prisma, semesterId, sessionCode));
   } catch (error) {
-    console.error("[/api/feedback/script-library] get error:", error);
     return errorResponse(error, "获取话术库失败");
   }
 }
@@ -110,7 +106,6 @@ export async function POST(request: NextRequest) {
       replaceExisting,
     ));
   } catch (error) {
-    console.error("[/api/feedback/script-library] save error:", error);
     return errorResponse(error, "导入话术库失败");
   }
 }

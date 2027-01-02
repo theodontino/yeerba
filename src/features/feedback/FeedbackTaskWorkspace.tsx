@@ -1,5 +1,9 @@
 "use client";
 
+import {scanGroup,scanSingle,uploadGroup,uploadSingle} from "./feedback-material-requests";
+
+import {createSelectedFeedbackPlan} from "./feedback-task-creation";
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import { WorkContext } from "./WorkContext";
@@ -10,8 +14,8 @@ import { Badge, Button, PageHeader, StatusBanner } from "@/components/ui";
 import { SessionDialog } from "@/features/courses";
 import { requestJson } from "@/lib/api-client";
 import { lessonMaterialHasContent, parseLessonFeedbackMaterial } from "@/lib/feedback-materials";
-import type { FeedbackScriptLibraryResponse } from "@/lib/feedback-script-library";
-import type { FeedbackIntakeDecision } from "@/services/feedback-intake-service";
+import { type FeedbackScriptLibraryResponse } from "@/lib/feedback-script-library";
+import { type FeedbackIntakeDecision } from "@/services/feedback-intake-service";
 import { isBlockingFeedbackIntakeIssue } from "@/lib/feedback-intake-rules";
 import FeedbackPlanManager, { type ArchivedFeedbackTaskReference, type FeedbackTaskOpenTarget } from "./FeedbackPlanManager";
 import { TaskPreparationStage, type GroupMaterialSummary } from "./TaskPreparationStage";
@@ -19,20 +23,19 @@ import { TranscriptAnalysisPanel } from "./TranscriptAnalysisPanel";
 import { TaskConfirmationStage } from "./TaskConfirmationStage";
 import { FeedbackTaskStudioStage } from "./FeedbackTaskStudioStage";
 import { FeedbackTaskDocumentStage } from "./FeedbackTaskDocumentStage";
-import type { FeedbackContextStudent } from "./context-types";
-import type { FeedbackContextResponse } from "./types";
+import { type FeedbackContextStudent } from "./context-types";
+import { type FeedbackContextResponse } from "./types";
 import {
   dismissFeedbackGroupUnassignedSource,
   dismissFeedbackGroupUnassignedSourcesForSelectedClasses,
   scopeFeedbackGroupUnassignedSources,
 } from "./feedback-group-unassigned";
-import { selectedMaterialIssueDecision } from "./material-issue-actions";
-import type {
-  FeedbackGroupIntakeSourceSummary,
-  FeedbackGroupIntakeUnassigned,
-  FeedbackGroupIntakeUploadResponse,
-  FeedbackIntakeRunClient,
-  FeedbackStudioPlanTarget,
+import {
+  type FeedbackGroupIntakeSourceSummary,
+  type FeedbackGroupIntakeUnassigned,
+  type FeedbackGroupIntakeUploadResponse,
+  type FeedbackIntakeRunClient,
+  type FeedbackStudioPlanTarget,
 } from "./feedback-task-types";
 import {
   activeTaskEntry,
@@ -61,447 +64,63 @@ import {
 } from "./useFeedbackTaskDraft";
 import { isFeedbackTaskContextCurrent, useFeedbackTaskContext } from "./useFeedbackTaskContext";
 import styles from "./unified-feedback-workspace.module.css";
+import {
+  feedbackTaskOperationScopeToken,
+  feedbackTaskGroupRestoreAttemptKey,
+  type ActiveRosterStudent,
+  activeFeedbackStudentsForClass,
+  refreshAutomaticFeedbackStudentSelection,
+  refreshFeedbackStudentSelections,
+  feedbackGroupIntakeScope,
+  splitFeedbackIntakeUploadBatches,
+  feedbackTaskGroupDraftForFollowUp,
+  createFeedbackTaskFollowUpDraft,
+  releaseArchivedFeedbackTaskReferences,
+  feedbackTaskCommonMaterialAction,
+  selectedFeedbackIntakeDecision,
+} from "./feedback-task-scope";
+import {
+  type FeedbackGroupModeSnapshot,
+  rebuildGroupSourceSummaries,
+  mergeLoadedGroupRosterEntries,
+  restoreFeedbackGroupMode,
+  accumulateFeedbackGroupUnassigned,
+  isActionableUnassignedSource,
+  partitionFeedbackIntakeConfirmationEntries,
+  feedbackIntakeConfirmationOutcome,
+  feedbackGroupMaterialSourceStatus,
+  feedbackIntakeConfirmationDisabled,
+} from "./feedback-task-receipts";
+export {
+  FEEDBACK_INTAKE_UPLOAD_BATCH_BYTES,
+  feedbackTaskCommonMaterialAction,
+  splitFeedbackIntakeUploadBatches,
+  activeFeedbackStudentsForClass,
+  recommendedFeedbackStudentIds,
+  defaultFeedbackStudentIds,
+  refreshAutomaticFeedbackStudentSelection,
+  refreshFeedbackStudentSelections,
+  feedbackGroupIntakeScope,
+  createFeedbackTaskFollowUpDraft,
+  feedbackTaskGroupDraftForFollowUp,
+  feedbackTaskGroupRestoreAttemptKey,
+  feedbackTaskOperationScopeToken,
+  selectedFeedbackTaskStudentOverrides,
+  releaseArchivedFeedbackTaskReferences,
+} from "./feedback-task-scope";
+export {
+  partitionFeedbackIntakeConfirmationEntries,
+  feedbackIntakeConfirmationOutcome,
+  feedbackIntakeConfirmationDisabled,
+  mergeGroupUnassignedSources,
+  accumulateFeedbackGroupUnassigned,
+  mergeLoadedGroupRosterEntries,
+  restoreFeedbackGroupMode,
+  feedbackGroupMaterialSourceStatus,
+  rebuildGroupSourceSummaries,
+} from "./feedback-task-receipts";
 
 function errorMessage(reason: unknown) { return reason instanceof Error ? reason.message : "操作失败"; }
-
-export const FEEDBACK_INTAKE_UPLOAD_BATCH_BYTES = 80 * 1024 * 1024;
-
-export function feedbackTaskCommonMaterialAction(
-  groupProgress: Pick<NonNullable<FeedbackContextResponse["groupProgress"]>, "status" | "isLeadClass"> | null | undefined,
-): "group" | "session" | "unavailable" {
-  if (groupProgress?.status === "linked") return "group";
-  return groupProgress?.status === "lead_required" ? "unavailable" : "session";
-}
-
-export function splitFeedbackIntakeUploadBatches<T extends { size: number }>(
-  files: T[],
-  maxBytes = FEEDBACK_INTAKE_UPLOAD_BATCH_BYTES,
-) {
-  const batches: T[][] = [];
-  let current: T[] = [];
-  let currentBytes = 0;
-  for (const file of files) {
-    if (current.length > 0 && currentBytes + file.size > maxBytes) {
-      batches.push(current);
-      current = [];
-      currentBytes = 0;
-    }
-    current.push(file);
-    currentBytes += file.size;
-  }
-  if (current.length > 0) batches.push(current);
-  return batches;
-}
-
-function selectedFeedbackIntakeDecision(issue: FeedbackIntakeRunClient["issues"][number], decisions: FeedbackIntakeDecision[]) {
-  return selectedMaterialIssueDecision(issue, decisions);
-}
-
-type ActiveRosterStudent = { id: string; classId: string };
-
-export function activeFeedbackStudentsForClass<T extends { id: string }>(students: T[], activeRoster: ActiveRosterStudent[], classId: string) {
-  const activeIds = new Set(activeRoster.filter((student) => student.classId === classId).map((student) => student.id));
-  return students.filter((student) => activeIds.has(student.id));
-}
-
-export function recommendedFeedbackStudentIds(
-  students: Array<Pick<FeedbackContextStudent, "id" | "feedbackRecommendationReasons">>,
-  assessmentEvidence: Record<string, unknown> = {},
-) {
-  return students
-    .filter((student) => (student.feedbackRecommendationReasons?.length ?? 0) > 0 || student.id in assessmentEvidence)
-    .map((student) => student.id);
-}
-
-export function defaultFeedbackStudentIds(
-  students: Array<Pick<FeedbackContextStudent, "id" | "feedbackRecommendationReasons">>,
-  assessmentEvidence: Record<string, unknown> = {},
-) {
-  const recommendedIds = recommendedFeedbackStudentIds(students, assessmentEvidence);
-  return recommendedIds.length ? recommendedIds : students.map((student) => student.id);
-}
-
-export function refreshAutomaticFeedbackStudentSelection(
-  entry: FeedbackTaskClassDraft,
-  students: Array<Pick<FeedbackContextStudent, "id" | "feedbackRecommendationReasons">>,
-  assessmentEvidence: Record<string, unknown> = {},
-) {
-  const availableIds = new Set(students.map((student) => student.id));
-  const studentIds = entry.studentSelectionInitialized
-    ? entry.studentIds.filter((studentId) => availableIds.has(studentId))
-    : defaultFeedbackStudentIds(students, assessmentEvidence);
-  if (
-    studentIds.length === entry.studentIds.length
-    && studentIds.every((studentId, index) => studentId === entry.studentIds[index])
-  ) return entry;
-  return { ...entry, studentIds };
-}
-
-export function refreshFeedbackStudentSelections(
-  entries: FeedbackTaskClassDraft[],
-  studentsBySession: Record<string, Array<Pick<FeedbackContextStudent, "id" | "feedbackRecommendationReasons">>>,
-  runs: Record<string, Pick<FeedbackIntakeRunClient, "appliedSummary">>,
-) {
-  return entries.map((item) => {
-    if (item.studentSelectionInitialized) return item;
-    const students = studentsBySession[item.sessionCode];
-    if (!students) return item;
-    return refreshAutomaticFeedbackStudentSelection(
-      item,
-      students,
-      item.runId ? runs[item.runId]?.appliedSummary.assessmentEvidence : {},
-    );
-  });
-}
-
-export function feedbackGroupIntakeScope(
-  entries: FeedbackTaskClassDraft[],
-  plannedSessionCodes: Iterable<string> = [],
-) {
-  const planned = new Set(plannedSessionCodes);
-  const selectedEntries = entries.filter((item) => (
-    item.selected && !planned.has(item.sessionCode)
-  ));
-  return {
-    sessionCodes: selectedEntries.map((item) => item.sessionCode),
-    runIds: Object.fromEntries(selectedEntries.flatMap((item) => (
-      item.runId ? [[item.sessionCode, item.runId]] : []
-    ))),
-  };
-}
-
-export function createFeedbackTaskFollowUpDraft(
-  draft: FeedbackTaskDraftV2,
-  newlyPlannedSessionCodes: Iterable<string>,
-): FeedbackTaskDraftV2 | null {
-  if (draft.mode !== "group") return null;
-  const planned = new Set([...draft.plannedSessionCodes, ...newlyPlannedSessionCodes]);
-  const unfinishedEntries = draft.entries.filter((item) => !planned.has(item.sessionCode));
-  if (!unfinishedEntries.length) return null;
-  const unfinishedSessions = new Set(unfinishedEntries.map((item) => item.sessionCode));
-  const unfinishedStudents = new Set(unfinishedEntries.flatMap((item) => item.studentIds));
-  return {
-    ...draft,
-    setupStage: "prepare",
-    requestKey: crypto.randomUUID(),
-    activeSessionCode: unfinishedEntries[0]!.sessionCode,
-    entries: draft.entries.map((item) => ({ ...item, selected: !planned.has(item.sessionCode) })),
-    plannedSessionCodes: [...planned],
-    classOverrides: draft.classOverrides.filter((override) => unfinishedSessions.has(override.sessionCode)),
-    studentOverrides: draft.studentOverrides.filter((override) => unfinishedStudents.has(override.studentId)),
-    groupSnapshot: null,
-  };
-}
-
-export function feedbackTaskGroupDraftForFollowUp(
-  draft: FeedbackTaskDraftV2,
-  storedGroupDraft: FeedbackTaskDraftV2 | null = null,
-): FeedbackTaskDraftV2 | null {
-  if (draft.mode === "group") return draft;
-  const snapshot = draft.groupSnapshot;
-  if (!snapshot) return null;
-  const base = storedGroupDraft?.mode === "group" && storedGroupDraft.groupLessonId === snapshot.groupLessonId
-    ? storedGroupDraft
-    : draft;
-  const currentEntries = new Map(draft.entries.map((item) => [item.sessionCode, item]));
-  return {
-    ...base,
-    mode: "group",
-    groupLessonId: snapshot.groupLessonId,
-    activeSessionCode: snapshot.activeSessionCode,
-    entries: snapshot.entries.map((item) => currentEntries.get(item.sessionCode) ?? item),
-    plannedSessionCodes: [...new Set([...base.plannedSessionCodes, ...snapshot.plannedSessionCodes])],
-    unassignedSourceCount: snapshot.unassignedSourceCount,
-    unassignedSources: snapshot.unassignedSources,
-    groupSnapshot: null,
-  };
-}
-
-export function feedbackTaskGroupRestoreAttemptKey(
-  scope: Pick<FeedbackTaskDraftScope, "semesterId" | "classId" | "sessionCode">,
-  groupLessonId: string,
-) {
-  return `${feedbackTaskDraftScopeKey({ ...scope, groupLessonId })}:${scope.classId}:${scope.sessionCode}`;
-}
-
-export function feedbackTaskOperationScopeToken(
-  semesterId: string,
-  draft: FeedbackTaskDraftV2,
-  plannedSessionCodes: Iterable<string> = [],
-  navigation: { stage: string; planId: string; batchId: string } = { stage: "", planId: "", batchId: "" },
-) {
-  const location = [navigation.stage, navigation.planId, navigation.batchId];
-  if (draft.mode === "group") {
-    const planned = new Set(plannedSessionCodes);
-    const selectedSessions = draft.entries
-      .filter((item) => item.selected && !planned.has(item.sessionCode))
-      .map((item) => item.sessionCode)
-      .sort();
-    return JSON.stringify([semesterId, "group", draft.groupLessonId, selectedSessions, ...location]);
-  }
-  const active = draft.entries.find((item) => item.sessionCode === draft.activeSessionCode) ?? draft.entries[0];
-  return JSON.stringify([semesterId, "single", active?.classId ?? "", active?.sessionCode ?? "", ...location]);
-}
-
-export function selectedFeedbackTaskStudentOverrides(
-  draft: FeedbackTaskDraftV2,
-  selectedEntries = draft.entries.filter((item) => item.selected && !draft.plannedSessionCodes.includes(item.sessionCode)),
-) {
-  const selectedStudentIds = new Set(
-    selectedEntries.flatMap((item) => item.studentIds),
-  );
-  return draft.studentOverrides.filter((override) => selectedStudentIds.has(override.studentId));
-}
-
-export function releaseArchivedFeedbackTaskReferences(
-  runs: Record<string, FeedbackIntakeRunClient>,
-  plannedSessionCodes: string[],
-  archived: ArchivedFeedbackTaskReference,
-) {
-  const archivedSessionCodes = new Set(archived.sessionCodes);
-  return {
-    // FeedbackIntakeRun.planId is historical compatibility data only. Plan
-    // archival changes the local planning ledger, not that legacy pointer.
-    runs,
-    plannedSessionCodes: plannedSessionCodes.filter((sessionCode) => !archivedSessionCodes.has(sessionCode)),
-  };
-}
-
-export function partitionFeedbackIntakeConfirmationEntries(
-  entries: FeedbackTaskClassDraft[],
-  runs: Record<string, FeedbackIntakeRunClient>,
-  decisions: Record<string, FeedbackIntakeDecision[]>,
-) {
-  const alreadyAppliedEntries = entries.filter((item) => runs[item.runId]?.status === "applied");
-  const blockedEntries = entries.filter((item) => {
-    const run = runs[item.runId];
-    return Boolean(run && run.status !== "applied" && run.issues.some((issue) => (
-      isBlockingFeedbackIntakeIssue(issue) && !selectedFeedbackIntakeDecision(issue, decisions[run.id] ?? [])
-    )));
-  });
-  const confirmableEntries = entries.filter((item) => (
-    runs[item.runId]?.status !== "applied" && !blockedEntries.includes(item)
-  ));
-  return { alreadyAppliedEntries, blockedEntries, confirmableEntries };
-}
-
-export function feedbackIntakeConfirmationOutcome(
-  targets: FeedbackTaskClassDraft[],
-  settled: PromiseSettledResult<{ result: FeedbackIntakeRunClient }>[],
-) {
-  const fulfilled = settled.flatMap((result) => result.status === "fulfilled" ? [result.value.result] : []);
-  return {
-    completed: fulfilled.filter((run) => run.status === "applied"),
-    needsReview: fulfilled.filter((run) => run.status !== "applied"),
-    reviewEntries: targets.filter((_, index) => {
-      const result = settled[index];
-      return result?.status === "fulfilled" && result.value.result.status !== "applied";
-    }),
-    failedEntries: targets.filter((_, index) => settled[index]?.status === "rejected"),
-  };
-}
-
-export function feedbackIntakeConfirmationDisabled(input: {
-  contextActionBlocked: boolean;
-  selectedEntryCount: number;
-  actionableUnassignedCount: number;
-  mode: FeedbackTaskDraftV2["mode"];
-  unresolvedBlockingCount: number;
-}) {
-  return input.contextActionBlocked
-    || input.selectedEntryCount === 0
-    || input.actionableUnassignedCount > 0
-    || (input.mode === "single" && input.unresolvedBlockingCount > 0);
-}
-
-function isActionableUnassignedSource(source: FeedbackGroupIntakeUnassigned) {
-  return source.kind !== "ignored" && source.blocking !== false;
-}
-
-export function mergeGroupUnassignedSources(
-  current: FeedbackGroupIntakeUnassigned[],
-  incoming: FeedbackGroupIntakeUnassigned[],
-  routedFileNames: Set<string>,
-) {
-  const merged = new Map<string, FeedbackGroupIntakeUnassigned>();
-  for (const source of current) {
-    if (isActionableUnassignedSource(source) && !routedFileNames.has(source.fileName)) {
-      merged.set(`${source.kind}\u0000${source.fileName}`, source);
-    }
-  }
-  for (const source of incoming) {
-    const key = `${source.kind}\u0000${source.fileName}`;
-    const previous = merged.get(key);
-    if (previous && isActionableUnassignedSource(previous) && !isActionableUnassignedSource(source)) continue;
-    merged.set(key, source);
-  }
-  return [...merged.values()];
-}
-
-export function accumulateFeedbackGroupUnassigned(input: {
-  sources: FeedbackGroupIntakeUnassigned[];
-  persistedActionableCount: number;
-  incoming: FeedbackGroupIntakeUnassigned[];
-  routedFileNames: Set<string>;
-}) {
-  const sources = mergeGroupUnassignedSources(input.sources, input.incoming, input.routedFileNames);
-  const previouslyKnownActionable = input.sources.filter(isActionableUnassignedSource).length;
-  const restoredUnknownActionable = Math.max(0, input.persistedActionableCount - previouslyKnownActionable);
-  return {
-    sources,
-    persistedActionableCount: restoredUnknownActionable + sources.filter(isActionableUnassignedSource).length,
-  };
-}
-
-export function mergeLoadedGroupRosterEntries(
-  entries: FeedbackTaskClassDraft[],
-  studentIdsBySession: Map<string, string[]>,
-) {
-  return entries.map((item) => {
-    if (!studentIdsBySession.has(item.sessionCode)) return item;
-    const validIds = new Set(studentIdsBySession.get(item.sessionCode));
-    const selectedIds = item.studentIds.filter((id) => validIds.has(id));
-    return selectedIds.length === item.studentIds.length && selectedIds.every((id, index) => id === item.studentIds[index])
-      ? item
-      : { ...item, studentIds: selectedIds };
-  });
-}
-
-type FeedbackGroupModeSnapshot = FeedbackTaskGroupSnapshot & {
-  sourceSummaries: FeedbackGroupIntakeSourceSummary[];
-  unassignedSources: FeedbackGroupIntakeUnassigned[];
-};
-
-type FeedbackGroupSessionMember = {
-  classId: string;
-  classCode: string;
-  className?: string | null;
-  session?: { code: string } | null;
-};
-
-export function restoreFeedbackGroupMode(input: {
-  groupLessonId: string;
-  members: FeedbackGroupSessionMember[];
-  currentEntries: FeedbackTaskClassDraft[];
-  studentsBySession: Record<string, Array<{ id: string }>>;
-  snapshot: FeedbackGroupModeSnapshot | null;
-}) {
-  const saved = input.snapshot?.groupLessonId === input.groupLessonId ? input.snapshot : null;
-  const previous = new Map((saved?.entries ?? input.currentEntries).map((item) => [item.sessionCode, item]));
-  const entries = input.members.flatMap((member) => member.session ? [{
-    classId: member.classId,
-    classCode: member.classCode,
-    className: member.className ?? member.classCode,
-    sessionCode: member.session.code,
-    runId: previous.get(member.session.code)?.runId ?? "",
-    studentIds: previous.get(member.session.code)?.studentIds
-      ?? input.studentsBySession[member.session.code]?.map((student) => student.id)
-      ?? [],
-    studentSelectionInitialized: previous.get(member.session.code)?.studentSelectionInitialized ?? false,
-    selected: previous.get(member.session.code)?.selected ?? true,
-  } satisfies FeedbackTaskClassDraft] : []);
-  return {
-    entries,
-    activeSessionCode: saved?.activeSessionCode ?? "",
-    plannedSessionCodes: saved?.plannedSessionCodes ?? [],
-    sourceSummaries: saved?.sourceSummaries ?? [],
-    unassignedSources: saved?.unassignedSources ?? [],
-    unassignedSourceCount: saved?.unassignedSourceCount ?? 0,
-  };
-}
-
-function restoredSourceStatus(input: { fileCount: number; matched: number; total: number; issueCount: number }): FeedbackGroupIntakeSourceSummary["status"] {
-  if (input.fileCount === 0) return "empty";
-  if (input.issueCount > 0) return "needs_review";
-  if (input.matched === 0) return "unassigned";
-  if (input.matched < input.total) return "partial";
-  return "complete";
-}
-
-export function feedbackGroupMaterialSourceStatus(input: {
-  summaryStatus?: FeedbackGroupIntakeSourceSummary["status"];
-  unresolvedIssueCount: number;
-  allSelectedRunsApplied: boolean;
-}): "missing" | "ready" | "needs_review" | "applied" {
-  if (input.unresolvedIssueCount > 0) return "needs_review";
-  if (!input.summaryStatus || input.summaryStatus === "empty") return "missing";
-  return input.allSelectedRunsApplied ? "applied" : "ready";
-}
-
-export function rebuildGroupSourceSummaries(
-  entries: FeedbackTaskClassDraft[],
-  runs: Record<string, FeedbackIntakeRunClient>,
-  studentsBySession: Record<string, Array<{ id: string }>> = {},
-): FeedbackGroupIntakeSourceSummary[] {
-  const sourceNames = {
-    assistant_roster: new Set<string>(),
-    step_classroom: new Set<string>(),
-    assessment_pdf: new Set<string>(),
-  };
-  const matchedClasses = {
-    assistant_roster: new Set<string>(),
-    step_classroom: new Set<string>(),
-  };
-  const matchedStudents = new Set<string>();
-  const issueCounts = { assistant_roster: 0, step_classroom: 0, assessment_pdf: 0 };
-
-  for (const entry of entries) {
-    const run = entry.runId ? runs[entry.runId] : undefined;
-    if (!run) continue;
-    const kindBySourceName = new Map<string, keyof typeof sourceNames>();
-    run.sourceManifest.forEach((source, index) => {
-      if (source.kind !== "assistant_roster" && source.kind !== "step_classroom" && source.kind !== "assessment_pdf") return;
-      const sourceName = typeof source.name === "string" && source.name ? source.name : `${run.id}:${index}`;
-      sourceNames[source.kind].add(sourceName);
-      if (typeof source.name === "string" && source.name) kindBySourceName.set(source.name, source.kind);
-      if (source.kind === "assistant_roster" || source.kind === "step_classroom") matchedClasses[source.kind].add(entry.classId);
-    });
-    for (const studentId of Object.keys(run.appliedSummary.assessmentEvidence ?? {})) matchedStudents.add(studentId);
-    if (run.status !== "applied") {
-      for (const issue of run.issues) {
-        const kind = issue.sourceName ? kindBySourceName.get(issue.sourceName) : undefined;
-        if (kind) issueCounts[kind] += 1;
-      }
-    }
-  }
-
-  const totalClasses = entries.length;
-  const totalStudents = new Set(entries.flatMap((item) => (
-    studentsBySession[item.sessionCode]?.map((student) => student.id) ?? item.studentIds
-  ))).size;
-  const assistantFileCount = sourceNames.assistant_roster.size;
-  const assistantMatchedClasses = matchedClasses.assistant_roster.size;
-  const stepFileCount = sourceNames.step_classroom.size;
-  const stepMatchedClasses = matchedClasses.step_classroom.size;
-  const assessmentFileCount = sourceNames.assessment_pdf.size;
-  const assessmentMatchedStudents = matchedStudents.size;
-  return [
-    {
-      kind: "assistant_roster",
-      fileCount: assistantFileCount,
-      matchedClasses: assistantMatchedClasses,
-      totalClasses,
-      issueCount: issueCounts.assistant_roster,
-      status: restoredSourceStatus({ fileCount: assistantFileCount, matched: assistantMatchedClasses, total: totalClasses, issueCount: issueCounts.assistant_roster }),
-    },
-    {
-      kind: "step_classroom",
-      fileCount: stepFileCount,
-      matchedClasses: stepMatchedClasses,
-      totalClasses,
-      issueCount: issueCounts.step_classroom,
-      status: restoredSourceStatus({ fileCount: stepFileCount, matched: stepMatchedClasses, total: totalClasses, issueCount: issueCounts.step_classroom }),
-    },
-    {
-      kind: "assessment_pdf",
-      fileCount: assessmentFileCount,
-      matchedStudents: assessmentMatchedStudents,
-      totalStudents,
-      issueCount: issueCounts.assessment_pdf,
-      status: restoredSourceStatus({ fileCount: assessmentFileCount, matched: assessmentMatchedStudents, total: totalStudents, issueCount: issueCounts.assessment_pdf }),
-    },
-  ];
-}
 
 function initialState({ planId, batchId }: { planId: string; batchId: string }): FeedbackTaskState {
   return { stage: planId || batchId ? "studio" : "prepare", draft: createFeedbackTaskDraft(), planId, batchId };
@@ -1327,16 +946,8 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
       };
       for (const [index, batch] of batches.entries()) {
         if (batches.length > 1) setNotice(`材料较大，正在分批整理（${index + 1}/${batches.length}）…`);
-        const form = new FormData();
-        form.set("displayNames", JSON.stringify(batch.map((file) => file.webkitRelativePath || file.name)));
-        for (const file of batch) form.append("files", file);
         if (state.draft.mode === "group") {
-          form.set("groupLessonId", state.draft.groupLessonId);
-          form.set("sessionCodes", JSON.stringify(groupScope!.sessionCodes));
-          if (Object.keys(currentRunIds).length) form.set("runIds", JSON.stringify(currentRunIds));
-          const response = await fetch("/api/feedback/intake/group-upload", { method: "POST", body: form });
-          const payload = await response.json().catch(() => null) as (FeedbackGroupIntakeUploadResponse & { error?: string }) | null;
-          if (!response.ok || !payload?.runs || !payload.classes) throw new Error(payload?.error || "导入共同课材料失败");
+          const payload=await uploadGroup(batch,state.draft.groupLessonId,{sessionCodes:groupScope!.sessionCodes,runIds:currentRunIds});
           if (!operationScopeIsCurrent(startedScopeToken)) {
             setNotice("原范围的共同课材料已经整理；当前页面未被旧结果覆盖，返回原范围即可继续。");
             return;
@@ -1344,11 +955,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
           currentRunIds = Object.fromEntries(payload.classes.map((item) => [item.sessionCode, item.runId]));
           currentUnassigned = acceptGroupIntake(payload, currentUnassigned);
         } else {
-          form.set("sessionCode", entry.sessionCode);
-          if (currentRunId) form.set("runId", currentRunId);
-          const response = await fetch("/api/feedback/intake/upload", { method: "POST", body: form });
-          const payload = await response.json().catch(() => null) as ({ run?: FeedbackIntakeRunClient; error?: string }) | null;
-          if (!response.ok || !payload?.run) throw new Error(payload?.error || "导入材料失败");
+          const payload=await uploadSingle(batch,{sessionCode:entry.sessionCode,runId:currentRunId});
           if (!operationScopeIsCurrent(startedScopeToken)) {
             setNotice("原班级的材料已经整理；当前页面未被旧结果覆盖，返回原班级即可继续。");
             return;
@@ -1382,20 +989,14 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     setBusy(true); setError(""); setNotice(useExistingFacts ? "正在读取已经确认的课堂事实…" : "正在扫描反馈收件箱…");
     try {
       if (state.draft.mode === "group") {
-        const result = await requestJson<FeedbackGroupIntakeUploadResponse>("/api/feedback/intake/group-scan", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ groupLessonId: state.draft.groupLessonId, sessionCodes: groupScope!.sessionCodes, ...(Object.keys(groupScope!.runIds).length ? { runIds: groupScope!.runIds } : {}), ...(useExistingFacts ? { useExistingFacts: true } : {}) }),
-        });
+        const result=await scanGroup(state.draft.groupLessonId,groupScope!,useExistingFacts);
         if (!operationScopeIsCurrent(startedScopeToken)) {
           setNotice("原范围的共同课材料已经扫描；当前页面未被旧结果覆盖，返回原范围即可继续。");
           return;
         }
         acceptGroupIntake(result);
       } else {
-        const result = await requestJson<{ run: FeedbackIntakeRunClient }>("/api/feedback/intake/scan", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionCode: entry.sessionCode, ...(entry.runId ? { runId: entry.runId } : {}), ...(useExistingFacts ? { useExistingFacts: true } : {}) }),
-        });
+        const result=await scanSingle(entry,useExistingFacts);
         if (!operationScopeIsCurrent(startedScopeToken)) {
           setNotice("原班级的材料已经扫描；当前页面未被旧结果覆盖，返回原班级即可继续。");
           return;
@@ -1533,16 +1134,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
         setNotice("没有新文件，正在按已录入事实准备本轮核对…");
         if (state.draft.mode === "group") {
           const scope = feedbackGroupIntakeScope(groupEntriesRef.current, state.draft.plannedSessionCodes);
-          const result = await requestJson<FeedbackGroupIntakeUploadResponse>("/api/feedback/intake/group-scan", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              groupLessonId: state.draft.groupLessonId,
-              sessionCodes: scope.sessionCodes,
-              ...(Object.keys(scope.runIds).length ? { runIds: scope.runIds } : {}),
-              useExistingFacts: true,
-            }),
-          });
+          const result=await scanGroup(state.draft.groupLessonId,scope,true);
           if (!operationScopeIsCurrent(startedScopeToken)) {
             setNotice("原范围的已录入事实已经整理；当前页面未被旧结果覆盖，返回原范围即可继续。");
             return;
@@ -1559,15 +1151,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
           })));
         } else {
           const selectedEntry = selectedEntries[0]!;
-          const result = await requestJson<{ run: FeedbackIntakeRunClient }>("/api/feedback/intake/scan", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sessionCode: selectedEntry.sessionCode,
-              ...(selectedEntry.runId ? { runId: selectedEntry.runId } : {}),
-              useExistingFacts: true,
-            }),
-          });
+          const result=await scanSingle(selectedEntry,true);
           if (!operationScopeIsCurrent(startedScopeToken)) {
             setNotice("原班级的已录入事实已经整理；当前页面未被旧结果覆盖，返回原班级即可继续。");
             return;
@@ -1704,84 +1288,8 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
     operationDraft = state.draft,
   ) {
     const operationSemesterId = context.context.semesterId;
-    const planned = new Set(operationDraft.plannedSessionCodes);
-    const selectedEntries = operationDraft.entries.filter((item) => item.selected && !planned.has(item.sessionCode) && item.runId);
-    const planType = operationDraft.revisionSource?.type ?? "event_micro";
-    const studentOverrides = planType === "class_update"
-      ? []
-      : selectedFeedbackTaskStudentOverrides(operationDraft, selectedEntries);
-    let planId = "";
-    const batchId = "";
-    if (operationDraft.mode === "single") {
-      const target = selectedEntries[0];
-      if (!target) throw new Error("没有可建立计划的班级范围");
-      const created = await requestJson<{ result: { plan?: { id: string }; planId?: string } }>(`/api/feedback/intake/runs/${encodeURIComponent(target.runId)}`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create_plan",
-          plan: {
-            requestKey: operationDraft.requestKey,
-            ...(operationDraft.displayName.trim() ? { displayName: operationDraft.displayName.trim() } : {}),
-            ...(operationDraft.revisionSource?.kind === "plan" ? { basedOnPlanId: operationDraft.revisionSource.planId } : {}),
-            type: planType,
-            outputRequirement: operationDraft.outputRequirement,
-            generationApproach: operationDraft.generationApproach,
-            ...(target.rangeStartSessionId ? { rangeStartSessionId: target.rangeStartSessionId } : {}),
-            ...(target.rangeEndSessionId ? { rangeEndSessionId: target.rangeEndSessionId } : {}),
-            ...(planType === "class_update" ? {} : { studentIds: target.studentIds }),
-            generationPreferences: operationDraft.preferences,
-            studentOverrides,
-            commonMaterial: operationDraft.materialSelection,
-          },
-        }),
-      });
-      planId = created.result.plan?.id ?? created.result.planId ?? "";
-    } else {
-      if (operationDraft.materialSelection.mode === "session_snapshot") {
-        throw new Error("班级组计划只能使用共同课修订或明确不使用公共材料");
-      }
-      const created = await requestJson<{ plan: { id: string } }>("/api/report/feedback-plans", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          requestKey: operationDraft.requestKey,
-          ...(operationDraft.displayName.trim() ? { displayName: operationDraft.displayName.trim() } : {}),
-          ...(operationDraft.revisionSource?.kind === "batch" ? { basedOnBatchId: operationDraft.revisionSource.batchId } : {}),
-          semesterId: operationSemesterId,
-          type: planType,
-          outputRequirement: operationDraft.outputRequirement,
-          generationApproach: operationDraft.generationApproach,
-          generationPreferences: operationDraft.preferences,
-          groupLessonId: operationDraft.groupLessonId,
-          ...(operationDraft.materialSelection.mode === "linked_revision" ? {
-            sharedLessonRevisionId: operationDraft.materialSelection.revisionId,
-            sharedMaterialConfirmed: true,
-          } : {}),
-          scopes: selectedEntries.map((item) => {
-            const override = operationDraft.classOverrides.find((candidate) => candidate.sessionCode === item.sessionCode);
-            return {
-              classId: item.classId,
-              ...(planType === "stage_trend"
-                ? {
-                    rangeStartSessionId: item.rangeStartSessionId,
-                    rangeEndSessionId: item.rangeEndSessionId ?? item.sessionCode,
-                  }
-                : { sessionId: item.sessionCode }),
-              intakeRunId: item.runId,
-              ...(planType === "class_update" ? {} : { studentIds: item.studentIds }),
-              outputRequirement: override?.outputRequirement?.trim() || operationDraft.outputRequirement,
-              generationPreferences: override?.preferences
-                ? { ...operationDraft.preferences, ...override.preferences }
-                : operationDraft.preferences,
-              ...(planType === "class_update" ? {} : {
-                studentOverrides: studentOverrides.filter((candidate) => item.studentIds.includes(candidate.studentId)),
-              }),
-            };
-          }),
-        }),
-      });
-      planId = created.plan.id;
-    }
-    if (!planId) throw new Error("计划草稿建立后没有返回可打开的计划");
+    const {planId,selectedEntries}=await createSelectedFeedbackPlan(operationSemesterId,operationDraft);
+    const batchId="";
     refreshPlanManager();
     const snapshot = operationDraft.mode === "single" ? operationDraft.groupSnapshot : null;
     const storedGroupDraft = snapshot?.entries[0] ? readFeedbackTaskDraft({

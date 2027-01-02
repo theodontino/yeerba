@@ -86,3 +86,129 @@
     max-height: 210px;
   }
 }
+.textbook {
+  border-block-end: 1px solid var(--st-line);
+  padding-block: 10px;
+  margin-block-end: 12px;
+}
+.textbook > summary {
+  font-weight: 650;
+  margin-block-end: 6px;
+}
+.textbook svg {
+  display: inline-block;
+  vertical-align: -0.15em;
+}
+.booksToolbar,
+.booksSearch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.booksToolbar {
+  margin-block: 10px;
+}
+.booksToolbar label,
+.booksToolbar a {
+  margin-block: 0;
+}
+.booksSearch input[type="number"] {
+  width: 76px;
+}
+.shelf {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.shelf section,
+.bookMatches,
+.contents {
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  padding: 10px;
+}
+.shelf h3,
+.contents h3 {
+  font-size: 14px;
+  margin: 0 0 8px;
+  color: var(--st-accent);
+}
+.shelf h3 small,
+.bookSharing small {
+  display: inline;
+  margin-inline-start: 4px;
+  font-weight: 400;
+}
+.shelf button,
+.matchScroll button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  margin-block-end: 4px;
+}
+.bookMatches {
+  margin-block: 8px;
+}
+.matchScroll {
+  max-height: 260px;
+  overflow: auto;
+}
+.matchScroll span {
+  display: block;
+  white-space: pre-line;
+  margin-top: 4px;
+}
+.readerGrid {
+  display: grid;
+  grid-template-columns: minmax(190px, 24%) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin-block: 10px;
+}
+.readerGrid nav {
+  max-height: 680px;
+}
+.pagePanel {
+  min-width: 0;
+}
+.pageHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 10px;
+}
+.pageHeading span {
+  color: var(--st-muted);
+}
+.pageImage {
+  display: block;
+  width: min(100%, 760px);
+  height: auto;
+  border: 1px solid var(--st-line);
+  border-radius: 5px;
+}
+.pageText {
+  white-space: pre-wrap;
+  padding: 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 5px;
+  max-height: 740px;
+  overflow: auto;
+}
+.bookSharing {
+  margin-block-start: 12px;
+}
+@media (max-width: 950px) {
+  .shelf {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .readerGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .readerGrid nav {
+    max-height: 180px;
+  }
+}

@@ -98,7 +98,7 @@ test("选用原卷中的一道小问，保存顺序后从空白窗口搜回并�
     await expect(next.getByText("第 2 题修改已保存", { exact: false })).toBeVisible();
     await next.reload();
     await expect(next.locator('textarea[name="analysis"]')).toHaveValue("合成解析修订");
-    await expect(next.getByText("0 道已收题", { exact: false })).toBeVisible();
+    await expect(next.getByText("教师确认收录 0 道", { exact: false })).toBeVisible();
     await next.getByText("备课选题与助教共享", { exact: false }).first().click();
     await next.getByText(/仅本机 · 共享给助教|助教可查题 · 管理共享/).click();
     await next.getByLabel("共享确认凭据").fill(TEST_TEACHER_CONFIRMATION);
@@ -129,7 +129,7 @@ test("选用原卷中的一道小问，保存顺序后从空白窗口搜回并�
     await next.reload();
     await expect(next.getByText("本次选用 1 / 2")).toBeVisible();
     expect(find()).toEqual([]);
-    await expect(next.getByText("0 道已收题", { exact: false })).toBeVisible();
+    await expect(next.getByText("教师确认收录 0 道", { exact: false })).toBeVisible();
   } finally {
     await next.close();
   }
@@ -154,10 +154,10 @@ test("教师只收选定的一题，重开后继续放入现有题篮", async ({
   await page.getByLabel("已逐题核对原件、内容、标签和先备").check();
   await page.getByLabel("收录确认凭据").fill(TEST_TEACHER_CONFIRMATION);
   await page.getByRole("button", { name: "确认收录 1 题" }).click();
-  await expect(page.getByText("1 道已收题", { exact: false })).toBeVisible();
+  await expect(page.getByText("教师确认收录 1 道", { exact: false })).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "已收题加入题篮（1）" }).click();
-  const panel = page.locator("#independent-paper-basket");
+  const panel = page.getByRole("dialog", {name:"常驻试题篮"});
   await expect(panel.getByText(label + "乙", { exact: false })).toBeVisible();
   await expect(panel.getByText(label + "甲", { exact: true })).toHaveCount(0);
 });
@@ -209,7 +209,14 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
       items: [
         {
           no: "1",
-          labels: [{ dimension: "solution_method", tag: "合成守恒法", part: "", evidence: "电子守恒" }],
+          labels: [
+            { dimension: "solution_method", tag: "合成守恒法", part: "", evidence: "电子守恒" },
+            { dimension: "exam_pattern", tag: "缺项配平", part: "", evidence: "补全缺项并配平" },
+            { dimension: "knowledge_point", tag: "氧化还原反应", part: "", evidence: "氧化还原反应" },
+            { dimension: "capability", tag: "配平", part: "", evidence: "配平离子方程式" },
+            { dimension: "prerequisite_knowledge", tag: "离子反应", part: "", evidence: "离子方程式" },
+            { dimension: "prerequisite_knowledge", tag: "化合价", part: "", evidence: "Fe2+ + MnO4-" },
+          ],
         },
       ],
     }),
@@ -242,7 +249,13 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
     expect.objectContaining({ dimension: "solution_method", tag: "合成守恒法", source: "teacher" }),
   );
   await page.getByRole("button", { name: "查看本卷已入库题" }).click();
-  await expect(page.locator("article").filter({ hasText: name })).toHaveCount(1);
+  const sourceCards=page.locator("article").filter({ hasText: name });
+  await expect(sourceCards).toHaveCount(2);
+  await expect(page.locator('[data-question-id="'+matched[0].questionId+'"]')).toHaveAttribute("data-version-id",matched[0].versionId);
+  const incomplete=sourceCards.filter({hasText:"根据缺失图判断现象"});
+  await expect(incomplete.getByText("需先修正",{exact:true})).toBeVisible();
+  await expect(incomplete.getByText("使用时核验",{exact:true})).toBeVisible();
+  await expect(incomplete.getByRole("link",{name:"核对第 1 页"})).toBeVisible();
   const next = await browser.newPage({ baseURL });
   try {
     await next.goto("/questions/library");
@@ -259,34 +272,27 @@ test("整卷标注确认后，新会话和工作台按考法找到同一题，�
     await next.getByText("教学筛选", { exact: true }).click();
     await expect(article.getByText("范围可用", { exact: true })).toBeVisible();
     await article.getByRole("button", { name: "加入题篮" }).click();
+    await expect(article.getByRole("button",{name:"已加入题篮"})).toBeVisible();
+    await next.goto("/questions/library?tray=1");
     await expect(
-      next.locator("#independent-paper-basket").getByText(name, { exact: false }).first(),
+      next.getByRole("dialog",{name:"常驻试题篮"}).getByText(name, { exact: false }).first(),
     ).toBeVisible();
   } finally {
     await next.close();
   }
 });
 
-test("千问离线时保留原件，不回退到规则拆题", async ({page},info) => {
+test("上传保留原件，等待外部助教接手", async ({page},info) => {
   assertSafeTestDatabaseUrl();
   await page.goto("/questions/library?view=maintenance&tab=materials");
-  await expect(page.getByText("千问自主录卷",{exact:true})).toBeVisible();
-  let local = 0;
-  await page.route("**/api/questions/materials/*", route => {
-    const req = route.request();
-    if (req.method() === "POST" && req.postData()?.includes("runLocal")) {
-      local++;
-      return route.fulfill({status:409,json:{error:"合成测试 · 模型离线"}});
-    }
-    return route.continue();
-  });
+  await expect(page.getByText("原件归档与助教录卷",{exact:true})).toBeVisible();
   await page.locator('input[type="file"][accept*=".pdf"]').first().setInputFiles({
     name:"合成读卷暂停.pdf", mimeType:"application/pdf",
     buffer:buildTestPdf([[{text:"1. 合成材料，写出产物。"+info.project.name, x:45,y:730}]]),
   });
-  await expect(page.getByText(/材料已保存.*合成测试 · 模型离线/)).toBeVisible();
+  await expect(page.getByText(/材料已保存.*委托助教录卷/)).toBeVisible();
   await expect(page.getByText("已保留原页，等待助教整理材料。",{exact:true})).toBeVisible();
   await expect(page.getByText("标注与收录",{exact:true})).toHaveCount(0);
   await expect(page.getByRole("button",{name:/基础识别|重新拆题/})).toHaveCount(0);
-  expect(local).toBe(1);
+  await expect(page.getByText("委托外部助教录卷",{exact:true})).toBeVisible();
 });

@@ -1,3 +1,4 @@
+import {withoutMediaPaths} from "@/lib/private-media-view";
 import { NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { ServiceError } from "@/services/service-error";
@@ -8,7 +9,7 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
     const recordings = await listSessionRecordings((await params).id);
     return NextResponse.json(recordings.map(({ segments, ...recording }) => ({
       ...recording,
-      segments: segments.map(({ relativeLocator: _, ...segment }) => segment),
+      segments: segments.map(withoutMediaPaths),
     })), {
       headers: { "Cache-Control": "no-store" },
     });

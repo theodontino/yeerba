@@ -254,28 +254,53 @@ export async function issueClassroomCards(db:PrismaClient,p:GradeOp,existingCard
   },{timeout:25000});
 }
 
-async function fileReady(tx:Prisma.TransactionClient,id:string){
+// Reuse exactly the same grading decision for a late arrival. No re-grading,
+// no manual sign-off and no changes to another student's pending work.
+export async function resumeClassroomSheets(tx:Prisma.TransactionClient,sessionId:string,studentIds:string[]) {
+  if(!studentIds.length)return;
+  const batches=await tx.sheetBatch.findMany({where:{...scope,sessionId,paper:{approvedBy:CLASSROOM_ACTOR},
+    pages:{some:{ignored:false,resultId:null}}},select:{id:true}});
+  const selected=new Set(studentIds);
+  for(const {id} of batches){
+    const result=await fileReady(tx,id,selected);
+    if(result.recorded)await tx.sheetBatch.update({where:{id},data:{revision:{increment:1}}});
+  }
+}
+
+async function fileReady(tx:Prisma.TransactionClient,id:string,selected?:Set<string>){
   const c=await context(tx,id);
   if(c.row.paper.approvedBy!==CLASSROOM_ACTOR)return {automatic:false,recorded:0};
   const ready=desk(c).students.filter(s=>s.state==="ready");
   if(!ready.length)return {automatic:true,recorded:0};
   const enrolled=new Set((await tx.studentClassEnrollment.findMany({where:{classId:c.row.classId,rosterStatus:"ACTIVE"},
     select:{studentId:true}})).map(s=>s.studentId));
-  const ids=ready.filter(s=>s.present!==false&&enrolled.has(s.studentId)).map(s=>s.studentId);
+  const ids=ready.filter(s=>s.present!==false&&enrolled.has(s.studentId)&&(!selected||selected.has(s.studentId))).map(s=>s.studentId);
   if(ids.length){
     await storeClassroomItems(tx,c.draftId,{...c.body,items:c.items.filter((q,k)=>c.included.has(k+1))});
-    await confirm(tx,c,ids,true);
+    await confirm(tx,c,ids,enrolled);
   }
   return {automatic:true,recorded:ids.length};
 }
 
-async function confirm(tx:Prisma.TransactionClient,c:Context,ids:string[],automatic=false){
-  const view=desk(c);
-  for(const studentId of new Set(ids)){
-    const row=view.students.find(r=>r.studentId===studentId);
+async function confirm(tx:Prisma.TransactionClient,c:Context,ids:string[],activeRoster?:ReadonlySet<string>){
+  const automatic=!!activeRoster;
+  const students=new Map(desk(c).students.map(row=>[row.studentId,row]));
+  const selected=[...new Set(ids)];
+  // The automated path already fetched the active class in this transaction.
+  const enrolled=activeRoster??new Set((await tx.studentClassEnrollment.findMany({
+    where:{classId:c.row.classId,studentId:{in:selected},rosterStatus:"ACTIVE"},select:{studentId:true},
+  })).map(r=>r.studentId));
+  const sources=c.items.map(q=>(q.kind==="bank"||q.kind==="candidate")?q.sources[0]:undefined);
+  const derived=c.items.map((q,k)=>sources[k]?null:collectedQuestionId(c.draftId,q)+"-1");
+  const derivedIds=derived.filter((id):id is string=>!!id);
+  const byId=new Map((derivedIds.length?await tx.questionVersion.findMany({
+    where:{id:{in:derivedIds}},select:{id:true,questionId:true},
+  }):[]).map(v=>[v.id,v]));
+  const responses:Prisma.StudentQuestionResponseCreateManyInput[]=[];
+  for(const studentId of selected){
+    const row=students.get(studentId);
     if(!row||row.state!=="ready"||row.score===null)fail("只能确认已完整核对的答题卡，请刷新");
-    const enrollment=await tx.studentClassEnrollment.findFirst({where:{classId:c.row.classId,studentId,rosterStatus:"ACTIVE"}});
-    if(!enrollment)fail("学生不在本班，请核对身份");
+    if(!enrolled.has(studentId))fail("学生不在本班，请核对身份");
     const receipt=await tx.sheetResult.create({data:{...(automatic?{id:"auto-"+token(16)}:{}),batchId:c.row.id,studentId,marksJson:JSON.stringify(row.marks),score:row.score,
       maxScore:row.scoredMax??c.items.reduce((t,i)=>t+i.points,0)}});
     const linked=await tx.sheetPage.updateMany({where:{id:{in:row.pageIds},batchId:c.row.id,resultId:null},data:{resultId:receipt.id,revision:{increment:1}}});
@@ -285,21 +310,23 @@ async function confirm(tx:Prisma.TransactionClient,c:Context,ids:string[],automa
       if(m.unscored)continue;
       const q=c.items[m.no-1];
       const idempotencyKey="sheet:"+receipt.id+":"+m.no;
-      const source=q.sources[0];
-      const version=(q.kind==="bank"||q.kind==="candidate")&&source?{id:source.versionId,questionId:source.questionId}:
-        await tx.questionVersion.findFirst({where:{id:collectedQuestionId(c.draftId,q)+"-1"},select:{id:true,questionId:true}});
+      const source=sources[m.no-1];
+      const version=source?{id:source.versionId,questionId:source.questionId}:byId.get(derived[m.no-1]!);
       if(!version&&automatic&&q.points>0)fail("作答题目版本不存在，未写入该卷");
       if(!version||q.points<=0)continue;
       const outcome=m.score===q.points?"correct":m.score===0?"wrong":"partial";
       const classification=deriveResponseClassification({submissionStatus:"submitted",assistLevel:m.assistance,outcome});
-      await tx.studentQuestionResponse.create({data:{
+      responses.push({
         idempotencyKey,requestHash:digest([receipt.id,m]),studentId,classId:c.row.classId,sessionId:c.row.sessionId,
         questionId:version.questionId,questionVersionId:version.id,occurredAt:receipt.confirmedAt.toISOString(),
         submissionStatus:"submitted",assistLevel:m.assistance,classification,outcome,initialAnswerText:m.answer||null,
         score:m.score,maxScore:q.points,
-      }});
+      });
     }
+    // A duplicate key must roll back the marks and linked pages as well.
+    if(responses.length>=100)await tx.studentQuestionResponse.createMany({data:responses.splice(0)});
   }
+  if(responses.length)await tx.studentQuestionResponse.createMany({data:responses});
 }
 export async function teacherSheet(db:PrismaClient,p:TeacherSheetOp){
   if(p.action==="correct")return correctMark(db,await context(db,p.batchId),p,false);

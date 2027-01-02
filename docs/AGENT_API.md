@@ -10,7 +10,7 @@
 
 提前备课时用 `student_track_research` 带班级与 targetLesson。即使尚未排课，仍可查看 `previousLesson`。同一班级的实际记录、待审逐字稿线索（pending）和共同材料（sharedPlan）分开，目标不唯一时不代选。受控备课可以先研究，不借用旧课次预览新教案。有目标课次后再用 `plan_lesson`。在备课步骤用 previousSessionId 读本班上次逐字稿或矩阵。逐题看 correctRateByGraded 与 independentCorrectRate，后者没有独立证据时比率为空。
 
-在已授权题库核对题图，先 `inspect` 原样带回 target，canPreview 为真时再带 tool=preview。已收录题只取对应版本的题目裁图或配图，待核原卷沿用教师共享设置。原答图另由作答记录定位。两种读取都不接受客户端指定文件位置、整页或任意图片 ID。
+核对题图时用 `inspect` 原样带回 `target`。`canPreview` 为真时用 `tool=preview` 取题面图，`previewIndex` 按返回顺序说明图片归属。`canPreviewAnswer` 为真时可单独用 `tool=answer_preview` 读取已收录版本的答案与解析配图。无法预览时读 `previewReason` 和 `teacherPath`。候选仍需教师共享选题并允许裁图。学生原答图另按作答记录定位。以上读取均不接受调用者指定文件、整页或任意图片 ID。
 
 有全库读取权时，find 的 matches 按设问计，questionCount 按独立题计。普通选题的 query_questions.searchText、research_question_bank.fullText、课前教研 assets 按后者统计。显式筛选、作答分析和具体班级的先备条件仍生效。
 
@@ -47,9 +47,9 @@
 
 ## 试卷批量录入
 
-MCP 使用 `student_track_intake`。本机桥接器用 multipart 上传指定文件，不让模型转写字节，也不让服务器读取任意本机路径。默认由当前助教自主录卷，明确指定 mode=qwen 时委托本机千问。参数与示例见 [收题技能](../skills/st-question-bank/SKILL.md)。本机文件的上传、解析卷配对和去重分别报告，重复原件不会给新连接开放旧草稿。WCG 沿用原有文件暂存，不访问会话正文。
+MCP 使用 `student_track_intake`。本机桥接器用 multipart 上传指定文件，不让模型转写字节，也不让服务器读取任意本机路径。由当前助教以 self 自主录卷。教师在材料页交接时，指定助教首次调用 desk 时带一次性 ticket，后续不再携带。参数与示例见 [收题技能](../skills/st-question-bank/SKILL.md)。本机文件的上传、解析卷配对和去重分别报告，重复原件不会给新连接开放旧草稿。WCG 沿用原有文件暂存，不访问会话正文。
 
-Word 缺少分页预览时，desk 在 help 中提供原文段号和嵌图的用法。查回时用 wordLines、answerLine 追溯段落。题面没有原始页码时不推测页码。获取原件仍限获准的交付连接。
+`desk` 的 `draft` 用 `regions` 定位原题，可用 `figures` 将带名称的原页局部框绑定到题干、选项或表格中的图片引用。`review` 返回实际引用和图框，`preview` 可对照原题和局部图。新收 Word 同时保留原段落和可用的分页预览。`paper` 传 `view=word` 查段落和嵌图，没有分页时按段号定位。原件仍限获准的交付连接。外层 revision 填 materialRevision，改题另用该题 questionRevision 填 params.revision。draft 可只给原图范围，或传自由正文、分段 blocks、选项与可选 points。proof 会按已保存版本生成一题或一个片段的学生打印校样。详见[录卷指南](../skills/st-question-bank/PAPER-AGENT.md)。
 
 检索入口统一使用 `student_track_intake` 的 `find` 和 `inspect`。日常本机入口的 `get_question_collection` 带 query 时查询统一题库当前版本。结果按 origin 区分 bank、candidate、inbox。totals 和 matched 按三类记录分列，matches 表示命中的设问数。收录过的同一出处不重复展示，同卷不同拆法仍可能重叠。传回完整 target 查证当前题目，版本或权限变化须重新查找。普通助教只能查题，整卷共享或操作授权仍需另外满足。未开启题库检索的实例仍只返回教师明确共享的材料候选。
 
@@ -318,3 +318,9 @@ grade_papers page 指定 no 时只返回该道题的作答框和共框说明，�
 用原有 `student_track_skills`。空参数看交接、五个预设和参考目录。已知任务可直接传 `routine`，按需加 `sessionIds`，无需先开运行记录。prepare 准备一节课，finish 结束一节课，feedback 课后反馈，tutor 个辅接班，research 阶段教研。带课次时按班返回可见材料计数和必要摘要；未带课次时给出近期交接。不要求按固定顺序执行，不能代替行动授权。
 
 例如 `{"routine":"prepare","sessionIds":["example-session"]}`。同版卡先复用。收课不自动写反馈，家校只交草稿。交付时记录实际成果，不推断已发送。细节用 `{"topic":"cards"}` 等目录内主题单独读取，不能传本机路径。旧宿主可走 `student_track_call`，request 使用 `operation:"list_teaching_skills"` 和相同参数。已有组合、范围和接续操作保留。
+
+## 考情与学校教材
+
+普通助教用 research_exams 查已登记样本。view 可选 summary、rows、knowledge、source，前三者支持学年结束年区间、地区、年级学期、考试类型、试卷、考查方式、关键词和可选班级；source 传 materialId。任务内不开放写操作。教师委托登记时在普通入口用 register_exam 交回一个来源的题位与考法，具体参数见实时目录。重复登记保留历史，版本变化先读回。跨卷统计不能把同场副本当新考试。
+
+学校教材沿用 get_teaching_outline。kind=textbook，view=catalog 获取书架，contents 查目录，pages 跨版本搜索，page 读单页，page_image 取得单页图像。图像作为 MCP 图片返回。仅当前共享页可读；检索与翻页结果是资料，不扩展权限。原有大纲和讲稿仍按 search、sectionId 查询。

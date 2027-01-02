@@ -6,6 +6,7 @@ import type {
   QuestionVersionDto,
 } from "@/lib/contracts/question-bank";
 import { isBmpMimeType } from "./image-mime";
+import { imageRefs as referencedImages, promptLayout } from "./prompt-layout";
 import { answerFlags } from "./answer-review";
 
 export type ContentGapCode =
@@ -168,21 +169,23 @@ export function splitTextAndTables(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
     const nextLine = lines[i + 1];
-    if (
-      nextLine !== undefined
-      && isTableHeaderCandidate(line)
-      && TABLE_SEPARATOR_RE.test(nextLine)
-    ) {
+    const separated = nextLine !== undefined && TABLE_SEPARATOR_RE.test(nextLine);
+    const bordered = (s: string) => /^\s*\|.*\|\s*$/u.test(s);
+    // A rectangular pipe table copied from Word can have no Markdown separator.
+    // Do not treat free text containing mathematical bars as table rows.
+    const plainGrid = nextLine !== undefined && !separated && bordered(line) && bordered(nextLine)
+      && splitPipeCells(line).length === splitPipeCells(nextLine).length;
+    if (nextLine !== undefined && isTableHeaderCandidate(line) && (separated || plainGrid)) {
       flushText();
       const headers = splitPipeCells(line);
-      const rawLines = [line, nextLine];
+      const rawLines = separated ? [line, nextLine] : [line];
       const rows: string[][] = [];
-      let j = i + 2;
+      let j = i + (separated ? 2 : 1);
       while (j < lines.length) {
         const rowLine = lines[j]!;
         if (!rowLine.trim() || !rowLine.includes("|")) break;
         const cells = splitPipeCells(rowLine);
-        if (cells.length < 2) break;
+        if (cells.length < 2 || (plainGrid && (!bordered(rowLine) || cells.length !== headers.length))) break;
         rows.push(cells);
         rawLines.push(rowLine);
         j += 1;
@@ -376,7 +379,8 @@ export function detectQuestionContentGaps(input: {
   const includeOriginalImage = Boolean(
     origId
     && !diagramIds.includes(origId)
-    && (isImageBasedPrompt(currentVersion) || hasOriginalUnreadableTag),
+    && (isImageBasedPrompt(currentVersion) || hasOriginalUnreadableTag ||
+      textFields.some(value => referencedImages(value).includes(origId))),
   );
   const totalImageCount = diagramIds.length + (includeOriginalImage ? 1 : 0);
 
@@ -665,8 +669,9 @@ export function buildQuestionSemanticIR(input: {
   if (currentVersion.sharedStemText?.trim()) {
     blocks.push(...splitTextAndTables(currentVersion.sharedStemText.trim(), "shared_stem"));
   }
-  if (currentVersion.stemText.trim()) {
-    blocks.push(...splitTextAndTables(currentVersion.stemText.trim(), "stem"));
+  const layout = promptLayout(currentVersion.stemText, currentVersion.options);
+  if (layout.stem.trim()) {
+    blocks.push(...splitTextAndTables(layout.stem.trim(), "stem"));
   }
   if (currentVersion.options.length > 0) {
     const joinedOpts = currentVersion.options.map((o) => o.trim()).filter(Boolean).join("\n");

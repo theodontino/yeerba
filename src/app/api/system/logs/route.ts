@@ -37,7 +37,6 @@ export async function GET(request: NextRequest) {
       hasMore: offset + limit < total,
     });
   } catch (error) {
-    console.error("[/api/system/logs] error:", error);
     const failure = safeApiError(error, "获取日志失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

@@ -260,7 +260,7 @@ function useCommandData() {
       id: `view-${v.id}`,
       title: v.title,
       meta: v.meta,
-      href: "/report",
+      href: "/questions?" + new URLSearchParams({tab:"saved_views", viewId:v.id, semesterId}),
       manualBlocked: false,
       overdue: false,
       dueAt: null,

@@ -54,7 +54,6 @@ export async function GET(request: NextRequest) {
     );
   } catch (error) {
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
-    console.error("[/api/sessions] error:", error);
     const failure = safeApiError(error, "获取课次列表失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

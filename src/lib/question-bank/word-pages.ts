@@ -10,15 +10,27 @@ import { promisify } from "node:util";
 // native DOCX as the source and bind preview coordinates to this PDF only.
 export async function renderWordPages(source:Buffer){
  const bin=[process.env.YEERBA_OFFICE_BIN,path.join(os.homedir(),"Library/Application Support/Yeerba/Tools/soffice"),
-   "/Applications/LibreOffice.app/Contents/MacOS/soffice","/opt/homebrew/bin/soffice","/usr/bin/soffice"]
+   "/Applications/LibreOffice.app/Contents/MacOS/soffice",path.join(os.homedir(),"Applications/LibreOffice.app/Contents/MacOS/soffice"),
+   "/opt/homebrew/bin/soffice","/usr/local/bin/soffice","/usr/bin/soffice"]
    .find((p):p is string=>!!p&&path.isAbsolute(p)&&existsSync(p));
  if(!bin)return;
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),"yb-word-view-"));
  try{
    const original=path.join(dir,"original.docx");
    await fs.writeFile(original,source,{mode:0o600});
+   const fontConfig = path.join(dir, "fonts.conf");
+   if (process.platform === "darwin") {
+     // Scope font discovery and caches to the temporary converter process.
+     await fs.writeFile(fontConfig, [
+       '<?xml version="1.0"?><fontconfig>',
+       '<dir>/System/Library/Fonts</dir><dir>/Library/Fonts</dir>',
+       '<cachedir prefix="xdg">fontconfig</cachedir>',
+       '</fontconfig>',
+     ].join(""), {mode:0o600});
+   }
    await promisify(execFile)(bin,["-env:UserInstallation="+pathToFileURL(path.join(dir,"profile")).href,"--headless","--norestore","--nodefault","--nolockcheck","--convert-to","pdf","--outdir",dir,original],
-    {cwd:dir,timeout:90000,maxBuffer:512000,env:{NODE_ENV:"production",PATH:process.env.PATH,HOME:dir,TMPDIR:dir,LANG:process.env.LANG||"zh_CN.UTF-8"}});
+    {cwd:dir,timeout:90000,maxBuffer:512000,env:{NODE_ENV:"production",PATH:process.env.PATH,HOME:dir,TMPDIR:dir,LANG:process.env.LANG||"zh_CN.UTF-8",
+      ...(process.platform === "darwin" ? {FONTCONFIG_FILE:fontConfig,XDG_CACHE_HOME:dir}: {})}});
    const pdf=path.join(dir,"original.pdf");
    if((await fs.stat(pdf)).size>128*1024*1024)throw Error("分卷后再试");
    return await fs.readFile(pdf);

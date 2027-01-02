@@ -118,7 +118,6 @@ export async function GET(request: NextRequest) {
       ...(semesterSummary && { semesterSummary: semesterResult?.summaries.get(student.id) ?? null }),
     })));
   } catch (error) {
-    console.error("[/api/students] error:", error);
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     return internalError(error, "获取学生列表失败");
   }
@@ -168,7 +167,6 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error?.code === "P2002") return NextResponse.json({ error: "学号已存在" }, { status: 409 });
-    console.error("[/api/students] error:", error);
     return internalError(error, "创建学生失败");
   }
 }

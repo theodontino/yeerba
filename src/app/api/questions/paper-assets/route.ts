@@ -1,5 +1,5 @@
 import { NextRequest,NextResponse } from "next/server";
-import {teacherBasket,prepareTeacherDraft} from "@/services/editable-paper-service";
+import {draftProof,teacherBasket,prepareTeacherDraft} from "@/services/editable-paper-service";
 import {readTray} from "@/services/live-basket";
 import {searchSharedTasks} from "@/services/shared-candidate-search";
 import { z } from "zod";
@@ -36,13 +36,16 @@ export async function GET(req:NextRequest){
 export async function POST(req:NextRequest){
   try{
     const p=z.strictObject({action:z.enum(["preview_paper","save_basket","publish_paper","export_pdf",
-      "tray","save_draft","prepare_draft","from_archive","approve_draft","export_draft_pdf"]),payload:z.unknown()}).parse(await req.json());
-    if(p.action==="tray"||p.action==="save_draft"||p.action==="prepare_draft"||p.action==="from_archive"){
+      "tray","save_draft","prepare_draft","from_archive","approve_draft","export_draft_pdf","proof_draft"]),payload:z.unknown()}).parse(await req.json());
+    if(p.action==="proof_draft"||p.action==="tray"||p.action==="save_draft"||p.action==="prepare_draft"||p.action==="from_archive"){
       const origin=req.headers.get("origin");
       if(req.headers.has("authorization")||req.headers.get("x-st-caller-kind")==="agent"||
          !req.headers.get("content-type")?.includes("application/json")||
          (origin && new URL(origin).host!==req.headers.get("host")))
         return NextResponse.json({error:"请从本机题库操作草稿"},{status:403,headers});
+      if(p.action==="proof_draft")return new Response(new Uint8Array(await draftProof(prisma,p.payload)),{headers:{
+        ...headers,"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=proof.pdf",
+      }});
       if(p.action==="tray")return NextResponse.json(await teacherBasket(prisma,p.payload),{headers});
       if(p.action==="save_draft")return NextResponse.json(await saveTeacherDraft(prisma,p.payload),{headers});
       const {body,sources,issues}=p.action==="from_archive"

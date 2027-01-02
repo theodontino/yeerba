@@ -294,6 +294,7 @@ erDiagram
     TEXT effectiveReason
   }
   ExamAttribution {
+    TEXT blueprintJson
     TEXT id PK
     TEXT appearanceId FK
     INTEGER revision
@@ -712,6 +713,7 @@ erDiagram
     TEXT changeKind
     TEXT sharedStemText
     TEXT stemText
+    TEXT outlineJson
     TEXT optionsJson
     TEXT answerText
     TEXT analysisText
@@ -2006,6 +2008,7 @@ erDiagram
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
 |---|---|---|---|
+| `blueprintJson` | `TEXT` | 否 |  |
 | `id` | `TEXT` | 是 | PK |
 | `appearanceId` | `TEXT` | 是 | FK |
 | `revision` | `INTEGER` | 是 |  |
@@ -2564,6 +2567,7 @@ erDiagram
 | `changeKind` | `TEXT` | 是 |  |
 | `sharedStemText` | `TEXT` | 否 |  |
 | `stemText` | `TEXT` | 是 |  |
+| `outlineJson` | `TEXT` | 否 |  |
 | `optionsJson` | `TEXT` | 是 | default: '[]' |
 | `answerText` | `TEXT` | 否 |  |
 | `analysisText` | `TEXT` | 否 |  |

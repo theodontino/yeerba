@@ -58,7 +58,7 @@ function parseLessonNumber(value: unknown) {
 
 function safeCell(value: unknown, label: string) {
   const text = clean(value);
-  if (text.length > MAX_CELL_LENGTH) throw new Error(`${label}内容过长，请精简后重试`);
+  if (text.length > MAX_CELL_LENGTH) throw new ServiceError(`${label}内容过长，请精简后重试`,400);
   return text;
 }
 
@@ -69,10 +69,12 @@ function removeRenewalPlaceholder(value: string, lessonNumber: number, warnings:
 }
 
 export function parseFeedbackScriptWorkbook(buffer: ArrayBuffer): FeedbackScriptLibraryImportPayload {
-  if (buffer.byteLength === 0) throw new Error("上传文件为空");
-  if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("话术库文件不能超过 5MB");
+  if (buffer.byteLength === 0) throw new ServiceError("上传文件为空",400);
+  if (buffer.byteLength > MAX_FILE_BYTES) throw new ServiceError("话术库文件不能超过 5MB",400);
 
-  const workbook = XLSX.read(buffer, { type: "array", cellDates: false });
+  let workbook: XLSX.WorkBook;
+  try { workbook = XLSX.read(buffer, { type: "array", cellDates: false }); }
+  catch { throw new ServiceError("无法读取这份工作簿，请确认格式和文件内容",400); }
   let selected: { rows: unknown[][]; headerRowIndex: number } | null = null;
 
   for (const sheetName of workbook.SheetNames) {
@@ -92,7 +94,7 @@ export function parseFeedbackScriptWorkbook(buffer: ArrayBuffer): FeedbackScript
     }
   }
 
-  if (!selected) throw new Error("未找到包含“课次”和“群反馈”的表头");
+  if (!selected) throw new ServiceError("未找到包含“课次”和“群反馈”的表头",400);
   const { rows, headerRowIndex } = selected;
   const headers = (rows[headerRowIndex] ?? []).map(normalizeHeader);
   const lessonIndex = findHeaderIndex(headers, ["课次", "课次/进度", "进度"]);
@@ -104,7 +106,7 @@ export function parseFeedbackScriptWorkbook(buffer: ArrayBuffer): FeedbackScript
   const noteIndex = findHeaderIndex(headers, ["备注"]);
 
   if (lessonIndex < 0 || groupIndex < 0 || perfectIndex < 0 || errorIndex < 0) {
-    throw new Error("表头需包含：课次、群反馈、全对的私反馈、有错误的私反馈");
+    throw new ServiceError("表头需包含：课次、群反馈、全对的私反馈、有错误的私反馈",400);
   }
 
   const knownIndexes = new Set([
@@ -139,7 +141,7 @@ export function parseFeedbackScriptWorkbook(buffer: ArrayBuffer): FeedbackScript
       warnings.push(`第 ${rowIndex + 1} 行课次无法识别，已跳过。`);
       continue;
     }
-    if (seenLessons.has(lessonNumber)) throw new Error(`第 ${lessonNumber} 课重复，请合并后重试`);
+    if (seenLessons.has(lessonNumber)) throw new ServiceError(`第 ${lessonNumber} 课重复，请合并后重试`,400);
     seenLessons.add(lessonNumber);
 
     const topic = topicIndex >= 0 ? safeCell(row[topicIndex], `第 ${lessonNumber} 课教研内容`) : "";
@@ -157,7 +159,7 @@ export function parseFeedbackScriptWorkbook(buffer: ArrayBuffer): FeedbackScript
     );
     const note = noteIndex >= 0 ? safeCell(row[noteIndex], `第 ${lessonNumber} 课备注`) : "";
     totalTextLength += topic.length + groupFeedback.length + assessmentBrief.length + perfectPrivateFeedback.length + errorPrivateFeedback.length + note.length;
-    if (totalTextLength > MAX_TOTAL_TEXT_LENGTH) throw new Error("话术库文字总量过大，请拆分或精简后重试");
+    if (totalTextLength > MAX_TOTAL_TEXT_LENGTH) throw new ServiceError("话术库文字总量过大，请拆分或精简后重试",400);
     const parsedMaterial = parseLessonFeedbackMaterial(groupFeedback, assessmentBrief);
     entries.push({
       lessonNumber,
@@ -174,10 +176,10 @@ export function parseFeedbackScriptWorkbook(buffer: ArrayBuffer): FeedbackScript
         errorPrivateTemplate: errorPrivateFeedback || undefined,
       },
     });
-    if (entries.length > MAX_ENTRIES) throw new Error(`话术库最多支持 ${MAX_ENTRIES} 个课次`);
+    if (entries.length > MAX_ENTRIES) throw new ServiceError(`话术库最多支持 ${MAX_ENTRIES} 个课次`,400);
   }
 
-  if (entries.length === 0) throw new Error("没有识别到可导入的课次");
+  if (entries.length === 0) throw new ServiceError("没有识别到可导入的课次",400);
   entries.sort((left, right) => left.lessonNumber - right.lessonNumber);
   const title = rows.slice(0, headerRowIndex)
     .flatMap((row) => row.map(clean))
@@ -194,9 +196,9 @@ function ensureUniqueEntries(entries: FeedbackScriptEntry[]) {
   const seen = new Set<number>();
   for (const entry of entries) {
     if (!Number.isInteger(entry.lessonNumber) || entry.lessonNumber <= 0) {
-      throw new Error("话术库课次必须是正整数");
+      throw new ServiceError("话术库课次必须是正整数",400);
     }
-    if (seen.has(entry.lessonNumber)) throw new Error(`第 ${entry.lessonNumber} 课重复，请合并后重试`);
+    if (seen.has(entry.lessonNumber)) throw new ServiceError(`第 ${entry.lessonNumber} 课重复，请合并后重试`,400);
     seen.add(entry.lessonNumber);
   }
   return entries;
@@ -231,7 +233,7 @@ function normalizeLibrary(
     note: entry.note ?? "",
     material: materialFromEntry(entry, updatedAt),
   }));
-  if (!entries.length) throw new Error("已保存的话术库格式无效，请重新上传");
+  if (!entries.length) throw new ServiceError("已保存的话术库格式无效，请重新上传",400);
   return {
     version: 2,
     name: parsed.name || "学期公共材料库",
@@ -248,7 +250,7 @@ function parseStoredLibrary(semester: {
 }): FeedbackScriptLibrary | null {
   if (!semester.feedbackScriptLibraryJson || !semester.feedbackScriptLibraryUpdatedAt) return null;
   const parsed = JSON.parse(semester.feedbackScriptLibraryJson) as FeedbackScriptLibraryImportPayload;
-  if (![1, 2].includes(parsed.version) || !Array.isArray(parsed.entries)) throw new Error("已保存的话术库格式无效，请重新上传");
+  if (![1, 2].includes(parsed.version) || !Array.isArray(parsed.entries)) throw new ServiceError("已保存的话术库格式无效，请重新上传",400);
   const normalized = normalizeLibrary(parsed, semester.feedbackScriptLibraryUpdatedAt.toISOString());
   return { ...normalized, name: semester.feedbackScriptLibraryName || normalized.name };
 }
@@ -260,10 +262,10 @@ function toImportPayload(parsed: {
   warnings?: string[];
 }): FeedbackScriptLibraryImportPayload {
   if (![1, 2].includes(parsed.version ?? 1) || !Array.isArray(parsed.entries)) {
-    throw new Error("导入材料预览格式无效，请重新选择文件");
+    throw new ServiceError("导入材料预览格式无效，请重新选择文件",400);
   }
   ensureUniqueEntries(parsed.entries);
-  if (parsed.entries.length === 0) throw new Error("没有识别到可导入的课次");
+  if (parsed.entries.length === 0) throw new ServiceError("没有识别到可导入的课次",400);
   return {
     version: parsed.version === 2 ? 2 : 1,
     name: String(parsed.name ?? "学期公共材料库").trim().slice(0, 200) || "学期公共材料库",
@@ -273,7 +275,7 @@ function toImportPayload(parsed: {
 }
 
 function parseImportPayload(raw: unknown): FeedbackScriptLibraryImportPayload {
-  if (!raw || typeof raw !== "object") throw new Error("导入材料预览格式无效，请重新选择文件");
+  if (!raw || typeof raw !== "object") throw new ServiceError("导入材料预览格式无效，请重新选择文件",400);
   return toImportPayload(raw as { version?: number; name?: string; entries?: FeedbackScriptEntry[]; warnings?: string[] });
 }
 
@@ -486,7 +488,7 @@ export async function getFeedbackScriptLibrary(
       feedbackScriptLibraryUpdatedAt: true,
     },
   });
-  if (!semester) throw new Error("学期不存在");
+  if (!semester) throw new ServiceError("学期不存在",400);
   return {
     library: parseStoredLibrary(semester),
     recommendedLessonNumber: await recommendedLessonNumber(prisma, semesterId, sessionCode),

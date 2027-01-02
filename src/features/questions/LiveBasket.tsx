@@ -4,9 +4,7 @@ import {ArrowDown,ArrowUp,BookOpen,ChevronRight,Layers,Plus,Search,ShoppingBaske
 import {samePick,type PickRequest,type PickRow,type Tray,type TrayAction} from "@/lib/contracts/live-basket";
 import type {SharedTaskTarget} from "@/lib/contracts/material-review";
 import {requestJson} from "@/lib/api-client";
-import {imageRefs} from "@/lib/question-bank/paper-images";
-import {QuestionAssetImage} from "./QuestionContent";
-import {TextBlock} from "./PaperItemEditor";
+import { PromptContent, TextBlock } from "./QuestionContent";
 import css from "./LiveBasket.module.css";
 const api="/api/questions/paper-assets";
 type Mutation=Omit<TrayAction,"requestKey"|"expectedRevision">;
@@ -161,13 +159,11 @@ export function TrayTools({store,show,generate,start,closed}:{store:Hook;show:bo
           <button disabled={i===rows.length-1||busy} onClick={()=>move(i,1)} aria-label={"下移第"+(i+1)+"题"}><ArrowDown size={14}/></button>
           <button disabled={busy} onClick={()=>remove([x.key])} aria-label={"移出第"+(i+1)+"题"}><Trash2 size={14}/></button>
          </div>
-         <TextBlock text={x.stem} allowed={x.images}/>
-         {x.options.map((o,j)=><TextBlock text={o} key={j} allowed={x.images}/>)}
-         {x.images.filter(id=>!imageRefs([x.stem,...x.options].join("\n")).includes(id)).map(id=><QuestionAssetImage key={id} id={id} alt="题图" unverified/>)}
+         <PromptContent stem={x.stem} options={x.options} scan={x.scan} allowed={x.images}/>
          {x.reason&&<p className={css.why}>助教建议　{x.reason}</p>}
          {x.title&&<small>检索简述　{x.title}</small>}
          {x.warning&&<small className={css.warn}>{x.warning}</small>}
-         <details><summary>答案与解析</summary><TextBlock text={x.answer||"答案暂缺"}/><TextBlock text={x.analysis}/></details>
+         <details><summary>答案与解析</summary><TextBlock text={x.answer||"答案暂缺"} allowed={[...x.images,...x.answerImages??[]]}/><TextBlock text={x.analysis} allowed={[...x.images,...x.answerImages??[]]}/></details>
          <div className={css.row}>
           <a href={x.href} target="_blank" rel="noreferrer"><BookOpen size={14}/> {x.location}</a>
           <button onClick={()=>{const term=x.topic||x.type;search(term);void find(0,term)}}>找相似题</button>

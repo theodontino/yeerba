@@ -82,7 +82,7 @@ export async function editNetwork(raw: unknown) {
         }
       }
       await tx.examAttribution.create({
-        data: { ...entry, revision: entry.revision + 1 },
+        data: { ...entry, revision: entry.revision + 1, blueprintJson:a.examHistory[0]?.versionId===entry.versionId?a.examHistory[0].blueprintJson:null },
       });
       return { action, count };
     }
@@ -208,7 +208,10 @@ export async function network(
     }),
     prisma.examAttribution.findMany({orderBy:{revision:"desc"},distinct:["appearanceId"]}),
   ]);
-  const currentExam=new Map(exams.map(e=>[e.appearanceId,e]));
+  const currentExam=new Map(exams.map(({blueprintJson,...exam})=>{
+    const data=blueprintJson?JSON.parse(blueprintJson):null;
+    return [exam.appearanceId,{...exam,canonicalNo:data?.canonicalNo as string|undefined,copy:data?.copy===true}];
+  }));
   // Avoid a per-appearance IN list that exceeds SQLite's parameter limit on real inventories.
   const places=appearances.map(p=>{
     const exam=currentExam.get(p.id);
@@ -275,6 +278,7 @@ export async function network(
     const selected=selection?.get(p.questionId);
     if(selection && (!selected || (selected.pending && selected.target.materialId!==p.materialId)))continue;
     const e = p.examHistory[0];
+    if(filtered && e?.copy)continue;
     if (
       filtered &&
       (!e ||
@@ -348,7 +352,7 @@ export async function network(
     }
     for (const p of sources.get(id) ?? []) {
       const exam = p.examHistory[0];
-      if (!exam || exam.versionId !== ref.get(id)) continue;
+      if (!exam || exam.copy || exam.versionId !== ref.get(id)) continue;
       const { paperKey, school, district, year, kind } = exam;
       const k = JSON.stringify([paperKey, school, district, year, kind]);
       const group = papers.get(k) ?? {
@@ -359,7 +363,7 @@ export async function network(
         kind,
         ids: new Set<string>(),
       };
-      group.ids.add(id);
+      group.ids.add(exam.canonicalNo ?? p.questionNo);
       papers.set(k, group);
     }
   }

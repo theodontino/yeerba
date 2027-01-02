@@ -1,3 +1,4 @@
+import {withoutMediaPaths} from "@/lib/private-media-view";
 import { NextRequest, NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { ServiceError } from "@/services/service-error";
@@ -32,7 +33,7 @@ export async function POST(request: NextRequest) {
       studentId: body.studentId,
       expectedSha256: body.expectedSha256,
     });
-    const { relativeLocator: _, avatarRelativeLocator: __, ...photo } = imported.photo;
+    const photo = withoutMediaPaths(imported.photo);
     return NextResponse.json({ handoff: imported.handoff, photo }, {
       headers: { "Cache-Control": "no-store" },
     });

@@ -1,3 +1,4 @@
+import { resumeClassroomSheets } from "./grading";
 import { recordCommunicationPreferenceCandidate } from "@/services/communication-preference-service";
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
@@ -464,7 +465,8 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
     const warnings: string[] = [];
     if (stepRestrictedByAssistantRoster) warnings.push("本课次已有助教表；STEP 仅写入教师观察，未改动评分和考勤");
     const affectedStudentIds: string[] = [];
-    const logs: Array<{ studentId: string; studentName: string; scores: { A: number | null; B: number | null; C: number | null } }> = [];
+    const presentIds:string[]=[];
+    const logs: Array<{ studentId: string; scores: { A: number | null; B: number | null; C: number | null } }> = [];
     let confirmedCommunicationId: string | null = null;
 
     if (session && stepBridgeTransfer?.stepSessionId && !conflictsOnly) {
@@ -525,7 +527,6 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
           if (metricChanged) {
             logs.push({
               studentId: student.id,
-              studentName: student.name,
               scores: { A: resolved.scoreA, B: resolved.scoreB, C: resolved.scoreC },
             });
           }
@@ -547,7 +548,6 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
               });
               logs.push({
                 studentId: student.id,
-                studentName: student.name,
                 scores: { A: resolved.scoreA, B: resolved.scoreB, C: resolved.scoreC },
               });
             }
@@ -563,7 +563,6 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
             });
             logs.push({
               studentId: student.id,
-              studentName: student.name,
               scores: { A: resolved.scoreA, B: resolved.scoreB, C: resolved.scoreC },
             });
           }
@@ -571,6 +570,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
       }
 
       if (session && usesAttendance(session) && typeof parsedStudent.present === "boolean") {
+        if(parsedStudent.present)presentIds.push(student.id);
         await tx.attendance.upsert({
           where: { sessionId_studentId: { sessionId: session.id, studentId: student.id } },
           create: { sessionId: session.id, studentId: student.id, present: parsedStudent.present },
@@ -704,6 +704,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
       }
     }
 
+    if (session && presentIds.length) await resumeClassroomSheets(tx,session.id,presentIds);
     if (session && affectedStudentIds.length > 0) {
       await recalculateScoreDForStudents({
         semesterId: session.semesterId,
@@ -764,7 +765,6 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
       action: "score.updated",
       targetType: "Student",
       targetId: entry.studentId,
-      targetName: entry.studentName,
       detail: { ...entry.scores, operator: "nlReview" },
     });
   }

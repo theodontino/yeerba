@@ -4,7 +4,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canonicalSha256 } from "@/services/evaluation/canonical-hash";
 import { assessPaper } from "./paper-review";
-import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
+import { exposedSolution } from "@/lib/question-bank/prompt-safety";
 import type { PaperReview } from "@/lib/contracts/paper-catalog";
 import { renderBankDocument } from "./bank-pdf";
 import { ServiceError } from "./service-error";
@@ -59,7 +59,7 @@ export async function previewIndependentPaper(db:DB,raw:unknown) {
 
 async function verifyBasket(db:DB,basket:LoadedBasket,title:string,confirmation?:{reviewHash?:string}) {
   if(!basket.items.length)throw new ServiceError("空题篮不能成为正式试卷",400);
-  if(unsafeStudentText(title))throw new ServiceError("试卷标题疑含答案或私人批注",409);
+  if(exposedSolution(title))throw new ServiceError("试卷标题疑含答案或私人批注",409);
   const {selection,review}=savedSelection(basket);
   const current=await assessPaper(db,basket.items,selection,undefined,true);
   const problems=[...current.blockers,...current.items.flatMap(i=>i.blockers.map(code=>"第 "+i.position+" 题 "+code))];

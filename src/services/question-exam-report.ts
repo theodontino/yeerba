@@ -8,6 +8,8 @@ type Entry = {
     district: string;
     kind: string;
     paperKey: string;
+    canonicalNo?: string;
+    copy?: boolean;
     versionId: string;
   }[];
 };
@@ -31,7 +33,7 @@ export function examReport(
   for (const [id, places] of sources) {
     for (const p of places) {
       const e = p.examHistory[0];
-      if (!e || e.versionId !== versions.get(id)) continue;
+      if (!e || e.copy || e.versionId !== versions.get(id)) continue;
       const { district, school, year, kind, paperKey } = e;
       const key = JSON.stringify([district, school, year, kind]);
       const g = groups.get(key) ?? {
@@ -46,7 +48,7 @@ export function examReport(
       g.papers.add(paperKey);
       if (matches.has(id)) {
         g.hits.add(paperKey);
-        const position = JSON.stringify([paperKey, p.questionNo]);
+        const position = JSON.stringify([paperKey, e.canonicalNo ?? p.questionNo]);
         const prev = g.scores.get(position);
         g.scores.set(
           position,

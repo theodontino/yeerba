@@ -1,3 +1,4 @@
+import {withoutMediaPaths} from "@/lib/private-media-view";
 import { NextRequest, NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { processSessionRecording } from "@/services/session-recording-processing-service";
@@ -12,7 +13,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const { segments, ...recording } = await processSessionRecording((await params).id,{transcribeOnly:body?.transcribeOnly===true});
     return NextResponse.json({
       ...recording,
-      segments: segments.map(({ relativeLocator: _, ...segment }) => segment),
+      segments: segments.map(withoutMediaPaths),
     }, {
       headers: { "Cache-Control": "no-store" },
     });

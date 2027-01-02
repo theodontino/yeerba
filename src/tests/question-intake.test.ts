@@ -1,6 +1,6 @@
-import {readIntakeProgress,startIntakeWork,workQuestionIntake} from "@/services/intake-work";
+import {readIntakeProgress,workQuestionIntake} from "@/services/intake-work";
 import {acceptDelivery} from "@/services/intake-delivery";
-import { readIntakePage } from "@/services/qwen-intake-runner";
+import { readIntakePage } from "@/services/intake-page";
 import { it, expect, beforeEach, afterEach, vi } from "vitest";
 import { scryptSync, createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -10,9 +10,11 @@ import sharp from "sharp";
 import { assertSafeTestDatabaseUrl } from "../../scripts/test-environment";
 import { buildTestPdf } from "./synthetic-paper";
 import { prisma } from "@/lib/prisma";
+import { assertSheetDrafts } from "./assert-sheet-drafts";
 import { GET, POST } from "@/app/api/questions/materials/[id]/route";
 import { ingestSourceMaterial } from "@/services/question-capture-service";
-import { cleanText, partsOf } from "@/lib/question-bank/intake-analysis";
+import { cleanText } from "@/lib/question-bank/source-text";
+import { partsOf } from "@/lib/question-bank/intake-analysis";
 import { wcgQuestions } from "@/services/wcg-question-import";
 import { editNetwork, network, researchBank } from "@/services/question-network";
 import { submitIntakeAnnotations } from "@/services/question-intake";
@@ -379,14 +381,13 @@ it("共享题序限定领取，归还后旧回执无效，教师修改受保护"
 });
 
 it("基础和旧本地派工在收文件前拒绝，不能用一次同意打开下一次", async()=>{
-  for (const mode of ["basic","local","basic"]) {
+  for (const mode of ["basic","local","qwen","agent"]) {
     const f=new FormData();
     f.set("mode",mode);
     f.set("file",new File([new Uint8Array(make("blocked"))],"合成禁用.pdf",{type:"application/pdf"}));
     await expect(acceptDelivery(f,{client:"owner"})).rejects.toMatchObject({status:403});
   }
   expect(await prisma.sourceMaterial.count({where:{title:"合成禁用.pdf"}})).toBe(0);
-  await expect(startIntakeWork("never", "stale", {coordinator:false})).rejects.toMatchObject({status:403});
 });
 
 it("外部助教通读后可把分节重号拆成独立条目，跨页保持同一条，禁止越权和旧版本覆盖",async()=>{
@@ -394,12 +395,10 @@ it("外部助教通读后可把分节重号拆成独立条目，跨页保持同�
   const f=new FormData();
   f.set("mode","self");
   f.set("file",new File([new Uint8Array(pdf)],"合成分节重号.pdf",{type:"application/pdf"}));
-  const schedule=vi.fn();
-  const holder={client:"holder",schedule};
+  const holder={client:"holder"};
   const res=await acceptDelivery(f,holder);
   const id=res.materialId;documents.push(id);
   const op={operation:"work_question_intake" as const,materialId:id,action:"desk" as const};
-  expect(schedule).not.toHaveBeenCalled();
   expect((await acceptDelivery(f,{client:"other"})).state).toBe("duplicate");
   await expect(workQuestionIntake(op,{client:"other"})).rejects.toMatchObject({status:403});
   const initial=await fetchView(id);
@@ -427,7 +426,7 @@ it("外部助教通读后可把分节重号拆成独立条目，跨页保持同�
   expect(m.intake.agentPaper.catalog).toBeUndefined();
   const found=await workQuestionIntake({...op,action:"find",query:"铁与溴反应"},holder);
   expect(JSON.stringify(found)).not.toContain("钠与水反应");
-  expect(await prisma.questionSourceAppearance.count({where:{materialId:id}})).toBe(0);
+  await assertSheetDrafts(id, 2);
   const v=await fetchView(id);
   await post(id,v.revision,{action:"sequence",sequence:["铁-2"]});
   await expect(workQuestionIntake(op,holder)).rejects.toMatchObject({status:403});
@@ -455,73 +454,9 @@ it("交卷后按考法定位具体小问，查找不授予其他宿主读取权�
   expect(r).toMatchObject({matches:1,items:[{no:"1",part:"（2）",answer:expect.stringContaining("次问")}]});
   expect(JSON.stringify(r)).not.toContain("首问答案");
   await expect(workQuestionIntake({...op,query:"缺项配平"},holder)).resolves.toMatchObject({matches:0});
-  expect(await prisma.questionSourceAppearance.count({where:{materialId}})).toBe(0);
+  await assertSheetDrafts(materialId, 1);
 });
 
-
-it("本机收卷直接读图并联读只有答案的卷子，失败保留原件待重试", async () => {
-  const model = await import("@/services/qwen-intake-runner");
-  const runner = await import("@/services/local-paper-agent");
-  const bin = vi.spyOn(model, "intakeModelPath").mockReturnValue("local");
-  const run = vi.spyOn(runner, "runPaperAgent");
-  const form = new FormData();
-  const file = (text: string) => new File([new Uint8Array(buildTestPdf([[{text,x:42,y:704}]]))],
-    prefix + text + ".pdf", { type: "application/pdf" });
-  form.set("file",file("合成编码"));
-  form.set("answer",file("只有答案"));
-  form.set("mode","qwen");
-  const scheduled: Array<() => Promise<void>> = [];
-  const context = {client:"local-test", schedule:(run:()=>Promise<void>)=>scheduled.push(run)};
-  try {
-    run.mockRejectedValueOnce(Error("offline"));
-    const result = await acceptDelivery(form,context);
-    const id=result.materialId;
-    documents.push(id);
-    expect(result.state).toEqual("local");
-    const initial=await fetchView(id);
-    const stored=await prisma.sourceMaterial.findUniqueOrThrow({where:{id}});
-    documents.push(JSON.parse(stored.pagesJson).review.companion.id);
-    await scheduled.shift()!();
-    expect(run.mock.calls[0][0].tools.map(t=>t.name)).not.toContain("catalog");
-    expect((await readIntakeProgress(id)).layout).toBeTruthy();
-    expect((await fetchView(id)).questions).toEqual([]);
-    const first={no:1,regions:[{page:1,top:50,bottom:200}],stem:"合成甲？",solution:{answer:"甲",explanation:"试解依据"}};
-    const second={no:2,regions:[{page:1,top:220,bottom:360}],stem:"合成乙？",figure:true};
-    const labels={exam_pattern:["合成概念判断"]};
-    const results:unknown[]=[];
-    run.mockImplementationOnce(async desk=>{
-      await desk.call("paper",{});
-      await desk.call("review",{expected:[1,2]});
-      results.push(await desk.call("draft",{...first,stem:"合成甲？【答案】泄漏"}));
-      results.push(await desk.call("draft",first));
-      results.push(await desk.call("draft",first));
-      results.push(await desk.call("draft",{...first,stem:"覆盖"}));
-      results.push(await desk.call("deliver",{items:[{no:1,printed:"A",answerPage:1,labels}]}));
-      throw Error("中断");
-    });
-    await (await startIntakeWork(id,initial.revision,{coordinator:true}))();
-    expect(results).toMatchObject([{isError:true},{content:expect.any(Array)},{content:expect.any(Array)},{isError:true},{isError:true}]);
-    const partial=await fetchView(id);
-    expect(partial.questions).toMatchObject([{stemText:"合成甲？",answerText:null}]);
-    expect(partial.intake.rows[0].solution?.answer).toBe("甲");
-    expect((await readIntakeProgress(id)).layout).toBeTruthy();
-    run.mockImplementationOnce(async desk=>{
-      await desk.call("paper",{page:1});
-      await desk.call("key",{page:1});
-      await desk.call("draft",second);
-      await desk.call("deliver",{items:[{no:1,printed:"A",answerPage:1,labels},{no:2,printed:"B",answerPage:1,labels}]});
-    });
-    await (await startIntakeWork(id,partial.revision,{coordinator:true}))();
-    const saved=await fetchView(id);
-    expect(saved.questions).toMatchObject([{answerText:"A",answerPages:[1,1]},{answerText:"B",answerPages:[1,1]}]);
-    expect(saved.intake.rows[0].solution).toBeUndefined();
-    expect((await readIntakeProgress(id)).completed).toEqual(["1","2"]);
-    expect(saved.capturedQuestionNos).toEqual([]);
-    await expect(workQuestionIntake({operation:"work_question_intake",materialId:id,action:"find",query:"合成概念判断"},context)).resolves.toMatchObject({matches:2});
-  } finally {
-    bin.mockRestore(); run.mockRestore();
-  }
-});
 
 it("单张图片复用原件时可以直接读图，不依赖文字层", async () => {
   const raster = await sharp({create:{width:413,height:521,channels:3,background:"#fafaf9"}}).png().toBuffer();
@@ -532,4 +467,26 @@ it("单张图片复用原件时可以直接读图，不依赖文字层", async (
   expect(pageRasterAssetIds).toEqual([material.fileAssetId]);
   expect(await readIntakePage(pageRasterAssetIds[0])).toEqual(raster);
   expect((await readIntakeProgress(material.id)).layout).toBeTruthy();
+});
+
+it("只允许教师把当前原卷一次性交给一个连接，收回后不可继续读",async()=>{
+  const form=new FormData();
+  form.set("file",new File([new Uint8Array(make("handoff"))],"合成委托.pdf",{type:"application/pdf"}));
+  const {materialId}=await acceptDelivery(form,{client:"uploader"});
+  documents.push(materialId);
+  const revision=(await fetchView(materialId)).revision;
+  const request=(action:string,auth=false)=>POST(new Request(url+materialId,{method:"POST",headers:{"Content-Type":"application/json",
+    "x-st-material-source":"local",host:"localhost",origin:"http://localhost",...(auth?teacher:{})},body:JSON.stringify({action,revision})}),
+    {params:Promise.resolve({id:materialId})});
+  expect((await request("offer")).status).not.toBe(200);
+  const issued=await request("offer",true);
+  expect(issued.status).toBe(200);
+  const {ticket}=await issued.json();
+  const op={operation:"work_question_intake" as const,materialId,action:"desk" as const,tool:"help" as const};
+  await expect(workQuestionIntake(op,{client:"uploader"})).rejects.toMatchObject({status:403});
+  await expect(workQuestionIntake({...op,ticket},{client:"editor"})).resolves.toMatchObject({materialId});
+  await expect(workQuestionIntake({...op,ticket},{client:"other"})).rejects.toMatchObject({status:409});
+  await expect(workQuestionIntake(op,{client:"editor"})).resolves.toMatchObject({materialId});
+  expect((await request("pauseWork")).status).toBe(200);
+  await expect(workQuestionIntake(op,{client:"editor"})).rejects.toMatchObject({status:403});
 });

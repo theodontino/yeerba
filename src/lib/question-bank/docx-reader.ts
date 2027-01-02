@@ -1,3 +1,4 @@
+import {decodeXmlEntities} from "../xml-text";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 
@@ -31,6 +32,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".bmp": "image/bmp",
   ".svg": "image/svg+xml",
 };
 
@@ -54,17 +56,6 @@ function toScriptText(value: string, map: Record<string, string>, fallbackPrefix
     return chars.map((ch) => map[ch]).join("");
   }
   return `${fallbackPrefix}{${value}}`;
-}
-
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
-    .replace(/&amp;/g, "&");
 }
 
 function localName(tag: string): string {
@@ -235,6 +226,13 @@ export function readDocxBuffer(buffer: Buffer, formulaPreview?: (rel: string, da
     const imgBuf = entryPath ? entries.get(entryPath) : undefined;
     if (!entryPath || !imgBuf) return `![缺图](docx-missing-${rId})`;
     const ext = path.posix.extname(entryPath).toLowerCase();
+    // Word also wraps MathType previews in w:drawing, outside w:object.
+    // Use the same local glyph decoder. A real unsupported drawing is still a gap.
+    if (ext === ".wmf" && formulaPreview && imgBuf.includes("MathType")) {
+      const marker = formulaPreview(rId, imgBuf);
+      imageCache.set(rId, marker);
+      return marker;
+    }
     const mimeType = IMAGE_MIME_BY_EXT[ext];
     if (!mimeType) {
       unsupportedMedia.push(entryPath);
@@ -250,6 +248,16 @@ export function readDocxBuffer(buffer: Buffer, formulaPreview?: (rel: string, da
   const renderNode = (node: XmlNode, vertAlign: "baseline" | "subscript" | "superscript"): string => {
     const name = localName(node.tag);
     if (name === "oMath" || name === "oMathPara") return renderOmml(node);
+    if (name === "AlternateContent") {
+      // Choice and Fallback are alternatives, not two copies of the drawing.
+      const choices = node.children.filter(c => ["Choice","Fallback"].includes(localName(c.tag)));
+      let rendered = "";
+      for (const choice of choices) {
+        rendered = renderNode(choice, vertAlign);
+        if (rendered && !rendered.includes("![缺图]") && !rendered.includes("[FORMULA]")) return rendered;
+      }
+      return rendered;
+    }
     if (name === "object") {
       // Only read the embedded preview, never execute or fetch linked objects.
       const id = attrByLocal(findFirst(node, "imagedata")?.attrs ?? {}, "id");
@@ -266,6 +274,14 @@ export function readDocxBuffer(buffer: Buffer, formulaPreview?: (rel: string, da
       const rId = attrByLocal(blip?.attrs ?? {}, "embed")
         ?? attrByLocal(blip?.attrs ?? {}, "link")
         ?? attrByLocal(imgData?.attrs ?? {}, "id");
+      // Floating captions can be VML/DrawingML text boxes, without any image.
+      // Read their paragraph content once, ignoring drawing coordinates and IDs.
+      const box = findFirst(node, "txbxContent");
+      if (!rId && box) {
+        const caption = box.children.filter(c => localName(c.tag) === "p")
+          .map(c => renderNode(c, "baseline")).filter(Boolean).join("\n");
+        if (caption) return "\n" + caption + "\n";
+      }
       return registerImage(rId);
     }
     if (name === "t") {
@@ -300,9 +316,10 @@ export function readDocxBuffer(buffer: Buffer, formulaPreview?: (rel: string, da
         .map((tr) => tr.children
           .filter((c) => localName(c.tag) === "tc")
           .map((tc) => tc.children.filter((c) => localName(c.tag) === "p").map((p) => renderNode(p, "baseline").trim()).filter(Boolean).join(" "))
+          .map(text => text.replace(/\|/g,"\\|").replace(/\r?\n/g," "))
           .join(" | "))
         .filter(Boolean);
-      if (rows.length > 0) lines.push({ text: rows.join("\n"), isTable: true });
+      if (rows.length > 0) lines.push({ text: rows.map(row => "| " + row + " |").join("\n"), isTable: true });
     }
   }
   return { lines, embeddedImages, unsupportedMedia };

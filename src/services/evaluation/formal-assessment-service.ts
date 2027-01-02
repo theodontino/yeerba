@@ -13,17 +13,9 @@ import { readEventAnchors } from "@/services/evidence/anchored-event";
 import { evidenceTimeAtOrBefore } from "@/services/evidence/time";
 import { createLLMClient, getLLMModel, getLLMCompletionOptions } from "@/lib/llm";
 import { registerSimulationRules } from "@/services/evaluation/candidates";
-import type { EvidenceAuthorization } from "@/services/evidence/episodes";
+import type {FormalAssessmentActor,FormalAssessmentAccess} from "./assessment-access";
+export type {FormalAssessmentActor,FormalAssessmentAccess} from "./assessment-access";
 import { ServiceError } from "@/services/service-error";
-
-export type FormalAssessmentActor = {
-  role: "teacher" | "agent";
-  actorId: string;
-};
-
-export type FormalAssessmentAccess = EvidenceAuthorization & {
-  semesterId: string;
-};
 
 const idSchema = z.string().trim().min(1);
 const sourceSchema = z.strictObject({

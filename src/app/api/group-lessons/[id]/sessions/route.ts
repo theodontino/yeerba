@@ -12,7 +12,6 @@ function failure(error: unknown, fallback: string) {
   }
   if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
   if (error instanceof ZodError) return NextResponse.json({ error: "共同课课次参数无效" }, { status: 400 });
-  console.error(fallback, error);
   const failure = safeApiError(error, fallback);
   return NextResponse.json(apiErrorBody(failure), { status: failure.status });
 }

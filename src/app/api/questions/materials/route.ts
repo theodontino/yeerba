@@ -75,7 +75,7 @@ export async function POST(request: NextRequest) {
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.includes("multipart/form-data")) {
       const form = await request.formData();
-      if (form.has("reader") && form.get("reader") !== "qwen") blockProgramIntake();
+      if (form.has("reader")) blockProgramIntake();
       const file = form.get("file");
       if (!(file instanceof File) || file.size < 1) {
         throw new ApiError("请上传真实试卷或图片文件", 400, "invalid_request", false);

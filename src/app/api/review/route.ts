@@ -82,7 +82,6 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(result);
   } catch (error) {
-    console.error("[/api/review] error:", error);
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     const failure = safeApiError(error, "获取草稿列表失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });

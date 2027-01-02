@@ -200,10 +200,31 @@ export function inspectWccHandoff(options: LocalToolStatusOptions = {}): LocalTo
   };
 }
 
+export function inspectPrintTools(options: LocalToolStatusOptions = {}): LocalToolStatus {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  const dirs = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const find = (names: string[]) => names.flatMap(name => dirs.map(dir => path.join(dir,name))).find(executableFile);
+  const python = find(["python3"]);
+  const browser = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  ].find(executableFile) ?? find(["google-chrome","chromium","chromium-browser","msedge"]);
+  const scripts = ["bank-pdf.py","bank_pdf_formula.py"].every(file=>readableFile(path.join(cwd,"scripts",file)));
+  const checks = [
+    check("python3","Python 3",python?"available":"unavailable",python?"已找到解释器":"打印需要 Python 3.9 或更高版本",python),
+    check("browser","打印浏览器",browser?"available":"unavailable",browser?"可供本机打印":"需要 Chrome、Edge 或 Chromium",browser),
+    check("scripts","试卷与答题卡排版",scripts?"available":"unavailable",scripts?"排版文件齐全":"安装包缺少排版文件"),
+  ];
+  const status = overallStatus(checks);
+  return {id:"print",name:"讲义和答题卡 PDF",status,checks,summary:summaryFor(status),
+    notice:"检查本机路径，不启动浏览器。最终效果可在讲义中预览。"};
+}
+
 export function getLocalToolsStatus(options: LocalToolStatusOptions = {}): LocalToolsStatusResponse {
   return {
     checkedAt: new Date().toISOString(),
-    tools: [inspectAppleSpeech(options), inspectWccHandoff(options)],
+    tools: [inspectAppleSpeech(options), inspectWccHandoff(options), inspectPrintTools(options)],
   };
 }
 

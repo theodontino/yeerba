@@ -1,10 +1,11 @@
 "use client";
+import {studentPanels as panels,type StudentPanel} from "./types";
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ChevronDown, ChevronRight, ContactRound, Plus, Search, Upload } from "lucide-react";
-import { Button, ConfirmDialog, ErrorState, LoadingState, StatusBanner } from "@/components/ui";
+import { Button, Dialog, ErrorState, LoadingState, StatusBanner } from "@/components/ui";
 import { FORMAL_DIMENSION_META, DIMENSION_STATUS_LABELS, displayDimensionScore, type DimensionEntry } from "@/lib/b4-ui/catalog";
 import { SemesterContextSelector } from "@/features/teaching-context/SemesterContextSelector";
 import { StudentEditorDialog } from "./StudentEditorDialog";
@@ -15,9 +16,6 @@ import { useCommand } from "@/features/dashboard/CommandContext";
 import { useStudentsWorkspace } from "./useStudentsWorkspace";
 import type { StudentListItem } from "./types";
 import styles from "./StudentPop.module.css";
-
-const panels = ["profile", "work", "records", "school", "element", "credit"] as const;
-export type StudentPanel = typeof panels[number];
 
 function questionReturn(value: string | null) {
   if (!value?.match(/^\/questions(?:\?|$)/)) return null;
@@ -170,7 +168,6 @@ export default function StudentsWorkspace() {
               chooseView={chooseView} onEdit={workspace.openEdit} onTransfer={workspace.openTransfer}
               busyStudent={workspace.statusUpdatingId} onActions={showActions}
               onStatus={(student) => void workspace.setRosterStatus(student, student.rosterStatus === "ACTIVE" ? "inactive" : "active")}
-              onDelete={student => { workspace.setDeleteError(""); workspace.setDeleteTarget(student); }}
             />
           : workspace.loadError
             ? <ErrorState message={workspace.loadError} action={<Button onClick={() => void workspace.fetchStudents()}>重试</Button>} />
@@ -202,13 +199,21 @@ export default function StudentsWorkspace() {
       <StudentEditorDialog workspace={workspace} />
       <StudentImportDialog workspace={workspace} />
       <StudentTransferDialog workspace={workspace} />
-      <ConfirmDialog
-        open={Boolean(workspace.deleteTarget)}
-        title="删除学生"
-        description={<>{workspace.deleteError && <StatusBanner tone="danger">{workspace.deleteError}</StatusBanner>}<p>确定删除 {workspace.deleteTarget?.name}？将同时删除该学生的所有评分、事件和沟通记录。</p></>}
-        confirmLabel="删除学生" danger busy={workspace.deleting} onConfirm={removeStudent}
-        onClose={() => { if (!workspace.deleting) workspace.setDeleteTarget(null); }}
-      />
+      <Dialog open={Boolean(workspace.deleteTarget)} title="核对全部学期的档案" onClose={workspace.closeRemoval}>
+        <div className="dialog-form">
+          {workspace.deleteError && <StatusBanner tone="danger">{workspace.deleteError}</StatusBanner>}
+          {workspace.impact ? <>
+            <strong>{workspace.impact.name} · {workspace.impact.number}</strong>
+            <p>{workspace.impact.terms.join("、")||"尚无学期名单"} · {workspace.impact.labels} 个标签</p>
+            {workspace.impact.eligible ? <p>确认误建后，将先备份并校验，再永久删除档案、名单归属和标签关联。此操作影响全部学期。</p>
+              : <p>已关联 {workspace.impact.records} 条记录，含 {workspace.impact.scores} 条评分、{workspace.impact.responses} 条作答、{workspace.impact.photos} 张照片。请在本学期设为非活跃，保留历史。</p>}
+          </> : !workspace.deleteError && <LoadingState label="正在核对…" />}
+          <div className="dialog-form__actions">
+            <Button variant="secondary" disabled={workspace.deleting} onClick={workspace.closeRemoval}>返回</Button>
+            {workspace.impact?.eligible && <Button variant="danger" disabled={workspace.deleting} onClick={removeStudent}>{workspace.deleting?"正在备份…":"永久删除误建空档案"}</Button>}
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

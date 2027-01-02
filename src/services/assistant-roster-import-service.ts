@@ -1,3 +1,4 @@
+import { ServiceError } from "./service-error";
 import * as XLSX from "xlsx";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { ParseResult, ParsedStudent } from "@/lib/parser";
@@ -84,7 +85,9 @@ export function parseAssistantRosterFiles(files: Array<{ name: string; buffer: A
   const rows: ParsedRosterRow[] = [];
 
   for (const file of files) {
-    const workbook = XLSX.read(file.buffer, { type: "array", cellDates: true });
+    let workbook: XLSX.WorkBook;
+    try { workbook = XLSX.read(file.buffer, { type: "array", cellDates: true }); }
+    catch { throw new ServiceError("无法读取这份工作簿，请确认格式和文件内容",400); }
     for (const sheetName of workbook.SheetNames) {
       const sheetRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], {
         header: 1,
@@ -178,17 +181,17 @@ export async function createAssistantRosterDraft(
   prisma: PrismaClient,
   input: AssistantRosterImportInput
 ): Promise<AssistantRosterImportResult> {
-  if (!input.sessionCode) throw new Error("请选择课次");
-  if (input.files.length === 0) throw new Error("请上传助教 Excel 文件");
+  if (!input.sessionCode) throw new ServiceError("请选择课次",400);
+  if (input.files.length === 0) throw new ServiceError("请上传助教 Excel 文件",400);
 
   const session = await prisma.classSession.findUnique({
     where: { code: input.sessionCode },
     include: { class: { select: { id: true, code: true, name: true } } },
   });
-  if (!session) throw new Error("课次不存在");
-  if (session.type === "CHECKPOINT") throw new Error("检查点不使用助教课堂评分表");
+  if (!session) throw new ServiceError("课次不存在",400);
+  if (session.type === "CHECKPOINT") throw new ServiceError("检查点不使用助教课堂评分表",400);
   await assertSessionAvailable(session.id, prisma);
-  if (!session.classId || !session.class) throw new Error("该课次未关联班级");
+  if (!session.classId || !session.class) throw new ServiceError("该课次未关联班级",400);
 
   const roster = await prisma.student.findMany({
     where: {
@@ -204,7 +207,7 @@ export async function createAssistantRosterDraft(
     select: { id: true, name: true, studentId: true },
     orderBy: { studentId: "asc" },
   });
-  if (roster.length === 0) throw new Error("该班级无学生");
+  if (roster.length === 0) throw new ServiceError("该班级无学生",400);
 
   const rows = parseAssistantRosterFiles(input.files, session.date);
   const targetClassName = session.class.name ?? session.class.code;
@@ -212,7 +215,7 @@ export async function createAssistantRosterDraft(
     row.classCode === session.class?.code || row.className === session.class?.name
   ));
   if (targetRows.length === 0) {
-    throw new Error(`未在上传文件中找到 ${targetClassName} 的有效课堂记录`);
+    throw new ServiceError(`未在上传文件中找到 ${targetClassName} 的有效课堂记录`,400);
   }
 
   const warnings: string[] = [];
@@ -249,7 +252,7 @@ export async function createAssistantRosterDraft(
     });
   }
   if (parsedStudents.length === 0) {
-    throw new Error(`上传文件中没有学生能匹配到 ${targetClassName} 的班级名单`);
+    throw new ServiceError(`上传文件中没有学生能匹配到 ${targetClassName} 的班级名单`,400);
   }
 
   const initialParsed: ParseResult = {

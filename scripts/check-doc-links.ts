@@ -31,7 +31,8 @@ function localTarget(rawTarget: string) {
 }
 
 for (const file of markdownFiles) {
-  const source = readFileSync(file, "utf8");
+  // Inline code can show the literal Markdown for a figure in a question.
+  const source = readFileSync(file, "utf8").replace(/`[^`\n]+`/g, "");
   for (const match of source.matchAll(markdownLink)) {
     const target = localTarget(match[1]);
     if (target && !existsSync(resolve(dirname(file), target))) brokenLinks.push({ file, target });

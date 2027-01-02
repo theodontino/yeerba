@@ -145,3 +145,6 @@ export function studentEventTone(type: string) {
   if (type === "家校沟通") return "warning" as const;
   return "info" as const;
 }
+
+export const studentPanels = ["profile", "work", "records", "school", "element", "credit"] as const;
+export type StudentPanel = typeof studentPanels[number];

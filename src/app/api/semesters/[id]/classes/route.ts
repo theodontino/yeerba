@@ -19,7 +19,6 @@ export async function GET(
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
-    console.error("GET /api/semesters/[id]/classes", error);
     const failure = safeApiError(error, "获取学期班级失败", "api.classes");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
@@ -44,7 +43,6 @@ export async function POST(
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
     if (error?.code === "P2002") return NextResponse.json({ error: "该学期内班级编号已存在" }, { status: 409 });
-    console.error("POST /api/semesters/[id]/classes", error);
     const failure = safeApiError(error, "创建班级失败", "api.classes");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

@@ -53,6 +53,7 @@ export type IntakeState = {
   agentPaper?: {
     archiveNote?: string;
     expected: string[];
+    unlisted?: string[];
     delivered: string[];
     delegated: number;
     peerRevision?: string;
@@ -75,9 +76,10 @@ export type IntakeState = {
   lastAgentReturn?: string;
   exam?: ExamSource | null;
 };
+export type IntakeCoverage={unlisted?:string[];expected:number;captured:number;unread:number[];missing:string[];repairs:{no:string;reason:string}[];described:number;ready:number};
 export type IntakeProgress = {
   archiveNote?:string;
-  coverage?:import("@/lib/question-bank/intake-coverage").Coverage;
+  coverage?:IntakeCoverage;
   agentPaper?: { read:number; pages:number; expected:number; delegated:number; missing:string[] };
   total: number;
   layout?:string;
@@ -95,8 +97,8 @@ const responseItem = z.strictObject({
 });
 export const intakeWorkOp = z.strictObject({
   operation: z.literal("work_question_intake"),
-  action: z.enum(["status","take","submit","release","local","pause","find","suggest","desk"]),
-  tool:z.enum(["help","paper","key","review","draft","preview","deliver"]).optional(),
+  action: z.enum(["status","take","submit","release","find","suggest","desk"]),
+  tool:z.enum(["help","paper","key","review","draft","preview","proof","deliver"]).optional(),
   params:z.record(z.string(),z.unknown()).optional(),
   revision:z.string().max(128).optional(),
   target: sharedTaskTarget.optional(),
@@ -113,12 +115,6 @@ export const intakeWorkOp = z.strictObject({
   })).min(1).max(5).optional(),
 });
 export type IntakeWorkRequest = z.infer<typeof intakeWorkOp>;
-export const localWorkAction = z.strictObject({
-  action: z.enum(["runLocal","pauseWork"]),
-  batch: z.boolean().optional(),
-  revision,
-  limit: z.int().min(1).max(500).optional(),
-});
 export type IntakeRow = {
   no: string;
   solution?: SolutionDraft;

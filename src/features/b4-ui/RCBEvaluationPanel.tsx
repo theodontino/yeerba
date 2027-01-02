@@ -1,8 +1,7 @@
 "use client";
 import { useState } from "react";
 import { requestJson } from "@/lib/api-client";
-import type { PostAction } from "./B5LedgerAndApprovalPanels";
-import type { EvaluationRuleOption } from "./B5ConfirmedEvidencePanel";
+import type { PostAction, EvaluationRuleOption } from "./approval-types";
 const card="min-w-0 space-y-3 rounded-lg border border-[var(--color-border)] p-4 text-xs";
 const row="space-y-2 border-t py-2 break-words";
 const field="block w-full rounded border px-2 py-1";

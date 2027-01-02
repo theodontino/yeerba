@@ -8,7 +8,6 @@ import {
   analyzeStudentRosterRows,
   parseStudentRosterWorkbook,
   selectStudentRosterRows,
-  type StudentRosterImportRow,
 } from "@/services/student-roster-import-service";
 import { commitStudentRosterWrite, previewStudentRosterWrite } from "@/services/student-roster-write-service";
 
@@ -77,7 +76,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, mode: "committed", semesterId, fingerprint, total: rows.length,
       duplicate: result.duplicate, ...result.summary });
   } catch (error) {
-    console.error("[/api/students/import] error:", error);
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     const failure = safeApiError(error, "导入失败，请检查文件格式", "api.student_import");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });

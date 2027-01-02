@@ -1,146 +1,59 @@
-export type ResponseClassification =
-  | "independent_correct"
-  | "prompted_correct"
-  | "prompted_wrong"
-  | "independent_wrong"
-  | "missing"
-  | "unknown";
+import type { ResponseClassification, SubmissionStatus as SavedSubmission } from "@/lib/contracts/question-bank";
+import type { ParsedQuestionCandidate as Candidate } from "@/lib/question-bank/paper-parser";
+import type * as Matrix from "@/lib/contracts/question-matrix";
+import type { RateMetric, ResponseLayersView } from "@/lib/contracts/question-matrix";
+import type { IntakeSheet } from "@/lib/contracts/question-intake";
+import type { MaterialReview } from "@/lib/contracts/material-review";
+import type { QuestionGroup } from "@/lib/question-bank/question-groups";
+export type { PromptEntry, ResponseClassification } from "@/lib/contracts/question-bank";
+export type { DenominatorMode, QuestionVersionMode, RateMetric, ResponseLayersView } from "@/lib/contracts/question-matrix";
+export type SubmissionStatus = SavedSubmission | "not_collected";
 
-export type SubmissionStatus = "submitted" | "missing" | "not_assigned" | "not_collected";
-export type DenominatorMode = "submitted" | "assigned";
-export type QuestionVersionMode = "latest" | "all";
-
-export interface PromptEntry {
-  step?: number;
-  promptText: string;
-  hintType?: string;
-  recordedAt?: string;
-}
-
-export interface RateMetric {
-  numerator: number;
-  denominator: number;
-  ratio: number | null;
-  display: string;
-}
-
-export interface ResponseLayersView {
-  originalLayer: {
-    initialAnswerText: string | null;
-    initialImageAssetId: string | null;
-    initialLocator: unknown;
-    prompts: PromptEntry[];
-    revisedAnswerText: string | null;
-    revisedImageAssetId: string | null;
-  };
-  gradingLayer: {
-    score: number | null;
-    maxScore: number | null;
-    outcome: "correct" | "wrong" | "partial" | "ungraded";
-  };
-  aiDiagnosisLayer: unknown;
-  teacherLayer: {
-    teacherComment: string | null;
-  };
-}
-
-export interface MatrixCell extends ResponseLayersView {
-  sheet?:{no:number;classModes:(keyof typeof import("@/lib/contracts/grading").modeLabel)[]};
-  responseId: string | null;
-  questionId: string;
-  questionVersionId: string | null;
-  questionVersionNumber: number | null;
-  isOutdatedVersion: boolean;
-  sessionId: string | null;
-  occurredAt: string | null;
-  submissionStatus: SubmissionStatus;
-  assistLevel: "independent" | "prompted" | "unknown";
-  outcome: "correct" | "wrong" | "partial" | "ungraded";
-  classification: ResponseClassification;
-  evidenceQuality: "has_explanation" | "option_only" | "image_only" | "missing_evidence";
-  attemptCount: number;
-}
-
-export interface MatrixRow {
-  sessionId: string | null;
-  sessionCode: string | null;
-  studentId: string;
-  studentName: string;
-  studentCode: string;
-  classId: string | null;
-  className: string | null;
-  cells: Record<string, MatrixCell>;
-}
-
-export interface MatrixColumn {
-  questionId: string;
-  subject: string;
-  level: string;
-  currentVersionId: string | null;
-  currentVersionNumber: number | null;
-  stemText: string | null;
-  appearancesSummary: Array<{
-    materialId: string;
-    materialTitle: string;
-    questionNo: string;
-    pageStart: number | null;
-    pageEnd: number | null;
-  }>;
-  questionStats: Partial<MatrixGrading> & {
-    submittedCount: number;
-    assignedCount: number;
-    independentCorrectCount: number;
-    independentCorrectRateBySubmitted: RateMetric;
-    independentCorrectRateByAssigned: RateMetric;
-    classificationCounts: Record<ResponseClassification, number>;
-  };
-}
-
-// Older saved selections predate the separate grading summary.
-type MatrixGrading = import("@/services/question-matrix-service").MatrixGrading;
-export interface MatrixSummary extends Partial<MatrixGrading> {
-  unknownCount: number;
-  ungradedCount: number;
-  studentCount: number;
-  questionCount: number;
-  submittedCount: number;
-  assignedCount: number;
-  independentCorrectCount: number;
-  independentCorrectRateBySubmitted: RateMetric;
-  independentCorrectRateByAssigned: RateMetric;
-  classificationCounts: Record<ResponseClassification, number>;
-  submissionStatusCounts: Record<SubmissionStatus, number>;
-  evidenceCredibilitySummary: {
-    totalSubmitted: number;
-    withExplanationCount: number;
-    optionOnlyCount: number;
-    imageOnlyCount: number;
-    missingEvidenceCount: number;
-    insufficientEvidenceCount: number;
-    promptedCorrectBreakdown: {
-      total: number;
-      withExplanationCount: number;
-      optionOnlyCount: number;
-      imageOnlyCount: number;
-      missingEvidenceCount: number;
-      insufficientEvidenceCount: number;
+// Historic snapshots lack some grading metrics and per-student evidence.
+// Keep this relaxation local to display. Newly computed reports are complete.
+export type MatrixCell = Omit<Matrix.MatrixCell,"sourceAppearanceId">;
+export type MatrixRow = Omit<Matrix.MatrixRow,"cells"> & {cells:Record<string,MatrixCell>};
+type ColumnAdditions = keyof Matrix.MatrixGrading | "unknownCount" | "ungradedCount";
+type Stats = Matrix.MatrixColumn["questionStats"];
+export type MatrixColumn = Omit<Matrix.MatrixColumn,"questionStats"> & {
+  questionStats: Omit<Stats,ColumnAdditions> & Partial<Pick<Stats,ColumnAdditions>>;
+};
+type Evidence = Matrix.MatrixSummary["evidenceCredibilitySummary"];
+export type MatrixSummary = Omit<Matrix.MatrixSummary,keyof Matrix.MatrixGrading | "aggregation" | "evidenceCredibilitySummary"> &
+  Partial<Matrix.MatrixGrading> & {
+    evidenceCredibilitySummary: Omit<Evidence,"promptedCorrectBreakdown"> & {
+      promptedCorrectBreakdown: Omit<Evidence["promptedCorrectBreakdown"],
+        "explainedStudentIds"|"insufficientStudentIds"|"commonInitialExpressions">;
     };
   };
-}
-
 export interface QuestionResponseMatrixResult {
-  filters: {
-    classIds: string[];
-    questionIds: string[];
-    studentIds: string[];
-    sessionIds: string[];
-    classifications: ResponseClassification[];
-    questionVersionMode: QuestionVersionMode;
-  };
+  filters: Matrix.QuestionResponseMatrixResult["filters"];
   columns: MatrixColumn[];
   rows: MatrixRow[];
   summary: MatrixSummary;
 }
+
+export type PickedPaperQuestion={questionId:string;versionId:string;stem:string;versionHash?:string;stale?:boolean;versionNumber?:number;scopeWarnings?:string[]};
+
+export type ReviewData = {
+  material: { id: string; title: string; fileAssetId: string | null; pageCount: number; sourceKind: string };
+  groups?:QuestionGroup[];
+  questions: Candidate[];
+  pages: Array<{ pageNumber: number; width: number; height: number }>;
+  pageRasterAssetIds: string[];
+  manualRegionReason: string | null;
+  capturedQuestionNos: string[];
+  captured: Array<PickedPaperQuestion & { no: string }>;
+  intake: IntakeSheet;
+  pdf: boolean;
+  docx: boolean;
+  layoutPending?: boolean;
+  agentCanSearch?: boolean;
+  revision: string;
+  review?: MaterialReview;
+  companions: { id: string; title: string }[];
+  answerRasters: string[];
+};
 
 export interface QuestionVersionData {
   id: string;
@@ -204,6 +117,7 @@ export interface QuestionDetailData {
   analysisStatus: "complete" | "pending_supplement";
   currentVersion: QuestionVersionData | null;
   versions: QuestionVersionData[];
+  displayByVersion?: Record<string, import("@/lib/question-bank/paper-images").BoundContent>;
   appearances: QuestionAppearanceData[];
   responses: QuestionDetailResponseData[];
   actualUsageCount: number;

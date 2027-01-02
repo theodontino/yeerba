@@ -19,7 +19,6 @@ export async function GET() {
       }))
     );
   } catch (error) {
-    console.error("[/api/semesters] error:", error);
     const failure = safeApiError(error, "获取学期列表失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
@@ -37,7 +36,6 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json(semester, { status: 201 });
   } catch (error) {
-    console.error("[/api/semesters] error:", error);
     const failure = safeApiError(error, "创建学期失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

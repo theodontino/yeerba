@@ -19,7 +19,6 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       const failure = safeApiError(error, "生成助教评分表失败");
       return Response.json(apiErrorBody(failure), { status: failure.status });
     }
-    console.error("[/api/sessions/[id]/assistant-roster-template] error:", error);
     const failure = safeApiError(error, "生成助教评分表失败");
     return Response.json(apiErrorBody(failure), { status: failure.status });
   }

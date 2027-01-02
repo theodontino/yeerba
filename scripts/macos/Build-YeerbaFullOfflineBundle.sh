@@ -86,6 +86,17 @@ archive_path="$output_directory/YeerbaFull-macOS-$node_architecture-$version.zip
 mkdir -p "$bundle_app" "$bundle_node" "$bundle_bridge"
 git -C "$project_root" archive --format=tar HEAD | tar -xf - -C "$bundle_app"
 /usr/bin/ditto "$project_root/node_modules" "$bundle_app/node_modules"
+# The installer migrates and verifies backups offline. Its Prisma CLI and
+# TypeScript runner are runtime dependencies. Only prune the packaging copy.
+(
+  cd "$bundle_app"
+  export PATH="$node_root/bin:$PATH" NPM_CONFIG_CACHE="$stage_root/npm-cache"
+  "$node_root/bin/npm" prune --offline --omit=dev --ignore-scripts --no-audit --no-fund
+  cmp "$project_root/package-lock.json" package-lock.json
+  for entry in prisma/build/index.js tsx/package.json next/package.json sharp/package.json; do
+    test -f "node_modules/$entry" || { echo "缺少运行依赖 $entry" >&2; exit 1; }
+  done
+)
 mkdir -p "$bundle_app/src/generated/prisma"
 /usr/bin/ditto "$project_root/src/generated/prisma" "$bundle_app/src/generated/prisma"
 /usr/bin/ditto "$project_root/.next" "$bundle_app/.next"

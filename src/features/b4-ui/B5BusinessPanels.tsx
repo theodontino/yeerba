@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requestJson } from "@/lib/api-client";
 import { TeachingDesk,type Desk } from "./TeachingDesk";
 import { displayDimensionScore,type DimensionEntry } from "@/lib/b4-ui/catalog";
-import type { PostAction } from "./B5LedgerAndApprovalPanels";
+import type { PostAction } from "./approval-types";
 
 type Scope={semesterId:string;classId:string;studentId:string};
 type Work={id:string;workKey:string;revision:number;kind:string;status:string;title:string;plan:string;

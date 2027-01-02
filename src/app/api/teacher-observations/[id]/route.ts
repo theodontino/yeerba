@@ -18,7 +18,6 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (error instanceof Error && error.message === "observation_not_found") {
       return NextResponse.json({ error: "观察不存在" }, { status: 404 });
     }
-    console.error("[/api/teacher-observations/[id]] error:", error);
     const failure = safeApiError(error, "更新观察状态失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

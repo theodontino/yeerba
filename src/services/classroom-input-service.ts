@@ -11,7 +11,15 @@ import { compactHotGenerationRecordsForClass, recordSuccessfulGeneration } from 
 import { withLLMCacheOperation } from "@/services/llm-cache-service";
 import { createStepClassroomDraft } from "@/services/step-classroom-import-service";
 
-export async function createClassroomInputDraft(input: { rawText: string; sessionCode: string; draftId?: string; parsedResult?:DraftStructuredResult }) {
+type Input = {rawText:string; sessionCode:string; draftId?:string; parsedResult?:DraftStructuredResult};
+
+export async function createClassroomInputDraft(input: Input) {
+  const run=await prepareClassroomInput(input);
+  return run();
+}
+
+// Resolve scope and capabilities before sending any success status to the UI.
+export async function prepareClassroomInput(input: Input) {
   const session = await prisma.classSession.findUnique({
     where: { code: input.sessionCode },
     select: { id: true, classId: true, semesterId: true, type: true },
@@ -21,7 +29,7 @@ export async function createClassroomInputDraft(input: { rawText: string; sessio
   if (!isRegularSession(session)) throw new ApiError("检查点课次不能导入课堂记录", 400, "invalid_request", false);
 
   if (isStepClassroomExport(input.rawText)) {
-    return withLLMCacheOperation("classroom-parse", "解析 STEP 课堂记录", () => (
+    return () => withLLMCacheOperation("classroom-parse", "解析 STEP 课堂记录", () => (
       createStepClassroomDraft({ rawText: input.rawText, sessionCode: input.sessionCode })
     ));
   }
@@ -38,25 +46,28 @@ export async function createClassroomInputDraft(input: { rawText: string; sessio
     select: { id: true, name: true },
     orderBy: { studentId: "asc" },
   });
-  if(input.parsedResult){
+  const provided=input.parsedResult;
+  if(provided){
     const known=new Set<string>();
-    for(const row of input.parsedResult.students){
+    for(const row of provided.students){
       const matches=students.filter(s=>s.name===row.name&&(!row.studentId||row.studentId===s.id));
       if(matches.length!==1||known.has(matches[0].id))throw new ApiError("请核对本班学生身份和重复记录",400,"invalid_request",false);
       known.add(matches[0].id);
     }
+    return async ()=>{
     const draft=await prisma.draftRecord.create({data:{
       id:input.draftId,rawText:input.rawText,sessionCode:input.sessionCode,
-      parsedResult:JSON.stringify(input.parsedResult),status:"pending",
+      parsedResult:JSON.stringify(provided),status:"pending",
     }});
-    return {draftId:draft.id,status:draft.status,rawText:input.rawText,parsedResult:input.parsedResult,
+    return {draftId:draft.id,status:draft.status,rawText:input.rawText,parsedResult:provided,
       reviewResult:null,sessionCode:input.sessionCode,createdAt:draft.createdAt,corrections:[],warnings:[]};
+    };
   }
   requireBuiltin();
   const studentNames = students.map((student) => student.name);
-  return withLLMCacheOperation("classroom-parse", "解析课堂记录", async () => {
+  return (onChunk?:(delta:string)=>void)=>withLLMCacheOperation("classroom-parse", "解析课堂记录", async () => {
     const nameFix = await correctNamesWithLLM(input.rawText, studentNames);
-    let parsedResult = correctNames(await parseInput(nameFix.correctedText, studentNames), studentNames);
+    let parsedResult = correctNames(await parseInput(nameFix.correctedText, studentNames,onChunk), studentNames);
     let reviewResult = null;
     const warnings: string[] = [];
     try { reviewResult = await reviewParsed(input.rawText, parsedResult); }

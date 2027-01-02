@@ -68,6 +68,7 @@ describe("local-tool-status-service", () => {
     expect(result.tools.map((tool) => [tool.id, tool.status])).toEqual([
       ["apple-speech", "available"],
       ["wecomcatch", "available"],
+      ["print", "unavailable"],
     ]);
     expect(JSON.stringify(result)).not.toContain("never-return-this");
   });

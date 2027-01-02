@@ -1,17 +1,23 @@
 import {test,expect} from "@playwright/test";
-import {createClient} from "@libsql/client";
+import {execFileSync} from "node:child_process";
+import {buildTestPdf} from "../src/tests/synthetic-paper";
+import {TEST_TEACHER_CONFIRMATION} from "../scripts/test-fixture-data";
 import {assertSafeTestDatabaseUrl} from "../scripts/test-environment";
 test("两类来源入常驻篮，刷新、交接、生成并自动清空，旧题集可取回",async({page,request},info)=>{
  test.setTimeout(120000);
  assertSafeTestDatabaseUrl();
- const db=createClient({url:process.env.DATABASE_URL!});
  const id="test-mixed-"+info.project.name,sharedStemText="合成共同材料";
- const q={questionNo:"1",rawLabel:"1",qSeq:1,sectionIdx:0,hasLeakMarkers:false,pageStart:1,pageEnd:1,stemText:id+"（1）比较反应条件。\n（2）请解释理由。",options:[],sharedStemText,answerText:null,analysisText:null,regions:[],diagramRefs:[],visualCount:0};
- await db.batch([
- {sql:"INSERT INTO QuestionAsset(id,assetKind,mimeType,sizeBytes,sha256,relativeLocator) VALUES (?,'source_material','application/pdf',1,?,'question-assets/test.pdf')",args:[id,id]},
- {sql:"INSERT INTO SourceMaterial(id,sha256,title,sourceKind,fileAssetId,mimeType,pagesJson,usageScope) VALUES (?,?,?,'pdf',?,'application/pdf',?,'private_teaching')",args:[id,id,id,id,JSON.stringify({questions:[q],pages:[],review:{shared:true},intake:{briefs:{"1":{text:"合成专用检索词"+id,keywords:[]}}}})]}
- ],"write");
- db.close();
+ const stem=id+"（1）比较反应条件。\n（2）请解释理由。";
+ const pdf=buildTestPdf([[sharedStemText,...stem.split("\n")].map((text,i)=>({x:60,y:740-i*31,text}))]);
+ const source=execFileSync(process.execPath,["--import","tsx","e2e/fixtures/import-agent-paper.ts"],{
+   encoding:"utf8",timeout:25000,input:JSON.stringify({title:id+".pdf",pdf:pdf.toString("base64"),
+     rows:[{stem,shared:sharedStemText,brief:"合成专用检索词"+id,top:18,bottom:219}]}),
+ }).trim();
+ const url="/api/questions/materials/"+source;
+ const {revision}=await (await request.get(url)).json();
+ const share=await request.post(url,{headers:{"x-st-teacher-confirmation":TEST_TEACHER_CONFIRMATION},
+   data:{action:"share",shared:true,revision}});
+ expect(share.ok(),await share.text()).toBeTruthy();
  await page.goto("/questions/library?tray=1");
  const tray=page.getByRole("dialog",{name:"常驻试题篮"});
  await expect(tray).toBeVisible();
@@ -21,7 +27,11 @@ test("两类来源入常驻篮，刷新、交接、生成并自动清空，旧�
  }
  await tray.getByLabel("检索全部题源").fill("合成专用检索词"+id+" 解释 ?理由 -电极");
  await tray.getByRole("button",{name:"全库查题"}).click();
- await expect(tray.getByText(/解释 · 设问/).first()).toBeVisible();
+ const hit=tray.getByRole("article");
+ await expect(hit).toHaveCount(1);
+ await expect(hit).toContainText("请解释理由");
+ await expect(hit.getByRole("button",{name:"摘取 （2）"})).toBeVisible();
+ await expect(hit.getByRole("button",{name:"摘取 （1）"})).toHaveCount(0);
  await expect(tray.getByRole("link",{name:"核对原题"}).first()).toHaveAttribute("href",/checkNo=1/);
  await tray.getByRole("button",{name:"回到篮中"}).click();
  await tray.getByLabel("检索全部题源").fill("合成专用检索词"+id);

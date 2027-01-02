@@ -9,7 +9,6 @@ function failure(error: unknown) {
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
   if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
-  console.error("session group progress error", error);
   const failure = safeApiError(error, "更新班级组共同进度失败");
   return NextResponse.json(apiErrorBody(failure), { status: failure.status });
 }

@@ -94,6 +94,7 @@ export default function QuestionsWorkspace({ initialQuery }: { initialQuery: str
   const [copied, setCopied] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectionScope, setSelectionScope] = useState<{ query: string; studentIds: string[]; questionIds: string[] }>();
+  const [viewId,setViewId] = useState(params.get("viewId") ?? "");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => tabs.find((tab) => tab.value === params.get("tab"))?.value ?? "question_matrix");
 
   useEffect(() => {
@@ -134,8 +135,9 @@ export default function QuestionsWorkspace({ initialQuery }: { initialQuery: str
     if (versionMode !== "all") next.set("questionVersionMode", versionMode);
     if (denominatorMode !== "submitted") next.set("denominator", denominatorMode);
     if (activeTab !== "question_matrix") next.set("tab", activeTab);
+    if(activeTab==="saved_views" && viewId) next.set("viewId",viewId);
     return next.toString();
-  }, [activeTab, classId, classification, denominatorMode, keyword, offset, questionId, selectedSemester, semesterId, sessionId, studentId, versionMode]);
+  }, [activeTab, viewId, classId, classification, denominatorMode, keyword, offset, questionId, selectedSemester, semesterId, sessionId, studentId, versionMode]);
   const matrixHref = `/questions${navigationQuery ? `?${navigationQuery}` : ""}`;
   const libraryHref = `/questions/library${navigationQuery ? `?${new URLSearchParams({ matrix: navigationQuery })}` : ""}`;
 
@@ -439,6 +441,8 @@ export default function QuestionsWorkspace({ initialQuery }: { initialQuery: str
         </>
       ) : (
         <Beta2FixedReportsPanel
+          key={activeTab}
+          viewId={viewId} selectView={setViewId}
           mode={activeTab}
           semesterId={semesterId}
           classId={classId}

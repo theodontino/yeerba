@@ -31,7 +31,7 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
   // Conditions and options are searchable, without turning them into a
   // request to write an equation or attributing them to another subpart.
   const brief=context.brief;
-  const shared = normalize([q.sharedStemText, tasks[0]?.part ? q.stemText.split(/[（(]\s*\d{1,2}\s*[）)]|[①-⑳]/u)[0] : ""].join(" "));
+  const general = normalize([q.sharedStemText, tasks[0]?.part ? q.stemText.split(/[（(]\s*\d{1,2}\s*[）)]|[①-⑳]/u)[0] : ""].join(" "));
   const catalog = [brief?.text,...brief?.keywords??[],...context.catalogTerms??[],...q.options]
     .map(v=>normalize(v??""));
   // Some older materials have text not attached to a recognized part.
@@ -43,7 +43,8 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
   const candidates = [];
   for (const task of tasks) {
     const { part, ref } = task;
-    let kind = writingTask(task.text, !part && q.options.length >= 2);
+    const shared=task.id?normalize([q.sharedStemText,task.background].join(" ")):general;
+    let kind = writingTask(task.text, (!part && q.options.length >= 2) || !!task.optionCount);
     const anchored = (label: IntakeLabel) =>
       label.part === part && !!label.evidence && task.text.includes(label.evidence.replace(/\u0000/g,"�"));
     const existing = context.labels.filter(anchored);
@@ -66,6 +67,7 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
     const parentAnswer = !answer && grouped.length === 1 ? { part: parent, text: grouped[0].text } : undefined;
     const review: string[] = [];
     if(brief?.issue)review.push(brief.issue);
+    if(task.incomplete)review.push("小问材料引用待核，保留整题");
     const withheld = context.solution?.withheld.includes(ref) ?? false;
     if (context.contentIssue) review.push(context.contentIssue);
     if (withheld) review.push("本问留空，请核对原题");
@@ -74,8 +76,9 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
       true, Boolean(withheld || context.contentIssue || context.solution?.caution ||
         context.unresolved?.includes(ref) || needsImage || q.requiresManualCrop));
     const fields = searchFields(task.text, part ? [] : q.options);
+    const scopedTags = q.outline?.optionNotes?.map(normalize)??[];
     const match = rankTask(clauses,{
-      ...fields, kind:normalize(kind), shared, heading, catalog, signal,
+      ...fields, kind:normalize(kind), shared, heading, catalog: [...catalog,...scopedTags], signal,
       verified:context.teacherLabels ? existing.map(l=>normalize(l.tag)) : [],
       proposed:(context.teacherLabels ? suggested : [...existing,...suggested]).map(l=>normalize(l.tag)),
       flags:[...qualityFlags.map(normalize),normalize("第"+q.questionNo+"题"),...(!q.answerText?["缺原答案"]:[]),...(context.solution?.draft?["有ai试解"]:[])],
@@ -106,6 +109,7 @@ export function* candidateTasks(q: ParsedQuestionCandidate, context: Context, qu
       qualityFlags,
       kind: kind || undefined,
       quote: task.text,
+      ...(task.id?{blockId:task.id,background:task.background,needsContextReview:task.incomplete}:{}),
       answer: direct ? answer || null : null,
       parentAnswer: direct ? parentAnswer : undefined,
       pages: q.wordLines ? undefined : [q.pageStart, q.pageEnd],

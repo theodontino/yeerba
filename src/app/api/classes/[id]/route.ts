@@ -60,7 +60,6 @@ export async function GET(
       const failure = safeApiError(error, "导出 STEP 花名册失败", "api.classes");
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
-    console.error("GET /api/classes/[id] step-roster", error);
     const failure = safeApiError(error, "导出 STEP 花名册失败", "api.classes");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
@@ -91,7 +90,6 @@ export async function PUT(
     }
     if (error?.code === "P2025") return NextResponse.json({ error: "班级不存在" }, { status: 404 });
     if (error?.code === "P2002") return NextResponse.json({ error: "该学期内班级编号已存在" }, { status: 409 });
-    console.error("PUT /api/classes/[id]", error);
     const failure = safeApiError(error, "更新班级失败", "api.classes");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
@@ -110,7 +108,6 @@ export async function DELETE(
       const failure = safeApiError(error, "删除班级失败", "api.classes");
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
-    console.error("DELETE /api/classes/[id]", error);
     const failure = safeApiError(error, "删除班级失败", "api.classes");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

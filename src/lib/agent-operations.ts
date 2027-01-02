@@ -6,6 +6,7 @@ import {readChunk,submitAnalysis} from "./contracts/recording-analysis";
 import {guideOp,batchOp,lookupOp,relationOp,proposeOp} from "./contracts/tag-proposals";
 import {planOperation} from "./contracts/bank-planning";
 import {outlineOperation} from "./contracts/teaching-documents";
+import {examReadOp,examWriteOp} from "./contracts/exam-research";
 import {networkOperation} from "./contracts/question-network";
 import {researchOps,researchCatalog} from "./contracts/research";
 import {skillOps,skillCatalog} from "./contracts/skill-runs";
@@ -153,7 +154,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("get_wcg_draft_package"), planId: id, itemIds: z.array(id).min(1).max(100).optional() }),
   z.object({ operation: z.literal("edit_plan_item"), itemId: id,
     patch: FeedbackPlanItemPatchSchema.extend({ expectedItemRevision: z.number().int().positive() }) }).strict(),
-  intakeWorkOp,intakeSuggestionOp,collectionOp,selectionOp,readChunk,submitAnalysis,guideOp,batchOp,lookupOp,relationOp,proposeOp,planOperation,outlineOperation,networkOperation,...researchOps,...skillOps,
+  intakeWorkOp,intakeSuggestionOp,collectionOp,selectionOp,readChunk,submitAnalysis,guideOp,batchOp,lookupOp,relationOp,proposeOp,planOperation,outlineOperation,networkOperation,examReadOp,examWriteOp,...researchOps,...skillOps,
   ...afterClassOps,
   LessonContextSchema, LessonPlanSchema, ReviewLessonSchema,
   PrepareLessonSchema,
@@ -197,7 +198,7 @@ export const agentCapabilities = {
     {name:"b5_class_overview",input:{semesterId:"required",classId:"required"},effect:"read comparable class dimension coverage, credit and actual session evidence",next:["b5_student_work"]},
     {name:"b5_student_work",input:{semesterId:"required",classId:"required",studentId:"required"},effect:"read independent teaching and intervention history",next:["b5_propose_intervention"]},
     {name:"b5_propose_intervention",input:{semesterId:"required",classId:"required",studentId:"required",workKey:"stable candidate identity",title:"required",plan:"required",dueAt:"optional ISO instant"},effect:"record an unapproved candidate only; teacher must approve and confirm execution/effect",next:["b5_student_work"]},
-    {name:"work_question_intake",input:z.toJSONSchema(intakeWorkOp,{io:"input"}).properties,effect:"收题用 student_track_intake。self 用 desk + help 领取原件工具，千问用 local 续接。status 查进度，pause 暂停。formalWrites 只计教师确认收录。已存题可直接选用，使用时核验。",next:["work_question_intake"]},
+    {name:"work_question_intake",input:z.toJSONSchema(intakeWorkOp,{io:"input"}).properties,effect:"收题用 student_track_intake。self 用 desk + help 领取原件工具。status 查进度，按已有候选继续。formalWrites 只计教师确认收录。已存题可直接选用，使用时核验。",next:["work_question_intake"]},
     {name:"submit_intake_annotations",input:z.toJSONSchema(intakeSuggestionOp,{io:"input"}).properties,effect:"对教师已共享的收题候选按原题号交回结构化待核标注及同卷关系。part 为原文小问号或空串，evidence 需摘自题面或答案。不直接入库。",next:["get_question_collection"]},
     {name:"grade_papers",input:z.toJSONSchema(gradeOp,{io:"input"}).properties,effect:"按 batchId + no 用 by_question 横看原答，按教师委托直接 issue 课堂卡。传共享 draftId、expectedRevision、classId，返回批次和 PDF。无需教师定稿。首次判分前用 scope 绑定实授范围。read 合并考勤、原答与疑点，重扫原件核对后 resolve_scans。correct 按页更正一道并留历史。recap 按班记录课堂提示和下次复测；有教师 PDF 时用 student_track_intake 的 sheet_report 一起交回。收卷用 sheets；read 看任务、成绩和异常，page 可传 no 单独取手写题框，submit 评分，正常课堂卷自动入库，sample 读已入库题框供抽检。",next:["grade_papers"]},
     {name:"paper_draft",input:z.toJSONSchema(paperDraftOp,{io:"input"}).properties,effect:"先 basket 读试题篮，再 recommend 追加 picks，传回 target、expectedRevision、requestKey。摘问加 excerpt:true。已有共享稿按 list、read、patch 续改。仅教师定稿。",next:["paper_draft","get_question_detail"]},
@@ -209,9 +210,13 @@ export const agentCapabilities = {
     {name:"submit_question_relations",input:z.toJSONSchema(relationOp,{io:"input"}).properties,effect:"实际用题后按常设委托交回有依据的待审题间关系，明确只读除外。主问题为进阶题或变式，peer 为基础题。",next:[]},
     {name:"submit_annotation_candidates",input:z.toJSONSchema(proposeOp,{io:"input"}).properties,effect:"按常设委托交回本次用题的新证据，最多200条，明确只读除外。待核题和已收录题均可。读 pendingAdvice 去重，建议不等于审批。",next:[]},
     {name:"compare_question_budget",input:z.toJSONSchema(planOperation,{io:"input"}).properties,effect:"比较固定题目版本、先备与课时预算，按同考法、形式、深度、综合程度和知识等检查合讲机会。只读，不改教案。",next:[]},
-    {name:"get_teaching_outline",input:z.toJSONSchema(outlineOperation,{io:"input"}).properties,effect:"查教师已共享的讲稿、大纲、课件和教材目录。按 tag、questionId 或 search 检索，指定 sectionId 才读取正文。",next:[]},
+    {name:"get_teaching_outline",input:z.toJSONSchema(outlineOperation,{io:"input"}).properties,effect:"查教师已共享的大纲与资料。教材用 kind=textbook，view=catalog 查书、contents 看目录、pages 按关键词跨版搜索、page 读正文、page_image 核对单页原图。单页传 documentId 和 pdfPage，或 printedPage。",next:[]},
     {name:"research_question_bank",input:z.toJSONSchema(networkOperation,{io:"input"}).properties,
       effect:"按知识、考法 exam_pattern、解题方法 solution_method、学校、地区、考试年份组合查题。fullText 与 find 共用题库检索，search 仅筛标签与别名，terms 传 dimension/tag，match 可取 all、any、same_part。similarTo 按共有标签排序，仅供比较。",next:["get_question_detail"]},
+    {name:"research_exams",input:z.toJSONSchema(examReadOp,{io:"input"}).properties,
+      effect:"考情只读。summary 比较考试考法，rows 看细目、原题和分值，knowledge 查知识地图及教材，传 classId 才看该班证据。按学年结束年和 course 筛，样本外不推断。view=source + materialId 取原卷小问和登记版本。",next:["get_teaching_outline","research_exams"]},
+    {name:"register_exam",input:z.toJSONSchema(examWriteOp,{io:"input"}).properties,
+      effect:"按教师委托登记已授权试卷及细目建议，先读 research_exams 的 source。按 appearanceId、versionId、revision 和原始 part/ref 交回，保留教师修改。同场副本用相同 paperKey 和 canonicalNo 并标 copy。只保存助教建议，不修改试题。",next:["research_exams"]},
     ...researchCatalog,...skillCatalog,
     ...afterClassCatalog,
     { name: "list_semesters", input: {}, effect: "read", next: ["create_semester", "get_semester", "list_classes", "list_students", "list_sessions", "list_work"] },

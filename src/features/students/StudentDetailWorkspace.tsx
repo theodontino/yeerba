@@ -14,7 +14,7 @@ import { formatNumber, shortDate, StudentProfileResearch } from "./StudentProfil
 import { StudentLedger, StudentSchoolFacts } from "./StudentRelations";
 import { StudentPhoto } from "./StudentPhoto";
 import { LearningPortrait, StudentResponseResearch } from "./StudentResponseResearch";
-import type { StudentPanel } from "./StudentsWorkspace";
+import type { StudentPanel } from "./types";
 import type { StudentDetail, StudentListItem } from "./types";
 import styles from "./StudentPop.module.css";
 
@@ -28,7 +28,6 @@ interface Props {
   onEdit: (student: StudentListItem) => void;
   onTransfer: (student: StudentListItem) => void;
   onStatus: (student: StudentListItem) => void;
-  onDelete: (student: StudentListItem) => void;
   busyStudent: string;
 }
 
@@ -40,7 +39,7 @@ const studentViews = [
 ] as const;
 
 export default function StudentDetailWorkspace({
-  id, semesterId, panel, dimension, chooseView, onActions, onEdit, onTransfer, onStatus, onDelete, busyStudent,
+  id, semesterId, panel, dimension, chooseView, onActions, onEdit, onTransfer, onStatus, busyStudent,
 }: Props) {
   const workspace = useStudentDetailWorkspace(id, semesterId);
   const { student, loading, loadError, fetchStudent } = workspace;
@@ -87,7 +86,6 @@ export default function StudentDetailWorkspace({
               {student.classId && <button onClick={() => onTransfer(student)}>转班</button>}
               {student.rosterStatus && <button disabled={busyStudent === id} onClick={() => onStatus(student)}>{student.rosterStatus === "ACTIVE" ? "设为非活跃" : "恢复在读"}</button>}
               {formalAccess && <Link href={formalHref}>观察与干预</Link>}
-              <button onClick={() => onDelete(student)} data-tone="negative">删除学生</button>
             </div>
           </details>
         </div>

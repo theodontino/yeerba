@@ -44,6 +44,9 @@ interface UsbDailyBundleManifest {
 }
 
 function findAdbBinary(): string | null {
+  // Even listing devices can start the host's ADB daemon. Trial instances
+  // should neither discover a teacher's phone nor start a device service.
+  if (process.env.STUDENT_TRACK_DISABLE_ADB === "1") return null;
   const candidates = [
     process.env.ADB_PATH,
     path.join(process.env.HOME ?? "", "Library/Android/sdk/platform-tools/adb"),

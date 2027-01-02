@@ -56,7 +56,7 @@ const taskRoutes={
   annotations:["get_annotation_guide","find_annotation_terms","read_annotation_batch","submit_annotation_candidates","submit_question_relations"],
   feedback:["get_collection_status","list_teacher_tasks","get_teacher_task","list_plans","get_plan","get_feedback_items","submit_feedback_drafts","get_plan_item","create_plan","get_intake","prepare_intake","list_work"],
   classroom:["list_sessions","list_teacher_tasks","list_checkpoints","get_checkpoint","save_checkpoint","list_step_inbox_sessions","get_step_session_bundle","get_card_history","list_session_recordings","get_session_recording","process_session_recording","read_recording_chunk","submit_recording_analysis","get_transcript_workspace","parse_classroom_text","analyze_transcript","get_teaching_summary","list_session_facts"],
-  research:["get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank","query_questions","compare_question_budget","submit_question_selection"],
+  research:["research_exams","get_teaching_outline","register_exam","get_research_context","get_research_dataset","get_lesson_context","get_question_matrix","get_fixed_report","research_question_bank","query_questions","compare_question_budget","submit_question_selection"],
 };
 async function catalog(name,task,compact=false) {
   const found = await request("GET");
@@ -98,7 +98,7 @@ function mcpResult(value) {
   // Keep the MCP image out of the JSON receipt, including for a scoped Skill step.
   const outer=value.data;
   const inner=outer?.operation==="step_skill_run" ? outer.resource?.result : outer;
-  if(value.ok && ["get_question_matrix","get_question_collection","grade_papers"].includes(inner?.operation)
+  if(value.ok && ["get_question_matrix","get_question_collection","get_teaching_outline","grade_papers"].includes(inner?.operation)
       && (inner!==outer || inner.operation!=="get_question_collection") && Array.isArray(inner.resource?.content)){
     const {content,...resource}=inner.resource;
     const data=inner===outer ? {...inner,resource} :
@@ -138,7 +138,7 @@ async function mcp() {
     intakeTool,
     { name: "student_track_catalog", description: "STEP 巡堂和录音复盘用 task=classroom，找题组卷用 task=papers，收题用 intake，精标用 annotations。已知操作名传 name 查参数，省略两者查完整目录。",
       inputSchema: { type: "object", properties: { name: { type: "string" },task:{type:"string",enum:Object.keys(taskRoutes)} } } },
-    { name: "student_track_call", description: "调用教师已授权的业务操作。按教学任务查 student_track_catalog。批改 grade_papers、组卷 paper_draft、录音 read_recording_chunk。录卷和作答扫描件走 student_track_intake；反馈优先用专用读写工具。交回候选后保留教师审批。",
+    { name: "student_track_call", description: "调用教师已授权的业务操作。考情与覆盖用 research_exams，教材用 get_teaching_outline。按教学任务查 student_track_catalog。批改 grade_papers、组卷 paper_draft、录音 read_recording_chunk。录卷和作答扫描件走 student_track_intake；反馈优先用专用读写工具。交回候选后保留教师审批。",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
     { name: "student_track_get_feedback_items", description: "Check recent attendance, outstanding tasks and family context before drafting. Never send. Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling 叶儿粑's internal LLM.",
       inputSchema: {

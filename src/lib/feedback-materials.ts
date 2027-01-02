@@ -1,61 +1,10 @@
+export type {LessonFeedbackMaterial,StudentAssessmentEvidence,AssessmentKnowledgePoint,AssessmentWrongItem} from "@/lib/contracts/feedback";
 import {
+  type LessonFeedbackMaterial, type StudentAssessmentEvidence,
   LessonFeedbackMaterialSchema,
   StudentAssessmentEvidenceSchema,
 } from "@/lib/contracts/feedback";
 import { containsRecipientPlaceholder } from "@/lib/feedback-text-safety";
-
-export interface LessonFeedbackMaterial {
-  version: 1;
-  sessionCode?: string;
-  scriptLessonNumber?: number;
-  semesterScriptSource?: {
-    lessonNumber: number;
-    libraryUpdatedAt: string;
-  };
-  perfectPrivateTemplate?: string;
-  errorPrivateTemplate?: string;
-  lessonSummary?: string;
-  lessonSummarySourceHash?: string;
-  lessonSummaryStatus?: "model" | "fallback";
-  groupFeedbackRaw: string;
-  assessmentBriefRaw: string;
-  lessonTitle: string;
-  classroomContent: string[];
-  classroomFocus: string[];
-  classroomExplanation: string[];
-  homework: string[];
-  assessmentFocus: string[];
-  correctionAdvice: string[];
-  otherNotes: string[];
-}
-
-export interface AssessmentKnowledgePoint {
-  name: string;
-  questionCount: number;
-  correctRate: number;
-  cohortAverageRate: number | null;
-}
-
-export interface AssessmentWrongItem {
-  questionNumber: string;
-  studentAnswer: string;
-  correctAnswer: string;
-  knowledgePoints: string[];
-}
-
-export interface StudentAssessmentEvidence {
-  sourceType?: "assessment_pdf" | "classroom_practice";
-  sessionCode?: string;
-  studentId?: string;
-  reportTitle: string;
-  reportDate: string;
-  totalQuestions: number;
-  correctRate: number;
-  cohortAverageRate: number | null;
-  knowledgePoints: AssessmentKnowledgePoint[];
-  wrongItems: AssessmentWrongItem[];
-  similarPracticeCount: number;
-}
 
 const EMPTY_MATERIAL: LessonFeedbackMaterial = {
   version: 1,

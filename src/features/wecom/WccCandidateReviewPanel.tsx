@@ -1,10 +1,12 @@
 "use client";
 
+import {pollVisible} from "@/lib/visible-poll";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_MAX_NEAREST_DISTANCE_DAYS,
   pickNearestWithinDistance,
-} from "@/services/wecom-session-matcher";
+} from "@/lib/session-date-match";
 
 type Verdict = "confirm" | "reject" | "review";
 
@@ -88,9 +90,12 @@ export default function WccCandidateReviewPanel() {
   const [message, setMessage] = useState<{ tone: "info" | "warn" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState<{ kind: string; ids?: string[] } | null>(null);
   const [batch, setBatch] = useState<BatchStatus | null>(null);
-  const pollHandle = useRef<ReturnType<typeof setInterval> | null>(null);
+  const loading = useRef<AbortController | undefined>(undefined);
 
   const fetchPage = useCallback(async (nextOffset: number) => {
+    loading.current?.abort();
+    const controller = new AbortController();
+    loading.current = controller;
     setBusy({ kind: "load" });
     try {
       const params = new URLSearchParams({
@@ -100,19 +105,21 @@ export default function WccCandidateReviewPanel() {
         ...(verdictFilter ? { verdict: verdictFilter } : {}),
         ...(onlyMissingSession ? { missingSession: "1" } : {}),
       });
-      const data = await request<ListResponse>(`/api/wecom/review-drafts?${params.toString()}`);
+      const data = await request<ListResponse>(`/api/wecom/review-drafts?${params.toString()}`,{signal:controller.signal});
+      if (controller.signal.aborted) return;
       setItems(data.items);
       setTotal(data.total);
       setOffset(data.offset);
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : "加载失败" });
+      if (!controller.signal.aborted) setMessage({ tone: "error", text: error instanceof Error ? error.message : "加载失败" });
     } finally {
-      setBusy(null);
+      if (!controller.signal.aborted) setBusy(old=>old?.kind==="load"?null:old);
     }
   }, [query, verdictFilter, onlyMissingSession]);
 
   useEffect(() => {
     void fetchPage(0);
+    return () => loading.current?.abort();
   }, [fetchPage]);
 
   const refresh = useCallback(() => { void fetchPage(offset); }, [fetchPage, offset]);
@@ -277,31 +284,22 @@ export default function WccCandidateReviewPanel() {
     }
   };
 
+  const runningId = batch?.status === "running" ? batch.taskId : undefined;
   useEffect(() => {
-    if (!batch || batch.status !== "running") {
-      if (pollHandle.current) {
-        clearInterval(pollHandle.current);
-        pollHandle.current = null;
-      }
-      return;
-    }
-    pollHandle.current = setInterval(async () => {
-      try {
-        const next = await request<BatchStatus>(`/api/wecom/review-drafts/preview/status?taskId=${batch.taskId}`);
+    if (!runningId) return;
+    return pollVisible(3000,
+      signal => request<BatchStatus>(`/api/wecom/review-drafts/preview/status?taskId=${encodeURIComponent(runningId)}`,{signal}),
+      next => {
+        if (next.taskId !== runningId) return;
         setBatch(next);
         if (next.status !== "running") {
-          setMessage({ tone: "info", text: `预审 ${next.status}：成功 ${next.succeeded}，失败 ${next.failed}` });
-          void refresh();
+          setMessage({ tone: "info", text: `预审 ${next.status}，成功 ${next.succeeded}，失败 ${next.failed}` });
+          refresh();
         }
-      } catch (error) {
-        setMessage({ tone: "error", text: error instanceof Error ? error.message : "进度获取失败" });
-      }
-    }, 3000);
-    return () => {
-      if (pollHandle.current) clearInterval(pollHandle.current);
-      pollHandle.current = null;
-    };
-  }, [batch, refresh]);
+      },
+      error => setMessage({ tone: "error", text: error instanceof Error ? error.message : "进度获取失败" }),true,
+    );
+  }, [runningId, refresh]);
 
   const pageStart = total === 0 ? 0 : offset + 1;
   const pageEnd = offset + items.length;

@@ -2,8 +2,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { detectQuestionContentGaps } from "@/lib/question-bank/semantic-ir";
 import { PREREQUISITE_CHECK_TAGS } from "@/lib/question-bank/annotation-validator";
-import { mapAnnotationDto, mapVersionDto } from "./question-response-service";
-import { verifyPinnedLessonActivities } from "./lesson-plan-service";
+import { mapAnnotationDto, mapVersionDto } from "@/lib/question-bank/version-view";
+import { verifyPinnedLessonActivities } from "./pinned-questions";
 import { ServiceError } from "./service-error";
 
 const id = z.string().trim().min(1).max(200);

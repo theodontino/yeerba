@@ -147,8 +147,8 @@ function readStore(): LLMSettingsStore {
 
   try {
     return parseStore(JSON.parse(fs.readFileSync(filePath, "utf8")));
-  } catch (error) {
-    console.error("[llm-settings] failed to read settings:", error);
+  } catch {
+    console.error("[llm-settings] failed to read settings");
     return emptyStore();
   }
 }

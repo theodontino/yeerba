@@ -1,12 +1,13 @@
+import {readOutline} from "@/lib/question-bank/prompt-outline";
 import {candidateKey} from "@/lib/contracts/live-basket";
 import {readPin} from "./picked-candidates";
 import {randomUUID} from "node:crypto";
 import type {Prisma,PrismaClient} from "@/generated/prisma/client";
 import {paperBody,itemRefs,type DraftItem,type DraftBody,type DraftView,type DraftIssue} from "@/lib/contracts/editable-paper";
-import {imageRoles,imageRefs,optionLines} from "@/lib/question-bank/paper-images";
-import {unsafeStudentText} from "@/lib/question-bank/student-answer-markers";
+import {appearanceImages,bindVersionImages,imageRefs} from "@/lib/question-bank/paper-images";
+import {exposedSolution, privateItemText, promptConcerns} from "@/lib/question-bank/prompt-safety";
 import {canonicalSha256} from "./evaluation/canonical-hash";
-import {verifyPinnedLessonActivities} from "./lesson-plan-service";
+import {verifyPinnedLessonActivities} from "./pinned-questions";
 import {assessPaper} from "./paper-review";
 import {ServiceError} from "./service-error";
 
@@ -41,7 +42,7 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
     problem("同一原题在一份卷中请使用同一版本，最多 200 个来源");
   const checked=await verifyPinnedLessonActivities(pins,{verificationMode:"teacher_only",excludedKnowledgeTags:[]},db);
   const report=await assessPaper(db,pins,body.selection,checked,true);
-  const imports=await db.questionSourceAppearance.findMany({where:{origin:{in:["import","sheet"]},questionId:{in:pins.map(s=>s.questionId)}},select:{questionId:true,imagesJson:true}});
+  const imports=await db.questionSourceAppearance.findMany({where:{questionId:{in:pins.map(s=>s.questionId)}},select:{questionId:true,imagesJson:true}});
   const versions=await db.questionVersion.findMany({where:{id:{in:pins.map(p=>p.versionId)}},
     include:{question:{select:{reviewState:true,appearances:{orderBy:{id:"asc"},select:{id:true,questionNo:true,materialId:true,material:{select:{title:true,usageScope:true}}}}}}}});
   const sources:DraftView["sources"]=Object.create(null);
@@ -49,7 +50,9 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
   for(const id of new Set(body.items.flatMap(i=>i.candidateRef?[i.candidateRef]:[]))){
     const pinned=await readPin(db,id);
     candidateSources.set(id,pinned);
-    sources[candidateKey(id)]={...pinned.source,difficulty:pinned.difficulty?pinned.difficulty+"（建议）":undefined};
+    const version=!pinned.part&&versions.find(v=>v.id===pinned.versionId&&v.questionId===pinned.questionId);
+    const outline=pinned.source.outline??(version?readOutline(version.outlineJson):undefined);
+    sources[candidateKey(id)]={...pinned.source,outline,difficulty:pinned.difficulty?pinned.difficulty+"（建议）":undefined};
   }
   const checks=new Map(report.items.map(v=>[v.versionId,v]));
   const rows=pins.map(({questionId,versionId},index)=>{
@@ -57,12 +60,9 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
     const check=checks.get(versionId);
     if(!item||!check)throw new ServiceError("无法匹配题目和来源版本，请刷新题库后重试",409);
     const {question,...v}=item;
-    const map=imageRoles(v,JSON.parse(imports.find(i=>i.questionId===questionId)?.imagesJson||"[]"));
-    const aliases=new Map<string,string>();
-    for(const [id,keys] of map.refsById)for(const key of keys)aliases.set(key,id);
-    const fix=(s:string)=>s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g,(all,alt,key)=>aliases.has(key)?"!["+alt+"]("+aliases.get(key)+")":all);
-    const options=optionLines(v.optionsJson).map(fix);
-    let stem=fix([v.sharedStemText,v.stemText].filter(Boolean).join("\n"));
+    const bound=bindVersionImages(v,appearanceImages(imports.filter(i=>i.questionId===questionId)));
+    const options=bound.options;
+    let stem=[bound.shared,bound.stem].filter(Boolean).join("\n");
     const embedded=imageRefs([stem,...options].join("\n"));
     for(const id of check.images)if(!embedded.includes(id)){
       const image="![]("+id+")";
@@ -72,14 +72,14 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
     const labels=checked.versionMap.get(questionId+":"+versionId)?.question.annotations??[];
     const difficulty=[...new Set(labels.filter(a=>a.dimension==="difficulty"&&!a.targetPart&&
       (!a.questionVersionId||a.questionVersionId===versionId)).map(a=>a.tag+(a.source==="ai"?"（AI 建议）":"")))].join("、");
-    sources[versionId]={version:v.versionNumber,difficulty:difficulty||undefined,locations:question.appearances.map(a=>a.material.title+" · "+a.questionNo),
-      stem,options,answer:fix(v.answerText??""),analysis:fix(v.analysisText??""),images:check.images,answerImages:check.answerImages};
+    sources[versionId]={outline:readOutline(v.outlineJson),common:bound.shared||undefined,version:v.versionNumber,difficulty:difficulty||undefined,locations:question.appearances.map(a=>a.material.title+" · "+a.questionNo),
+      stem,options,answer:bound.answer,analysis:bound.analysis,images:check.images,answerImages:check.answerImages,scan:bound.scan};
     return {questionId,versionId,versionHash:digest(v),position:index+1,sourceRefsJson:JSON.stringify(question.appearances)};
   });
   const pending=new Set(versions.filter(v=>v.question.reviewState==="unreviewed").map(v=>v.id));
   const issues:DraftIssue[]=[];
   const seen=new Set<string>();
-  const hardHeader=unsafeStudentText([body.title,body.instructions].join("\n"))||imageRefs(body.title+body.instructions).length;
+  const hardHeader=exposedSolution([body.title,body.instructions].join("\n"))||imageRefs(body.title+body.instructions).length;
   for(const i of body.items){
     const warnings=new Set<string>(),blockers=new Set<string>();
     const candidate=i.candidateRef?candidateSources.get(i.candidateRef):undefined;
@@ -91,7 +91,7 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
         problem("待核题应保留选入时的题目版本");
       if(i.kind==="candidate"){
         const s=candidate.source;
-        const fixed=s.images.length&&!imageRefs([s.stem,...s.options].join("\n")).length?{stem:s.images.map(k=>"![]("+k+")").join("\n"),options:[],answer:s.answer,analysis:s.analysis}:s;
+        const fixed=s.images.length&&!imageRefs([s.stem,...s.options].join("\n")).length?{stem:s.scan??s.images.map(k=>"![]("+k+")").join("\n"),options:[],answer:s.answer,analysis:s.analysis}:s;
         if(digest(fieldText(i))!==digest(fieldText({...i,...fixed})))i.kind="adapted";
       }
       warnings.add(candidate.warning);
@@ -113,8 +113,14 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
     const promptIds=imageRefs(prompt),solutionIds=imageRefs([i.answer,i.analysis,i.note,i.topNote].join("\n"));
     const attached=itemRefs(i).flatMap(s=>sources[s.versionId].images);
     const solutions=itemRefs(i).flatMap(s=>sources[s.versionId].answerImages);
-    if(prompt.includes("[缺图]"))blockers.add("题图缺失，请补图或改写");
-    if(hardHeader||unsafeStudentText(prompt))blockers.add("题面、标题或说明疑含答案或私人批注");
+    const concerns=promptConcerns(i.stem,i.options);
+    if(concerns.blockers.includes("missing_diagram_asset"))blockers.add("题图缺失，请补图或改写");
+    if(hardHeader||privateItemText(i))blockers.add("题面、标题或说明疑含答案或私人批注");
+    if(concerns.empty.length)blockers.add("选项 "+concerns.empty.join("、")+" 只有标号，请补回文字或图示");
+    if(concerns.warnings.includes("check_notation"))warnings.add("原文有截断或未识别的记号，请对照原件");
+    if(concerns.warnings.includes("option_layout"))warnings.add("选项标号重复或多项排在一起，请对照原题");
+    if(concerns.warnings.includes("check_question_boundaries"))warnings.add("请核对题目起止，可能混入其他题或说明");
+    if(concerns.warnings.includes("repeated_text"))warnings.add("题面文字多次重复，请查看原件");
     if(!i.stem.trim())blockers.add("缺少题干");
     if(/\[(?:FORMULA|UNRECOVERABLE_FORMULA)\]/i.test(prompt))blockers.add("题面公式尚未恢复");
     if(!promptIds.length&&missingFigure.test(prompt))blockers.add("题面提到图片，请补图或改写");
@@ -138,6 +144,8 @@ export async function composePaper(db:DB,raw:unknown,previous?:DraftBody){
       }
       if(check.warnings.some(w=>w.includes("prerequisite")))warnings.add("先备待核");
       if(check.warnings.includes("unverified_critical_diagram")&&promptIds.length)warnings.add("核对入选配图");
+      if(check.warnings.includes("check_answer_source"))warnings.add("来源标为答案或评分材料，请先对照正卷");
+      if(check.warnings.includes("source_visual")&&!promptIds.length)warnings.add("原卷记有图示，请核对原页或补回局部图");
       if(check.warnings.includes("missing_answer_image")&&i.kind==="bank")warnings.add("核对答案图");
       if(check.warnings.includes("selected_tag_unverified"))warnings.add("选定标签待核");
     }

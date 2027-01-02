@@ -1,4 +1,4 @@
-import {pdfText,pdfImages} from "./inspect-pdf";
+import {pdfText,pdfImages,pdfWordBoxes} from "./inspect-pdf";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -252,7 +252,7 @@ describe("M3 lesson PDF", () => {
     const documentText=pdfText(pdf);
     expect(documentText).toContain("胆矾");
     expect(documentText).toContain("熟石灰");
-    expect(documentText).toContain("△");
+    expect(documentText).toContain("Δ"); // The source specifies TeX \\Delta, rendered above the reaction arrow.
     expect(documentText).toContain("→");
     expect(documentText).toContain("↑");
     expect(documentText).not.toContain("\\ce{");
@@ -324,7 +324,7 @@ describe("M3 lesson PDF", () => {
     expect(pdfText(await renderBankDocument({mode:"student",lesson:singleLesson,targets:[{questionId:qBare.id,versionId:qBare.versions[0]!.id}]}))).toContain("H2SO4");
   });
 
-  it("renders \\frac{1}{2x} as 1/(2x) and preserves nested frac", async () => {
+  it("keeps the denominator, product, exponent and nested fractions in their printed positions", async () => {
     const qFrac = await prisma.question.create({
       data: {
         versions: { create: {
@@ -340,9 +340,16 @@ describe("M3 lesson PDF", () => {
       lesson: singleLesson,
       targets: [{ questionId: qFrac.id, versionId: qFrac.versions[0]!.id }],
     });
-    const text=pdfText(pdf);
-    expect(text).toContain("1/(2x)");
-    expect(text).toContain("(a/b)2、(1/2)x、(1/2)(a/b)");
+    const text=pdfText(pdf).normalize("NFKC");
+    expect(text).not.toContain("frac");
+    const boxes = pdfWordBoxes(pdf);
+    const den = boxes.find(b => b.text === "2x")!;
+    expect(den).toBeDefined();
+    expect(boxes.some(b=>b.text==="1" && Math.abs(b.x-den.x)<2 && b.y<den.y-2)).toBe(true);
+    const pairs=boxes.filter(b=>b.text==="a"&&boxes.some(d=>d.text==="b"&&Math.abs(d.x-b.x)<2&&d.y>b.y+2));
+    expect(pairs).toHaveLength(2);
+    expect(boxes.some(b=>b.text==="2"&&b.x>pairs[0].x&&b.x<pairs[0].x+15&&b.y<pairs[0].y+3)).toBe(true);
+    expect(text).toContain("12x、12ab");
 
     const qNested = await prisma.question.create({
       data: {
@@ -354,7 +361,11 @@ describe("M3 lesson PDF", () => {
       include: { versions: true },
     });
     cleanup.questionIds.push(qNested.id);
-    expect(pdfText(await renderBankDocument({mode:"student",lesson:singleLesson,targets:[{questionId:qNested.id,versionId:qNested.versions[0]!.id}]}))).toContain("frac");
+    const nested=await renderBankDocument({mode:"student",lesson:singleLesson,targets:[{questionId:qNested.id,versionId:qNested.versions[0]!.id}]});
+    expect(pdfText(nested)).not.toContain("frac");
+    const levels=pdfWordBoxes(nested).filter(word=>/^[abc]$/.test(word.text)).sort((a,b)=>a.y-b.y);
+    expect(levels.map(b=>b.text)).toEqual(["a","b","c"]);
+    expect(Math.max(...levels.map(b=>b.x))-Math.min(...levels.map(b=>b.x))).toBeLessThan(2);
   });
 
   it("renders chemical subscripts in mathrm and preserves unknown text syntax including \\text{浓}", async () => {

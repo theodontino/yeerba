@@ -3,11 +3,16 @@ set -euo pipefail
 
 archive_path=""
 scratch_root=""
+check_bridge=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --archive)
       archive_path="$2"
       shift 2
+      ;;
+    --without-bridge)
+      check_bridge=0
+      shift
       ;;
     --scratch)
       scratch_root="$2"
@@ -78,6 +83,7 @@ for forbidden_path in \
 done
 
 export HOME="$scratch_root/home"
+export STUDENT_TRACK_DISABLE_ADB=1
 mkdir -p "$HOME/Desktop"
 export STUDENT_TRACK_RUNTIME_ROOT="$HOME/Library/Application Support/Yeerba"
 export STUDENT_TRACK_DATA_ROOT="$STUDENT_TRACK_RUNTIME_ROOT/data"
@@ -110,12 +116,24 @@ for required_path in \
   fi
 done
 
-port="3321"
+port="${YEERBA_OFFLINE_TEST_PORT:-3321}"
+case "$port" in
+  ""|*[!0-9]*|3000) echo "请指定独立测试端口" >&2; exit 1 ;;
+esac
+if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null; then
+  echo "该端口已有服务，不启动离线测试。" >&2
+  exit 1
+fi
 stdout_log="$scratch_root/student-track-full.stdout.log"
 stderr_log="$scratch_root/student-track-full.stderr.log"
 server_pid=""
 
 start_server() {
+  # HOME does not isolate the login keychain. For an in-class test keep the
+  # packaged bridge intact and disable execution only in this disposable home.
+  if [ "$check_bridge" -eq 0 ]; then
+    chmod -x "$installed_root/bridge/StudentTrackStepBridgeHost"
+  fi
   STUDENT_TRACK_PORT="$port" /bin/bash "$installed_root/app/scripts/macos/Start-YeerbaFull.sh" --no-browser >"$stdout_log" 2>"$stderr_log" &
   server_pid=$!
 }
@@ -157,6 +175,7 @@ trap stop_server EXIT
 
 start_server
 wait_for_server
+if [ "$check_bridge" -eq 1 ]; then
 bridge_status=""
 for attempt in $(seq 1 10); do
   bridge_status="$(/usr/bin/curl --fail --silent --show-error "http://127.0.0.1:$port/api/step-bridge/status" 2>/dev/null || true)"
@@ -166,6 +185,9 @@ for attempt in $(seq 1 10); do
   sleep 1
 done
 "$installed_root/node/bin/node" -e 'const value=JSON.parse(process.argv[1]); if (!value.hostAvailable) process.exit(1);' "$bridge_status"
+else
+  echo "隔离验收未启动设备桥，未读取已有配对。"
+fi
 listener_output="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN)"
 if ! printf '%s\n' "$listener_output" | grep -q "127.0.0.1:$port"; then
   echo "离线 Full 生产服务没有只绑定 127.0.0.1。" >&2

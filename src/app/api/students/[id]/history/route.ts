@@ -26,7 +26,6 @@ export async function GET(
       : new Set<string>();
     return NextResponse.json(history.filter((item) => !item.sessionId || availableSessionIds.has(item.sessionId)));
   } catch (error) {
-    console.error("[/api/students/[id]/history] error:", error);
     const failure = safeApiError(error, "获取历史失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

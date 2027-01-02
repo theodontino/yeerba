@@ -14,10 +14,10 @@ import {
   type IntakeResult,
   type IntakeNote,
 } from "@/lib/contracts/question-intake";
+import {cleanText} from "@/lib/question-bank/source-text";
 import {
   answerNumbers,
   answerSections,
-  cleanText,
   missingEquationGlyphs,
   intakeContentIssue,
   initialNote,
@@ -42,8 +42,7 @@ import {
 } from "./question-capture-service";
 import { reviewKey } from "./material-review";
 import { teacherTerms } from "./annotation-terms";
-import { mapVersionDto } from "./question-response-service";
-import { detectQuestionContentGaps } from "@/lib/question-bank/semantic-ir";
+import { appearanceImages, imageRoles } from "@/lib/question-bank/paper-images";
 import { saveReviewedLink } from "./question-links";
 import { ServiceError } from "./service-error";
 
@@ -195,12 +194,10 @@ export async function intakeSheet(
       for (const { part } of partsOf(q.stemText)) {
         if (priorParts.has(part) && !parts.includes(part)) parts.push(part);
       }
-    const embedded = q.diagramRefs.flatMap((ref) =>
-      meta.embeddedImageAssetMap[ref] ? [meta.embeddedImageAssetMap[ref]] : [],
-    );
+    // Keep a missing slot in place. Moving it to the end changes which
+    // picture is shown next to every subsequent option and image note.
+    const embedded = q.diagramRefs.map(ref=>meta.embeddedImageAssetMap[ref] ?? "missing");
     const images = embedded.length ? embedded : likelyFigure(q) ? [docx(m) ? "missing" : "original"] : [];
-    if (docx(m) && embedded.length !== q.diagramRefs.length && !images.includes("missing"))
-      images.push("missing");
     const { gaps, warnings } = conditions(q, note, m, meta, images);
     if ((noCounts.get(normalizeQuestionNo(no)) ?? 0) > 1) gaps.push("原卷题号重复，需区分大题");
     if (note.labels.some((t) => t.part && !parts.includes(t.part))) gaps.push("小问编号已变化");
@@ -401,7 +398,8 @@ export async function changeIntake(id: string, raw: unknown) {
       q.answerLine ??= other.answerLine;
     }
     q.hasCrossPage = q.pageStart !== q.pageEnd;
-    q.diagramRefs.push(...other.diagramRefs);
+    q.diagramRefs = [...new Set([...q.diagramRefs,...other.diagramRefs])];
+    if(other.figureRegions)q.figureRegions={...q.figureRegions,...other.figureRegions};
     q.visualCount = (q.visualCount ?? 0) + (other.visualCount ?? 0);
     q.requiresManualCrop = !!(q.requiresManualCrop || other.requiresManualCrop);
     q.answerText = [q.answerText, other.answerText].filter(Boolean).join("\n") || null;
@@ -412,7 +410,7 @@ export async function changeIntake(id: string, raw: unknown) {
     meta.questions.splice(i + 1, 1);
     if (meta.review?.sequence) meta.review.sequence = meta.review.sequence.filter((n) => n !== input.other);
   } else {
-    if (docx(material)) throw new ServiceError("文档题请直接核对文字和嵌图", 400);
+    if (docx(material) && !meta.pageRasterAssetIds.length) throw new ServiceError("文档题请直接核对文字和嵌图", 400);
     const regions = input.regions;
     const first = regions[0].page ?? 1,
       last = regions.at(-1)?.page ?? 1;
@@ -531,14 +529,11 @@ async function writeDetails(
     if (row.duplicate?.versionId !== versionId || row.duplicate.questionId !== questionId) throw conflict();
   } else {
     const version = await tx.questionVersion.findUniqueOrThrow({ where: { id: versionId } });
-    const { imageRefs } = detectQuestionContentGaps({
-      currentVersion: mapVersionDto(version),
-      annotations: [],
-    });
-    if (
-      imageRefs.length !== row.images.length ||
-      imageRefs.some((image, i) => row.images[i] !== "original" && image.assetId !== row.images[i])
-    )
+    const appearance = await tx.questionSourceAppearance.findUniqueOrThrow({where:{id:appearanceId},select:{imagesJson:true}});
+    const roles = imageRoles(version, appearanceImages([appearance]));
+    const imageRefs = row.images.map(id=>({assetId:id==="original" ? version.originalImageAssetId : id}));
+    if (roles.conflict || roles.unmatched.size || roles.student.length !== new Set(imageRefs.map(i=>i.assetId)).size ||
+        imageRefs.some(image=>!image.assetId || !roles.student.includes(image.assetId)))
       throw new ServiceError("图意与配图不对应，请重新确认", 409);
     const labels = note.labels.map((t) => ({
       dimension: t.dimension,

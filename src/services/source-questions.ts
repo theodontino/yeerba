@@ -1,15 +1,16 @@
+import {readOutline} from "@/lib/question-bank/prompt-outline";
 import {applyGroups} from "@/lib/question-bank/question-groups";
 import {randomUUID} from "node:crypto";
 import type {Prisma,PrismaClient} from "@/generated/prisma/client";
 import {prisma} from "@/lib/prisma";
 import type {ParsedQuestionCandidate as Candidate} from "@/lib/question-bank/paper-parser";
-import {imageRefs} from "@/lib/question-bank/paper-images";
-import {parseStoredMaterialMeta,type StoredMaterialPagesMeta as Meta} from "./question-capture-service";
+import {appearanceImages,sourceImages} from "@/lib/question-bank/paper-images";
+import {parseStoredMaterialMeta,type StoredMaterialPagesMeta as Meta} from "./material-meta";
 import {ServiceError} from "./service-error";
 
 type DB=Prisma.TransactionClient|PrismaClient;
 type Ref=Candidate & {versionRef?:string};
-type Body={id:string;stemText:string;sharedStemText:string|null;optionsJson:string;answerText:string|null;analysisText:string|null};
+type Body={id:string;outlineJson?:string|null;stemText:string;sharedStemText:string|null;optionsJson:string;answerText:string|null;analysisText:string|null};
 const stale=()=>new ServiceError("题目或原件已更新，请重新读取。未覆盖原稿。",409);
 export const recorded={question:{reviewState:"recorded"}};
 
@@ -22,6 +23,7 @@ export function fillBodies(meta:Meta,versions:Map<string,Body>){
     if(!v)throw stale();
     q.stemText=v.stemText;q.sharedStemText=v.sharedStemText;q.options=JSON.parse(v.optionsJson);
     q.answerText=v.answerText;q.analysisText=v.analysisText;
+    if(v.outlineJson)q.outline=readOutline(v.outlineJson);
     delete q.versionRef;
   }
   return meta;
@@ -31,15 +33,15 @@ export async function readMaterialMeta(json:string,db:DB=prisma){
   const ids=(meta.questions as Ref[]).flatMap(q=>q.versionRef?[q.versionRef]:[]);
   if(!ids.length)return meta;
   const versions=await db.questionVersion.findMany({where:{id:{in:ids}},
-    select:{id:true,stemText:true,sharedStemText:true,optionsJson:true,answerText:true,analysisText:true}});
+    select:{id:true,outlineJson:true,stemText:true,sharedStemText:true,optionsJson:true,answerText:true,analysisText:true}});
   return fillBodies(meta,new Map(versions.map(v=>[v.id,v])));
 }
 function body(q:Candidate){
-  return {stemText:q.stemText,sharedStemText:q.sharedStemText??null,optionsJson:JSON.stringify(q.options),
+  return {outlineJson:q.outline?JSON.stringify(q.outline):null,stemText:q.stemText,sharedStemText:q.sharedStemText??null,optionsJson:JSON.stringify(q.options),
     answerText:q.answerText??null,analysisText:q.analysisText??null,analysisStatus:q.analysisStatus};
 }
 function linked(q:Candidate,versionRef:string) {
-  return {...q,sharedStemText:null,stemText:null,options:null,answerText:null,analysisText:null,versionRef};
+  return {...q,outline:undefined,sharedStemText:null,stemText:null,options:null,answerText:null,analysisText:null,versionRef};
 }
 
 // Compare-and-swap the source receipt and the changed question versions in the
@@ -56,7 +58,7 @@ export async function saveMaterialQuestions(row:{id:string;pagesJson:string},met
     if(!material)throw stale();
     if(material._count.paperIntakeBatches || material.usageScope!=="private_teaching")throw new ServiceError("仅可整理教学原卷",403);
     const origins=await tx.questionSourceAppearance.findMany({where:{materialId:row.id},
-      select:{id:true,origin:true,questionId:true,questionNo:true,position:true,question:{select:{currentVersionId:true,reviewState:true}}}});
+      select:{id:true,origin:true,questionId:true,questionNo:true,position:true,imagesJson:true,question:{select:{currentVersionId:true,reviewState:true}}}});
     const entries=new Map(origins.filter(a=>a.origin==="sheet").map(a=>[a.questionNo,a]));
     const captured=new Set(origins.filter(a=>a.origin==="bank").map(a=>a.questionNo));
     const stored=[],seen=new Set<string>();
@@ -76,10 +78,13 @@ export async function saveMaterialQuestions(row:{id:string;pagesJson:string},met
       if(a && ref && prior && a.position===position&&JSON.stringify(q)===JSON.stringify(prior)){
         stored.push(linked(q,ref));continue;
       }
-      const ids=[...new Set([...q.diagramRefs,...imageRefs([q.sharedStemText,q.stemText,...q.options].join("\n"))])];
-      const images=ids.flatMap(key=>Object.hasOwn(meta.embeddedImageAssetMap,key)?[{ref:key,id:meta.embeddedImageAssetMap[key]}]:[]);
-      const loc={position,sectionTitle:q.sectionTitle,pageStart:q.pageStart,pageEnd:q.pageEnd,
-        hasCrossPage:q.hasCrossPage,hasSharedStem:q.hasSharedStem,regionsJson:JSON.stringify(q.regions),imagesJson:JSON.stringify(images)};
+      const images=sourceImages(meta.embeddedImageAssetMap,q);
+      // Previously printed versions must still resolve the old crop after a correction.
+      // Authorizations and the version's own diagramAssetIdsJson are checked on every read.
+      const previousImages = a ? appearanceImages([a]) : [];
+      const history = previousImages.filter(old=>!images.some(i=>i.ref===old.ref && i.id===old.id));
+      const loc={position,...(q.printedPoints!=null&&q.printedPoints>0?{maxScore:q.printedPoints}:{}),sectionTitle:q.sectionTitle,pageStart:q.pageStart,pageEnd:q.pageEnd,
+        hasCrossPage:q.hasCrossPage,hasSharedStem:q.hasSharedStem,regionsJson:JSON.stringify(q.regions),imagesJson:JSON.stringify([...images,...history])};
       const id=a?.questionId??randomUUID();
       if(!a){
         await tx.question.create({data:{id,reviewState:"unreviewed",analysisStatus:q.analysisStatus}});

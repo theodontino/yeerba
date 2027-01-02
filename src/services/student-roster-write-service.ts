@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import type { Prisma, PrismaClient, StudentRosterStatus } from "@/generated/prisma/client";
 import { ApiError } from "@/lib/api-errors";
-import { logStudentEnrollmentTransfer } from "@/lib/logger";
+import { logAction, logStudentEnrollmentTransfer } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
-import { changeStudentEnrollmentClass } from "@/services/student-enrollment-service";
+import { ServiceError } from "./service-error";
+import { assertClassInSemester, changeStudentEnrollmentClass } from "@/services/student-enrollment-service";
 import type { StudentRosterImportRow } from "@/services/student-roster-import-service";
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
@@ -148,7 +149,7 @@ export async function previewStudentRosterWrite(
     if (enrollment?.rosterStatus === "INACTIVE") changes.push({ kind: "roster_reactivated", studentId: row.studentId, classCode: row.classCode });
   }
 
-  const rowsFingerprint = fingerprint(rows.map(({ rowNumber: _rowNumber, subject: _subject, teacher: _teacher, ...row }) => row));
+  const rowsFingerprint = fingerprint(rows.map(row => Object.fromEntries(Object.entries(row).filter(([key])=>!["rowNumber","subject","teacher"].includes(key)))));
   const state = {
     classes: classes.map((klass) => ({ ...klass, deletedAt: klass.deletedAt?.toISOString() ?? null })),
     students: students.map((student) => ({
@@ -252,4 +253,40 @@ export async function commitStudentRosterWrite(input: {
     duplicate: result.duplicate,
     ...(result.duplicate ? { summary: { studentsCreated: 0, profilesUpdated: 0, enrollmentsUpdated: 0, classesTouched: 0 } } : { summary: result.summary! }),
   };
+}
+
+// Compare the effective instant as well as the status. A student may have
+// left and rejoined the same semester since this page was opened.
+export async function changeRosterStatus(input: {
+  studentId: string;
+  semesterId: string;
+  status: StudentRosterStatus;
+  expectedStatusEffectiveAt?: string;
+}, origin: "teacher" | "agent") {
+  const {studentId,semesterId,status,expectedStatusEffectiveAt}=input;
+  const result=await prisma.$transaction(async tx=>{
+    const current=await tx.studentClassEnrollment.findUnique({
+      where:{studentId_semesterId:{studentId,semesterId}},
+    });
+    if(!current)throw new ServiceError("学生在所选学期没有班级归属",404);
+    await assertClassInSemester(tx,current.classId,semesterId);
+    const before=current.rosterStatus;
+    if(before===status)return {enrollment:current,duplicate:true,before};
+    if(expectedStatusEffectiveAt!==undefined && current.statusEffectiveAt.toISOString()!==expectedStatusEffectiveAt)
+      throw new ServiceError("该学生本学期的在读状态已变化，请刷新名单再操作",409);
+    const effectiveAt=new Date(Math.max(Date.now(),current.statusEffectiveAt.getTime()+1));
+    const changed=await tx.studentClassEnrollment.updateMany({
+      where:{id:current.id,statusEffectiveAt:current.statusEffectiveAt,rosterStatus:before},
+      data:{rosterStatus:status,statusEffectiveAt:effectiveAt},
+    });
+    if(changed.count!==1)throw new ServiceError("该学生本学期的在读状态已变化，请刷新名单再操作",409);
+    const enrollment=await tx.studentClassEnrollment.findUniqueOrThrow({where:{id:current.id}});
+    return {enrollment,duplicate:false,before};
+  });
+  if(!result.duplicate)await logAction({
+    action:origin==="agent"?"agent.set_student_roster_status":"student.roster-status.updated",
+    targetType:"Student",targetId:studentId,
+    detail:{origin,semesterId,before:result.before,after:status,effectiveAt:result.enrollment.statusEffectiveAt},
+  });
+  return result;
 }

@@ -4,26 +4,32 @@ import { requestJson } from "@/lib/api-client";
 import { documentKinds } from "@/lib/contracts/teaching-documents";
 import type {
   sectionHistory,
-  teachingOutline,
+  teachingDocumentSections,
 } from "@/services/teaching-documents";
 import type { PickedPaperQuestion } from "@/features/questions/IndependentPaperPanel";
 import css from "./TeachingDocuments.module.css";
+import { TextbookReader } from "./TextbookReader";
 
-type Outline = Awaited<ReturnType<typeof teachingOutline>>;
-type History = Awaited<ReturnType<typeof sectionHistory>>;
+type Outline = Awaited<ReturnType<typeof teachingDocumentSections>>;
+type History = Awaited<ReturnType<typeof sectionHistory>> & { section?: Outline["sections"][number] };
 const api = "/api/teaching/documents";
 export function TeachingDocuments({
   basket = [],
+  initialQuery = "",
 }: {
   basket?: PickedPaperQuestion[];
+  initialQuery?: string;
 }) {
-  const [open, toggle] = useState(false),
+  const [initial] = useState(() => new URLSearchParams(initialQuery));
+  const textbookId = initial.get("textbook") ?? undefined;
+  const initialPage = Number(initial.get("pdfPage")) || undefined;
+  const [open, toggle] = useState(() => initial.has("teachingDocument")),
     [query, search] = useState(""),
     [offset, page] = useState(0),
     [epoch, bump] = useState(0);
-  const [doc, scope] = useState(""),
+  const [doc, scope] = useState(() => initial.get("teachingDocument") ?? ""),
     [list, show] = useState<Outline>(),
-    [active, select] = useState(""),
+    [active, select] = useState(() => initial.get("teachingSection") ?? ""),
     [history, load] = useState<History>();
   const [message, say] = useState(""),
     [busy, wait] = useState(false),
@@ -69,7 +75,7 @@ export function TeachingDocuments({
     load(undefined);
     restore(0);
   }
-  const section = list?.sections.find((s) => s.sectionId === active);
+  const section = list?.sections.find((s) => s.sectionId === active) ?? history?.section;
   const r = history?.revisions[idx];
   async function submit(e: FormEvent<HTMLFormElement>, upload = false) {
     e.preventDefault();
@@ -138,11 +144,10 @@ export function TeachingDocuments({
     />
   );
   return (
-    <details
-      className={css.docs}
-      onToggle={(e) => toggle(e.currentTarget.open)}
-    >
-      <summary>教学资料 · 大纲、讲稿与教材目录</summary>
+    <div className={css.docs}>
+      <TextbookReader initialDocument={textbookId} initialPage={initialPage} />
+      <details open={open} onToggle={(e) => toggle(e.currentTarget.open)}>
+      <summary>教学资料 · 大纲、讲稿与讲义</summary>
       {open && (
         <>
           <form className={css.line} onSubmit={(e) => submit(e, true)}>
@@ -253,7 +258,7 @@ export function TeachingDocuments({
                     href={
                       "/api/question-assets/" +
                       encodeURIComponent(section.assetId!) +
-                      "/content"
+                      "/content?documentId=" + encodeURIComponent(section.documentId)
                     }
                     download={section.documentTitle}
                   >
@@ -378,6 +383,7 @@ export function TeachingDocuments({
           </div>
         </>
       )}
-    </details>
+      </details>
+    </div>
   );
 }

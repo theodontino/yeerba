@@ -303,7 +303,8 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       }
 
       case "query_questions": {
-        const { operation: _op, ...filters } = input;
+        const filters = { ...input } as Omit<typeof input, "operation"> & {operation?:string};
+        delete filters.operation;
         const hasResponseEvidenceFilter = Boolean(
           input.classId
           || input.classIds?.length

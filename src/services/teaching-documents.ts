@@ -1,3 +1,4 @@
+import {decodeXmlEntities} from "@/lib/xml-text";
 import path from "node:path";
 import {searchText} from "@/lib/question-bank/task-search";
 import { z } from "zod";
@@ -15,6 +16,8 @@ import {
 } from "@/lib/contracts/teaching-documents";
 import { storeQuestionAsset } from "./question-asset-storage";
 import { ServiceError } from "./service-error";
+import { readTextbooks, type TextbookResult } from "./textbook-reader";
+import { latestTeachingSections } from "./teaching-section-queries";
 
 const mime: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -112,12 +115,7 @@ export async function parseTeachingFile(filename: string, bytes: Buffer) {
       push(
         "幻灯片 " + (i + 1),
         [...xml.matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>/g)]
-          .map((m) =>
-            m[1]
-              .replace(/&lt;/g, "<")
-              .replace(/&gt;/g, ">")
-              .replace(/&amp;/g, "&"),
-          )
+          .map(m=>decodeXmlEntities(m[1]))
           .join("\n"),
       );
     });
@@ -164,7 +162,7 @@ export async function importTeachingFile(
     where: { sha256_kind: { sha256: asset.sha256, kind } },
   });
   if (existing) return { id: existing.id, reused: true };
-  const doc = await prisma.teachingDocument.create({
+  const doc = await prisma.$transaction(tx=>tx.teachingDocument.create({
     data: {
       title: path.basename(filename).slice(0, 200),
       kind,
@@ -189,7 +187,7 @@ export async function importTeachingFile(
         })),
       },
     },
-  });
+  }), {timeout:30_000});
   return { id: doc.id, reused: false };
 }
 
@@ -254,34 +252,25 @@ export async function saveSection(raw: unknown) {
     return { revision: revision + 1 };
   });
 }
-export async function teachingOutline(
+export async function teachingDocumentSections(
   query: z.infer<typeof outlineOperation>,
   local = false,
 ) {
   const { documentId, sectionId, search, tag, questionId, offset = 0 } = query;
-  const rows = await prisma.teachingSection.findMany({
-    where: { documentId },
-    orderBy: [{ documentId: "asc" }, { ordinal: "asc" }],
-    include: {
-      document: true,
-      revisions: { orderBy: { revision: "desc" }, take: 1 },
-    },
-  });
+  const rows = await latestTeachingSections({ documentId, textbook: false });
   const terms = search?.trim().split(/\s+/).map(searchText).filter(Boolean) ?? [];
   let currentDocument = "";
   let parents: { depth: number; title: string; id: string }[] = [];
-  const list = rows.flatMap((s) => {
-    if (s.documentId !== currentDocument) {
+  const list = rows.flatMap((r) => {
+    if (r.documentId !== currentDocument) {
       parents = [];
-      currentDocument = s.documentId;
+      currentDocument = r.documentId;
     }
-    const r = s.revisions[0];
-    if (!r) return [];
     parents = parents.filter((p) => p.depth < r.depth);
     if (!local && r.status !== "shared") return [];
     const ancestry = parents;
-    parents = [...parents, { depth: r.depth, title: r.title, id: s.id }];
-    if (sectionId && sectionId !== s.id) return [];
+    parents = [...parents, { depth: r.depth, title: r.title, id: r.sectionId }];
+    if (sectionId && sectionId !== r.sectionId) return [];
     const current = view(r);
     if (
       (tag && !current.tags.includes(tag)) ||
@@ -292,23 +281,23 @@ export async function teachingOutline(
     if (terms.length) {
       // Require all terms within one authorized section, including its visible ancestry.
       const fields = [
-        s.document.title, ...ancestry.map(a=>a.title), current.title, current.body, ...current.tags,
+        r.documentTitle, ...ancestry.map(a=>a.title), current.title, current.body, ...current.tags,
       ].map(searchText);
       if (!terms.every(t=>fields.some(f=>f.includes(t)))) return [];
     }
     return [
       {
-        documentId: s.document.id,
-        documentTitle: s.document.title,
+        documentId: r.documentId,
+        documentTitle: r.documentTitle,
         ancestry,
-        kind: s.document.kind,
-        sectionId: s.id,
-        ordinal: s.ordinal,
-        locator: s.locator,
+        kind: r.kind,
+        sectionId: r.sectionId,
+        ordinal: r.ordinal,
+        locator: r.locator,
         ...current,
         body: sectionId ? current.body : undefined,
         needsText: !current.body,
-        assetId: local ? s.document.originalAssetId : undefined,
+        assetId: local ? r.assetId : undefined,
       },
     ];
   });
@@ -318,10 +307,24 @@ export async function teachingOutline(
     nextOffset: offset + 40 < list.length ? offset + 40 : null,
   };
 }
+type OutlineQuery = z.infer<typeof outlineOperation>;
+type TextbookFilter = "kind" | "view" | "edition" | "volume" | "pdfPage" | "printedPage";
+type LegacyOutlineQuery = Omit<OutlineQuery, TextbookFilter> & Partial<Record<TextbookFilter, never>>;
+export function teachingOutline(query: LegacyOutlineQuery, local?: boolean): ReturnType<typeof teachingDocumentSections>;
+export function teachingOutline(query: OutlineQuery & { kind: "textbook" }, local?: boolean): Promise<TextbookResult>;
+export function teachingOutline(query: OutlineQuery, local?: boolean): Promise<TextbookResult | Awaited<ReturnType<typeof teachingDocumentSections>>>;
+export async function teachingOutline(query: OutlineQuery, local = false) {
+  if (query.kind === "textbook" || query.view || query.edition || query.volume || query.pdfPage || query.printedPage) {
+    return readTextbooks(query, local);
+  }
+  return teachingDocumentSections(query, local);
+}
+
 export async function sectionHistory(sectionId: string) {
-  const s = await prisma.teachingSection.findUniqueOrThrow({
-    where: { id: sectionId },
+  const s = await prisma.teachingSection.findFirst({
+    where: { id: sectionId, document: { kind: { not: "textbook" } } },
     include: { revisions: { orderBy: { revision: "desc" } } },
   });
+  if (!s) throw new ServiceError("没有找到此节教学资料", 404);
   return { original: s.originalText, revisions: s.revisions.map(view) };
 }

@@ -517,7 +517,7 @@ describe("chem-qb-import-core（QB-02A-R1 合成数据）", () => {
     ins.run("q8", fx.shaA, 8, "合法选项题", "raw8", "A", "解析", '[{"key":"A","text":"钠在空气中燃烧"}]');
     rw.close();
     const p = planFor(fx);
-    for (const [id, seq] of [["q4", 4], ["q5", 5], ["q6", 6]] as const) {
+    for (const id of ["q4","q5","q6"] as const) {
       const q = p.questions.find((x) => x.oldQuestionId === id)!;
       expect(q.action, id).toBe("quarantine");
       expect(q.reasons, id).toContain("OPTIONS_JSON_CORRUPT");

@@ -130,7 +130,8 @@ function Teaching({view,classId,semesterId}:{view:string;classId:string;semester
     } catch {notify("无法访问剪贴板，请检查权限")}
   }
   const tools=[["课后处理","/feedback"],["STEP 接收","/step-inbox"],["试卷分析","/questions"],["手动评分","/quick-score"],["教学总结","/daily-report"]];
-  const task="请用 student-track-after-class 核对本班课后材料、归档证据、生成待审反馈并列出未决事项。外部披露须有授权，未经批准不执行正式操作，不发送。";
+  const finish="请用 student_track_skills 的 finish 接手这节课，核对考勤、课堂材料、答题卡和批改结果，列出需补材料与下节复测建议。收课到这里结束。";
+  const feedback="请用 student_track_skills 的 feedback 接手这节课，复用已有批改与课堂复盘，逐家核对沟通背景，只交回家长反馈草稿，不发送。";
   if(view==="prep")return <div id="lesson-prep"><TeachingDocuments/>{status}{data&&<B4LessonPrepSlice classId={classId} semesterId={semesterId} {...data} initialSession={params.get("sessionId")} initialSelection={params.get("selectionId")}/>}</div>;
   return <>
     <div className="domain-actions">{tools.map(([label,path])=><Link key={path} href={path+"?"+base}>{label} ↗</Link>)}</div>
@@ -142,7 +143,8 @@ function Teaching({view,classId,semesterId}:{view:string;classId:string;semester
       {data?.sessions.map(s=><div key={s.id} className="domain-row">
         <time>{s.date}</time><Link href={"/semesters/"+semesterId+"?sessionId="+encodeURIComponent(s.id)}>{s.displayLabel||s.code}</Link>
         <Link href={"/teaching?"+new URLSearchParams({semesterId,classId,sessionId:s.id,view:"prep"})}>备课</Link>
-        <button onClick={()=>copy(task,s.id)}>复制课后任务</button>
+        <button onClick={()=>copy(finish,s.id)}>复制收课任务</button>
+        <button onClick={()=>copy(feedback,s.id)}>准备家长反馈</button>
       </div>)}
     </section>}
   </>;

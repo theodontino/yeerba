@@ -212,12 +212,37 @@ export function useStudentsWorkspace() {
     }
   }
 
+  const [impact,setImpact]=useState<{
+    fingerprint:string; name:string; number:string; terms:string[]; labels:number; records:number;
+    scores:number; responses:number; photos:number; eligible:boolean;
+  } | null>(null);
+  const removalRequest=useRef(0);
+  function closeRemoval(){
+    if(deleting)return;
+    removalRequest.current++;
+    setDeleteTarget(null);
+    setImpact(null);
+  }
+  async function reviewRemoval(){
+    if(!editingStudent||submitting)return;
+    const seq=++removalRequest.current;
+    setImpact(null);
+    setDeleteError("");
+    setDeleteTarget(editingStudent);
+    setShowStudentDialog(false);
+    try{
+      const result=await requestJson<NonNullable<typeof impact>>(`/api/students/${editingStudent.id}?removalImpact=true`);
+      if(seq===removalRequest.current)setImpact(result);
+    }catch(e){
+      if(seq===removalRequest.current)setDeleteError(e instanceof Error?e.message:"无法核对档案");
+    }
+  }
   async function confirmDelete() {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !impact?.eligible || deleting) return;
     setDeleting(true);
     setDeleteError("");
     try {
-      await requestJson<{ success: true }>(`/api/students/${deleteTarget.id}`, { method: "DELETE" });
+      await requestJson<{ success: true }>(`/api/students/${deleteTarget.id}`, { method: "DELETE", headers:{"If-Match":impact.fingerprint} });
       setDeleteTarget(null);
       setRosterVersion(version => version + 1);
       await fetchStudents();
@@ -237,7 +262,7 @@ export function useStudentsWorkspace() {
       await requestJson(`/api/students/${student.id}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, semesterId: selectedSemesterId }),
+        body: JSON.stringify({ status, semesterId: selectedSemesterId, expectedStatusEffectiveAt:student.statusEffectiveAt??undefined }),
       });
       setRosterVersion(version => version + 1);
       await fetchStudents();
@@ -490,8 +515,9 @@ export function useStudentsWorkspace() {
     transferring,
     setSort,
     selectedSemesterId,
-    setDeleteError,
-    setDeleteTarget,
+    impact,
+    closeRemoval,
+    reviewRemoval,
     setForm,
     setImportFile,
     setImportResult,

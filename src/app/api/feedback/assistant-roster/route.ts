@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { createAssistantRosterDraft } from "@/services/assistant-roster-import-service";
-import { ApiError, apiErrorBody } from "@/lib/api-errors";
+import { ServiceError } from "@/services/service-error";
+import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 
 export async function POST(request: NextRequest) {
   try {
@@ -18,17 +19,14 @@ export async function POST(request: NextRequest) {
 
     const files = await Promise.all(uploaded.map(async (file) => {
       const extension = file.name.split(".").pop()?.toLowerCase();
-      if (extension !== "xlsx") throw new Error(`仅支持 .xlsx 文件：${file.name}`);
+      if (extension !== "xlsx") throw new ServiceError("仅支持 .xlsx 文件",400);
       return { name: file.name, buffer: await file.arrayBuffer() };
     }));
 
     return NextResponse.json(await createAssistantRosterDraft(prisma, { sessionCode, files }));
   } catch (error) {
-    console.error("[/api/feedback/assistant-roster] error:", error);
-    if (error instanceof ApiError) return NextResponse.json(apiErrorBody(error), { status: error.status });
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "助教表解析失败" },
-      { status: 400 }
-    );
+    if (error instanceof ServiceError && error.status < 500) return NextResponse.json({error:error.message},{status:error.status});
+    const safe = safeApiError(error,"助教表解析失败");
+    return NextResponse.json(apiErrorBody(safe),{status:safe.status});
   }
 }

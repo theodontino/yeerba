@@ -46,7 +46,7 @@ async function save(page: Page) {
   return response.request().postDataJSON();
 }
 
-test.beforeAll(async ({ request }) => {
+test.beforeAll(async ({ request }, info) => {
   assertSafeTestDatabaseUrl();
   const semester = await request.post("/api/semesters", { data: { name: "合成逐维评分学期", startDate: "2098-01-01", endDate: "2098-12-31" } });
   expect(semester.ok()).toBe(true);
@@ -55,7 +55,7 @@ test.beforeAll(async ({ request }) => {
   expect(classroom.ok()).toBe(true);
   context.classId = fixture.class.id = (await classroom.json()).id;
   for (const item of fixture.students) {
-    const response = await request.post("/api/students", { data: { name: item.name, studentId: item.id, gender: "男", semesterId: context.semesterId, classId: context.classId } });
+    const response = await request.post("/api/students", { data: { name: item.name, studentId: item.id+"-"+info.project.name, gender: "男", semesterId: context.semesterId, classId: context.classId } });
     expect(response.ok()).toBe(true);
     item.id = (await response.json()).id;
   }
@@ -68,7 +68,17 @@ test.beforeAll(async ({ request }) => {
 });
 test.beforeEach(async ({ request }) => { await resetScores(request); });
 test.afterAll(async ({ request }) => {
-  for (const item of fixture.students) expect((await request.delete(`/api/students/${item.id}`)).ok()).toBe(true);
+  // A graded student's history survives deactivation. The isolated runner
+  // disposes of the fixture database after the suite.
+  for (const item of fixture.students) {
+    const url=`/api/students/${item.id}`;
+    const impact=await (await request.get(url+"?removalImpact=true")).json();
+    expect(impact.eligible).toBe(false);
+    expect(impact.scores).toBeGreaterThan(0);
+    const removal=await request.delete(url,{headers:{"If-Match":impact.fingerprint}});
+    expect(removal.status()).toBe(409);
+    expect((await request.get(url+"?removalImpact=true")).ok()).toBe(true);
+  }
   expect((await request.delete(`/api/semesters/${context.semesterId}`)).ok()).toBe(true);
 });
 

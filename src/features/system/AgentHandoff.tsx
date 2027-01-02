@@ -34,7 +34,7 @@ export function FallbackControl(){
   }
   return <StatusBanner tone={enabled?"warning":"info"}>
     <strong>{enabled?"已临时启用备用模型":"默认交给外部助教"}</strong>
-    <p>课堂、反馈和教学分析由助教处理。下方连接仅保留用于兼容旧流程，服务重启后恢复默认。本机 Qwen 录卷、OCR 与语音转写独立运行。</p>
+    <p>课堂、反馈和教学分析由助教处理。下方连接仅保留用于兼容旧流程，服务重启后恢复默认。录卷由外部助教处理，OCR 和语音转写独立运行。</p>
     <Button variant="secondary" onClick={()=>void change()}>{enabled?"停用备用模型":"临时启用备用模型"}</Button>
     {error&&<span role="alert">{error}</span>}
   </StatusBanner>;

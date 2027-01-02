@@ -4,11 +4,11 @@ import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { isBmpMimeType } from "@/lib/question-bank/image-mime";
 import type { PaperReview, PaperSelection } from "@/lib/contracts/paper-catalog";
-import { imageRoles, type ImportedImage } from "@/lib/question-bank/paper-images";
-import { unsafeStudentText } from "@/lib/question-bank/student-answer-markers";
+import { appearanceImages, imageRoles, optionLines } from "@/lib/question-bank/paper-images";
+import { exposedSolution, promptConcerns } from "@/lib/question-bank/prompt-safety";
 import { canonicalSha256 } from "./evaluation/canonical-hash";
 import { resolveSafeAssetPath } from "./question-asset-storage";
-import { hasExcludedTag, verifyPinnedLessonActivities } from "./lesson-plan-service";
+import { hasExcludedTag, verifyPinnedLessonActivities } from "./pinned-questions";
 
 type DB = PrismaClient | Prisma.TransactionClient;
 type Checked = Awaited<ReturnType<typeof verifyPinnedLessonActivities>>;
@@ -16,19 +16,30 @@ type Pin = {questionId:string;versionId:string};
 export const isSubject=(subject:string,scope:string)=>subject===scope||
   (subject==="化学" && scope==="chemistry")||(subject==="chemistry" && scope==="化学");
 const norm = (s:string)=>s.trim().normalize("NFKC").toLowerCase();
+// A locator is not a bound figure. Read just the author-declared visual flags
+// for the requested source versions, without loading full OCR pages per question.
+export async function visualVersions(db: DB, materialIds: string[]) {
+  if (!materialIds.length) return new Set<string>();
+  const rows = await db.$queryRaw<Array<{ versionId: string }>>`
+    SELECT json_extract(q.value,'$.versionRef') AS versionId
+    FROM SourceMaterial m, json_each(CASE WHEN json_valid(m.pagesJson) THEN m.pagesJson ELSE '{}' END, '$.questions') q
+    WHERE m.id IN (SELECT value FROM json_each(${JSON.stringify([...new Set(materialIds)])}))
+      AND q.type='object' AND json_extract(q.value,'$.visualCount') > 0
+      AND json_type(q.value,'$.versionRef')='text'`;
+  return new Set(rows.map(r => r.versionId));
+}
+
 // Assess just the selected versions. The lesson-plan verifier remains strict.
 // The catalog uses the same policy, but does not open every image on disk.
 export async function assessPaper(
-  db:DB, pins:Pin[], scope:PaperSelection, checked?:Checked, inspectFiles=false,
+  db:DB, pins:Pin[], scope:PaperSelection, checked?:Checked, inspectFiles=false, visual?:ReadonlySet<string>,
 ):Promise<PaperReview>{
   const selection=checked??await verifyPinnedLessonActivities(pins,{verificationMode:"teacher_only",excludedKnowledgeTags:[]},db);
   const versions=selection.versionMap;
-  const imports=await db.questionSourceAppearance.findMany({where:{origin:{in:["import","sheet"]},questionId:{in:pins.map(p=>p.questionId)}},
-    select:{questionId:true,imagesJson:true,originalJson:inspectFiles}});
-  const mappings=new Map(imports.map(i=>[i.questionId,{
-    images:JSON.parse(i.imagesJson) as ImportedImage[],
-    type:JSON.parse(i.originalJson || "{}").q_type || "练习",
-  }]));
+  const imports=await db.questionSourceAppearance.findMany({orderBy:[{createdAt:"asc"},{id:"asc"}],where:{questionId:{in:pins.map(p=>p.questionId)}},
+    select:{questionId:true,imagesJson:true,originalJson:inspectFiles,materialId:true,origin:true,material:{select:{title:true}}}});
+  const signalled = visual ?? await visualVersions(db, imports.filter(i=>i.origin==="sheet").map(i=>i.materialId));
+  const mappings = Map.groupBy(imports, i => i.questionId);
   const ids=[...new Set([...versions.values()].flatMap(v=>[...(v.originalImageAssetId?[v.originalImageAssetId]:[]),...JSON.parse(v.diagramAssetIdsJson) as string[]]))];
   const assets=new Map((ids.length?await db.questionAsset.findMany({where:{id:{in:ids}},select:{
     id:true,assetKind:true,mimeType:true,sha256:true,relativeLocator:true,
@@ -50,8 +61,10 @@ export async function assessPaper(
     const row={position:i+1,questionId,versionId,blockers:[] as string[],warnings:[] as string[],images:[] as string[],answerImages:[] as string[]};
     if(!v){row.blockers.push("version_missing");return row;}
     const anns=v.question.annotations.filter(a=>a.isActive&&(!a.questionVersionId||a.questionVersionId===versionId));
-    const source=mappings.get(questionId);
-    const role=imageRoles(v,source?.images??[]);
+    const sources=mappings.get(questionId)??[];
+    const entry=sources.find(s=>s.origin==="import") ?? sources[0];
+    const source={title:entry?.material.title, type:JSON.parse(entry?.originalJson || "{}").q_type || "练习"};
+    const role=imageRoles(v,appearanceImages(sources));
     const hard=new Set<string>(), soft=new Set<string>();
     row.images=role.student;
     row.answerImages=role.teacher.filter(id=>{
@@ -76,8 +89,14 @@ export async function assessPaper(
       }
     }
     if(!v.answerText?.trim())soft.add("missing_answer");
+    if(signalled.has(versionId)&&!role.student.length)soft.add("source_visual");
+    if(/(?:参考答案|评分细则|评分标准)(?:终稿|定稿|版)?(?:\.\w+)?$/u.test(source?.title??""))
+      soft.add("check_answer_source");
     if(!v.stemText.trim()&&!role.student.length)hard.add("empty_stem");
-    if(unsafeStudentText(role.text)||unsafeStudentText(String(source?.type??"")))hard.add("unsafe_student_text");
+    const concerns=promptConcerns([v.sharedStemText,v.stemText].filter(Boolean).join("\n"),optionLines(v.optionsJson));
+    for(const reason of concerns.blockers)hard.add(reason);
+    for(const reason of concerns.warnings)soft.add(reason);
+    if(exposedSolution(String(source?.type??"")))hard.add("unsafe_student_text");
     if(/\[(?:FORMULA|UNRECOVERABLE_FORMULA)\]/i.test(role.text))hard.add("unresolved_formula");
     if(role.conflict||role.unmatched.size||/\[(?:OCR待补|待识别)\]/.test(role.text)||
       (!role.student.length&&(role.originalRequired||/缺失图|图[片示]?缺失|缺少配图|如(?:下)?图所示|见下图/.test(role.text))))hard.add("missing_diagram_asset");

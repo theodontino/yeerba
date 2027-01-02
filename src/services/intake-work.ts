@@ -2,12 +2,9 @@ import {readMaterialMeta, recorded, saveMaterialQuestions} from "./source-questi
 import {taskSearch} from "@/lib/question-bank/task-search";
 import {intakeCoverage} from "@/lib/question-bank/intake-coverage";
 import { paperDesk, type ReadingHints } from "./paper-desk";
-import { runPaperAgent, type PaperLane } from "./local-paper-agent";
-import { blockProgramIntake } from "./intake-policy";
 import { randomUUID } from "node:crypto";
 import { candidateTasks } from "@/lib/question-bank/candidate-tasks";
 import { intakeContentIssue } from "@/lib/question-bank/intake-analysis";
-import { inLocalBatch } from "./intake-batch-receipt";
 import type { IntakeProgress, IntakeWorkRequest } from "@/lib/contracts/question-intake";
 import { dimensions } from "@/lib/contracts/question-network";
 import { intakeAliases, vocabularyFor } from "@/lib/question-bank/annotation-terms";
@@ -16,10 +13,9 @@ import { intakeTasks, parseTaskAnnotations } from "@/lib/question-bank/intake-ta
 import { answerHint } from "@/lib/question-bank/answer-review";
 import { prisma } from "@/lib/prisma";
 import { teacherTerms } from "./annotation-terms";
-import { reviewKey } from "./material-review";
+import { originalWordParagraphs, reviewKey } from "./material-review";
 import { filterIntakeLabels, intakeBlock, intakeSheet, permittedIntakeText } from "./question-intake";
 import { hasIntakeSource, parseStoredMaterialMeta } from "./question-capture-service";
-import { invalidSolutionReason, intakeModelPath } from "./qwen-intake-runner";
 import { ServiceError } from "./service-error";
 import { canReadBank } from "./bank-search-entries";
 import { searchSharedTasks, suggestSharedTask } from "./shared-candidate-search";
@@ -27,7 +23,7 @@ import { searchSharedTasks, suggestSharedTask } from "./shared-candidate-search"
 // Reservations only protect work in flight. Completed questions and outstanding
 // refs live on the material. Restarting loses a reservation, never a saved answer.
 type Reservation = {
-  source: "local" | "agent";
+  source: "agent";
   ticket: string;
   revision: string;
   numbers: string[];
@@ -35,14 +31,12 @@ type Reservation = {
   expires: number;
   locating?: boolean;
   phase?: string;
-  controller?: AbortController;
 };
 type Runtime = { active?: Reservation; message?: string; time: number };
-type Delivery = { client: string; revision: string; until: number; desk?: NonNullable<ReadingHints["host"]> & {peerRevision?:string} };
+type Delivery = { claim?:string; client: string; revision: string; until: number; desk?: NonNullable<ReadingHints["host"]> & {peerRevision?:string} };
 const host = globalThis as typeof globalThis & {
   stIntakeWork?: Map<string, Runtime>;
   stIntakeDirect?: Map<string, Delivery>;
-  stIntakeSlots?: Set<symbol>;
 };
 const grants = (host.stIntakeDirect ??= new Map<string, Delivery>());
 // Only the uploading MCP process can read a new delivery. No reusable host
@@ -63,7 +57,6 @@ function runtime(id: string) {
   const now = Date.now();
   for (const [key, job] of jobs) {
     if (job.active && job.active.expires < now) {
-      job.active.controller?.abort();
       job.active = undefined;
       job.message = "任务已超时，可以继续处理余下题目。";
       job.time = now;
@@ -100,8 +93,8 @@ function finish(id: string, active: Reservation, message: string) {
 }
 export function pauseIntakeWork(id: string) {
   const active = runtime(id)?.active;
-  if (active?.source === "agent") finish(id, active, "已收回任务，外部助教的旧领取凭据已失效。");
-  else if (active) {active.stopping = true; active.controller?.abort();}
+  grants.delete(id);
+  if (active) finish(id, active, "已收回任务，外部助教的旧领取凭据已失效。");
   return intakeActivity(id);
 }
 
@@ -121,7 +114,7 @@ function layoutReason(m: ReturnType<typeof parseStoredMaterialMeta>) {
     return;
   if (m.layoutPending) {
     const n = (m.pageDraft?.original.length ?? 0) + (m.pageDraft?.answers.length ?? 0);
-    return n ? "千问已读 " + n + " 页，待继续" : "原件已保存，等待助教整理";
+    return n ? "历史已读 " + n + " 页，待继续" : "原件已保存，等待助教整理";
   }
   if (!m.questions.length) return "未定位大题";
   if (m.questions.every(q => /^(?:第\d+处·)?[（(]\d+[）)]/.test(q.questionNo)) &&
@@ -219,7 +212,7 @@ async function queue(id: string, external: boolean, client?: string) {
     // older runner may be resumed on request, without redoing the labels.
     const needsSolution = !indexed && !q.answerText?.trim() && !q.analysisText?.trim() && !row.solution &&
       !meta.review?.saved?.includes(no) && !q.requiresManualCrop &&
-      !row.answerHolds?.some(h => h.reason !== invalidSolutionReason);
+      !row.answerHolds?.some(h => h.reason !== "未收到有效的本问解答");
     if (needsSolution) (progress.review.pendingSolutions ??= []).push(no);
     const plan = () => ({
       tasks: todo,
@@ -228,10 +221,9 @@ async function queue(id: string, external: boolean, client?: string) {
     return [{ no, row, q, text, stamp, tasks: todo, plan, needsSolution }];
   });
   const ready = available.filter(item => item.tasks.length);
-  const solveOnly = available.filter(item => !item.tasks.length && item.needsSolution);
   // Offer fresh work before revisiting an unresolved part.
   ready.sort((a, b) => Number(progress.partial.includes(a.no)) - Number(progress.partial.includes(b.no)));
-  return { id, original, meta, revision, aliases, progress, ready, solveOnly, rows, byNo, order };
+  return { id, original, meta, revision, aliases, progress, ready, rows, byNo, order };
 }
 type Queue = Awaited<ReturnType<typeof queue>>;
 type WorkItem = Queue["ready"][number];
@@ -260,7 +252,6 @@ function record(batch: Queue, item: WorkItem, result: AnnotationValidationResult
 
 async function persist(batch: Queue, active: Reservation, nos: string[]) {
   if (runtime(batch.id)?.active !== active || active.revision !== batch.revision) throw changed();
-  if (active.source === "local" && batch.meta.review) batch.meta.review.shared = false;
   if (batch.meta.review?.proposal) batch.meta.review.proposal.outdated = true;
   const pagesJson=await saveMaterialQuestions(batch.original,batch.meta,"agent",{
     appearances:{none:{...recorded,...(batch.meta.intake?.agentPaper?{}:{questionNo:{in:nos}})}}
@@ -325,118 +316,49 @@ export async function findLocalIntake(id: string, query: string, offset = 0) {
   return findInBatch(await queue(id, false), query, offset);
 }
 
-export async function readIntakeProgress(id: string) {
-  const { progress, revision } = await queue(id, false);
-  return { ...progress, ...intakeActivity(id), revision, batchActive: await inLocalBatch(id) };
-}
-export async function startIntakeWork(
-  id: string,
-  revision: string,
-  hints: ReadingHints,
-  lane?: PaperLane,
-) {
-  if (hints?.coordinator !== true || hints.host) blockProgramIntake();
-  let start = await queue(id, false);
-  if (start.revision !== revision) throw changed();
-  if (await inLocalBatch(id)) throw new ServiceError("本机批次已接收这份材料，不必重复提交。", 409);
-  if (!intakeModelPath())
-    throw new ServiceError("本机未启用 Qwen，请检查 Claude Code 和 oMLX。也可转给已授权的助教。", 409);
-  // Resume agent drafts without turning historical numbered entries into assignments.
-  const freshPdf = (start.original.mimeType === "application/pdf" || start.meta.layoutPending)
-    && !start.meta.intake && !start.meta.review && start.meta.pageRasterAssetIds.length
-    && !start.meta.questions.some(q => q.hasLeakMarkers)
-    && !start.progress.held.some(item => item.reason === "已收题");
-  const layout = start.progress.layout || freshPdf || (start.meta.intake?.agentPaper && (start.ready.length || start.solveOnly.length));
-  if (!layout && !start.ready.length && !start.solveOnly.length)
-    throw new ServiceError("当前题序没有可处理的题目。请核对待补项。", 409);
-  const autonomous = !!layout && !start.meta.pageDraft &&
-    (!start.meta.intake || !!start.meta.intake.agentPaper) && !start.meta.review?.shared &&
-    !start.meta.review?.sequence && !start.meta.review?.proposal && !start.meta.review?.adopted &&
-    !start.meta.review?.saved?.length && !start.meta.intake?.notes && hasIntakeSource(start.meta, start.original.mimeType);
-  if (start.meta.intake?.agentPaper && !autonomous)
-    throw new ServiceError("草稿已由教师接手，请在当前题目中核对，已保存内容不会重拆。",409);
-  // Do not convert an old catalog into a binding assignment or fall back to rule-driven layout.
-  if (start.meta.intake?.agentPaper?.catalog || !autonomous)
-    blockProgramIntake();
-  const active = reserve(id, "local", revision, []);
-  active.locating = !!layout;
-  return async function execute() {
-    const slots = (host.stIntakeSlots ??= new Set<symbol>());
-    const slot = Symbol();
-    try {
-      while (slots.size >= 4 && !active.stopping) {
-        if (runtime(id)?.active !== active) return;
-        active.expires = Date.now() + ttl;
-        await new Promise((resolve) => setTimeout(resolve, 400));
-      }
-      if (active.stopping) return finish(id, active, "已暂停，保留原件。");
-      slots.add(slot);
-      const other = start.meta.review?.companion;
-      const peer = other
-        ? await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: other.id }, select: { pagesJson: true, sha256:true } })
-        : null;
-      const companion = peer ? parseStoredMaterialMeta(peer.pagesJson) : undefined;
-      const check = (phase: string) => {
-        if (runtime(id)?.active !== active || active.stopping) throw changed();
-        active.expires = Date.now() + ttl;
-        active.phase = phase;
-      };
-      const peerRevision = peer ? reviewKey(peer.pagesJson) : undefined;
-      if (peer && peer.sha256!==other?.sha256) throw changed();
-      if(start.meta.intake?.agentPaper && start.meta.intake.agentPaper.peerRevision!==peerRevision) throw changed();
-      const controller=active.controller=new AbortController();
-      const phase=(s:string)=>{
-        check(s);
-        active.expires=Date.now()+30*60_000;
-      };
-      phase("千问自主阅读和组织原卷");
-      const desk=paperDesk(start.meta,companion,peerRevision,start.aliases,async (next,nos)=>{
-        phase(active.phase??"保存单题");
-        if (other) {
-          const row=await prisma.sourceMaterial.findUniqueOrThrow({where:{id:other.id},select:{pagesJson:true}});
-          if (reviewKey(row.pagesJson)!==peerRevision) throw changed();
-        }
-        const saved={...start,meta:next};
-        await persist(saved,active,nos);
-        start=saved;
-      },phase,{...hints, coordinator:true});
-      const timer=setInterval(()=>runtime(id),60_000);
-      try {
-        await runPaperAgent(desk,controller.signal,id,lane);
-      } finally {
-        clearInterval(timer);
-      }
-      const status=desk.status();
-      if (status.archiveNote) return finish(id,active,"仅归档 · "+status.archiveNote);
-      const summary="已收 "+status.received+" 题 · 已完成整理 "+status.delivered+" 题 · 派出 "+status.delegated+" 次单题任务";
-      return finish(id,active,status.complete?summary:summary+"，仍有页面或题目未交齐，可继续录入。");
-    } catch (error) {
-      const cause = error instanceof SyntaxError ? "返回内容不完整"
-        : error instanceof Error && error.name === "ZodError" ? "返回格式待核对"
-        : error instanceof Error && /^[\u3400-\u9fff，。、 ]{1,48}$/u.test(error.message) ? error.message : "需核对原件";
-      return finish(id, active, active.stopping ? "已暂停，原件已保留。"
-        : "Qwen 停在" + (active.phase ?? "拆题或配答案") + "（" + cause + "）。已保留进度，等待继续整理。");
-    } finally {
-      slots.delete(slot);
-      active.locating = false;
-      active.phase = undefined;
-    }
-  };
+function editableSource(meta:Queue["meta"],mimeType:string) {
+  return !meta.pageDraft && !meta.intake?.agentPaper?.catalog && !meta.intake?.notes &&
+    !meta.review?.shared && !meta.review?.sequence && !meta.review?.saved?.length &&
+    !meta.review?.proposal && !meta.review?.adopted && hasIntakeSource(meta,mimeType);
 }
 
-// Same working surface for a teacher-designated host and the local Qwen agent.
-// Access belongs to the connection that supplied these files, not to every
-// client with read access to a shared candidate.
+export async function readIntakeProgress(id: string) {
+  const { progress, revision,meta,original } = await queue(id, false);
+  const grant=grants.get(id);
+  return { ...progress, ...intakeActivity(id), revision,
+    canDelegate:editableSource(meta,original.mimeType)&&!progress.held.some(h=>h.reason==="已收题"),
+    delegatedUntil:grant&&grant.revision===revision&&grant.until>Date.now()?grant.until:undefined };
+}
+
+// A teacher may transfer this one unfinished original to one authenticated
+// host. Never persist the ticket or turn candidate sharing into source access.
+export async function offerIntake(id:string,revision:string) {
+  const {meta,original,revision:current}=await queue(id,false);
+  if(current!==revision || !editableSource(meta,original.mimeType) || runtime(id)?.active)throw changed();
+  const allowed=await prisma.sourceMaterial.findFirst({where:{id,usageScope:"private_teaching",
+    paperIntakeBatches:{none:{}},appearances:{none:recorded}},select:{id:true}});
+  if(!allowed)throw changed();
+  const peer=meta.review?.companion?.id;
+  const peerRow=peer?await prisma.sourceMaterial.findFirst({where:{id:peer,usageScope:"private_teaching",
+    paperIntakeBatches:{none:{}}},select:{pagesJson:true}}):null;
+  if(peer&&!peerRow)throw changed();
+  const ticket=randomUUID();
+  const until=Date.now()+15*60_000;
+  grants.set(id,{claim:ticket,client:"",revision,until,
+    desk:{read:new Set(meta.intake?.agentPaper?.read),keys:new Set(meta.intake?.agentPaper?.sourcePages),
+      peerRevision:peerRow?reviewKey(peerRow.pagesJson):undefined}});
+  return {ticket,until};
+}
+
+// Access belongs to the connection that supplied the files or redeemed the
+// teacher's one-use handoff. Normal search has no access to this grant.
 async function hostDesk(batch: Queue, input: IntakeWorkRequest, client?: string) {
   const { id, meta, revision } = batch;
   const grant = grants.get(id);
   if (!grant?.desk || !canResume(id, client, revision))
     throw new ServiceError("仅可整理本连接用 self 交付的原件。", 403);
-  if (runtime(id)?.active || await inLocalBatch(id)) throw changed();
-  if (meta.pageDraft || meta.intake?.agentPaper?.catalog || meta.intake?.notes ||
-    meta.review?.shared || meta.review?.sequence || meta.review?.saved?.length ||
-    meta.review?.proposal || meta.review?.adopted || !hasIntakeSource(meta,batch.original.mimeType))
-    throw changed();
+  if (runtime(id)?.active) throw changed();
+  if (!editableSource(meta,batch.original.mimeType)) throw changed();
   const tool = input.tool ?? "help";
   const params = input.params ?? {};
   const editing = tool === "draft" || tool === "deliver" || (tool === "review" && ("expected" in params || "archiveNote" in params || "groups" in params));
@@ -453,20 +375,34 @@ async function hostDesk(batch: Queue, input: IntakeWorkRequest, client?: string)
           const row = await prisma.sourceMaterial.findUnique({where:{id:peerId},select:{pagesJson:true}});
           if (!row || reviewKey(row.pagesJson) !== peerRevision) throw changed();
         }
+        if(grants.get(id)!==grant||!canResume(id,client,batch.revision))throw changed();
         batch.meta = next;
         await persist(batch,active,nos);
-      }, () => {}, {coordinator:true, host:grant.desk});
+      }, () => {}, {
+        coordinator:true, host:grant.desk,
+        rereadWord: () => originalWordParagraphs(id,revision),
+      });
     const info = () => {
       const result = desk.status();
-      return {materialId:id, revision:batch.revision, ...result, formalWrites:0,
+      return {materialId:id, materialRevision:batch.revision, revision:batch.revision, ...result, formalWrites:0,
+        ...(tool==="deliver"||tool==="review"?{coverage:intakeCoverage(batch.meta)}:{}),
         savedQuestions:result.received, usage:result.received
           ? "received 为本卷已保存题数，delivered 为已交回整理结果数。formalWrites 仅指教师确认收录数。已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。"
           : "尚未保存题目，收到原件不等于已录题。"};
     };
     if (tool === "help") return {...info(), assignment:desk.assignment,
       tools:desk.tools,
-      next:"按需阅读原件，自定结构及卷内唯一标识。更新时传回最新 revision，draft 修订另传题目版本。"};
+      next:"按需阅读原件，自定结构及卷内唯一标识。写入时把 materialRevision 放在外层 revision。修改已有题时，把 questionRevision 放在 params.revision。"};
     const response = await desk.call(tool,params);
+    if(grants.get(id)!==grant || !canResume(id,client,batch.revision))throw changed();
+    if(!editing){
+      const latest=await prisma.sourceMaterial.findUnique({where:{id},select:{pagesJson:true}});
+      if(!latest||reviewKey(latest.pagesJson)!==batch.revision)throw changed();
+    }
+    if(peerId){
+      const latest=await prisma.sourceMaterial.findUnique({where:{id:peerId},select:{pagesJson:true}});
+      if(!latest||reviewKey(latest.pagesJson)!==peerRevision)throw changed();
+    }
     return {...info(), ...response};
   } finally {
     finish(id,active,"助教自主录卷，原件和草稿已保留。");
@@ -474,13 +410,20 @@ async function hostDesk(batch: Queue, input: IntakeWorkRequest, client?: string)
 }
 
 
-export type IntakeContext = { batch?:boolean; client?: string; schedule?: (work: () => Promise<void>) => void };
+export type IntakeContext = { client?: string };
 export async function workQuestionIntake(input: IntakeWorkRequest, context: IntakeContext = {}) {
   const { materialId: id, action, results, ticket } = input;
+  if (action==="desk" && ticket) {
+    const entry=grants.get(id);
+    if(!entry||entry.claim!==ticket||!context.client||entry.until<=Date.now())throw changed();
+    delete entry.claim;
+    entry.client=context.client;
+    entry.until=Date.now()+12*60*60_000;
+  }
   if (action === "suggest") {
     if (!input.target || input.target.materialId !== id || !input.suggestion)
       throw new ServiceError("请提供同一卷的核对位置和修正建议", 400);
-    if (runtime(id)?.active || (await inLocalBatch(id))) throw changed();
+    if (runtime(id)?.active) throw changed();
     return suggestSharedTask(input.target, input.suggestion);
   }
   if (action==="find" && canReadBank() && input.query?.trim() && (!context.client || grants.get(id)?.client!==context.client))
@@ -492,32 +435,19 @@ export async function workQuestionIntake(input: IntakeWorkRequest, context: Inta
   if (current?.source === "agent" && current.revision !== revision)
     finish(id, current, "材料有改动，请重新领取。");
   const active = runtime(id)?.active;
-  const localBatch = await inLocalBatch(id);
   const status = () => ({
     ...progress,
     running: intakeActivity(id).running,
-    busy: localBatch || !!runtime(id)?.active,
+    busy: !!runtime(id)?.active,
     notice: intakeActivity(id).message,
     usage: "formalWrites 只计教师确认收录。已保存的题可检索、进篮、组卷。使用时核验，无需先逐题审批。定稿由教师确认。",
     formalWrites: 0,
   });
   if (action === "status") return status();
   if (action === "find") return findInBatch(batch, input.query ?? "", input.offset, input.limit);
-  if (action === "local" || action === "pause") {
-    if (!canResume(id, context.client, revision))
-      throw new ServiceError("仅可为本连接刚交付的材料启动或暂停本机处理。其他共享材料请领取后交回。", 403);
-    if (action === "pause") {
-      pauseIntakeWork(id);
-      return status();
-    }
-    if (!context.schedule) throw new ServiceError("当前宿主不支持本机任务", 409);
-    if (!active && (ready.length || batch.solveOnly.length || progress.layout))
-      context.schedule(await startIntakeWork(id, revision, {coordinator:true,batch:context.batch}));
-    return status();
-  }
   if (action === "take") {
-    if (progress.layout) return { ...status(), notice: "请用 desk 读取原件，教师指定千问时才用 local。" };
-    if (active || localBatch || !ready.length) return status();
+    if (progress.layout) return { ...status(), notice: "请用 desk 读取原件，由受托助教自主整理。" };
+    if (active || !ready.length) return status();
     const items = ready.slice(0, Math.min(5, input.limit ?? 3));
     const shared = reserve(
       id,

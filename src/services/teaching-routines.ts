@@ -19,7 +19,7 @@ export const routines = {
   tutor:{name:"个辅接班",skills:["yeerba-tutoring"],
     aim:"沿用上次交接和实际发出的作业。找出拿掉提示后最先卡住的一步，选一个小变化复测，再调今天的讲练。只问个人时按 studentId 查，不展开全班。"},
   research:{name:"阶段教研",skills:["st-research"],
-    aim:"围绕老师要做的决定，用 student_track_research 先看范围、年份和分母。按设问比较考法与学生表现，指出变化、反例、复习顺序和可复测的问题。按需再做交互报告。"},
+    aim:"围绕老师要做的决定，先看 research_exams 的真卷与考法分布，按需用 get_teaching_outline 查证课纲与教材，student_track_research 看学情及分母。按设问比较考法与学生表现，指出变化、反例、复习顺序和可复测的问题。按需再做交互报告。"},
 } as const;
 
 // The caller chooses a topic, never a file path.

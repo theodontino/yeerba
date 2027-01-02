@@ -9,21 +9,21 @@ const formats={pdf:"application/pdf",docx:"application/vnd.openxmlformats-office
 const batchSkill = async () => (await readFile(new URL("../skills/yeerba-batch-intake/SKILL.md",import.meta.url),"utf8")).replace(/^---[\s\S]*?---\s*/, "");
 export const intakeTool={
   name:"student_track_intake",
-  description:"已存题可直接进篮和组卷，使用时核验。formalWrites 为零不代表未存题。找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，canPreview 时带 tool=preview 获取当前单题图，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理，教师指定千问用 mode=qwen。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。教师报告用 sheet_report + batchId + 单份 PDF paths + params（expectedRevision、reviewRevision、recap）。",
+  description:"已存题可直接进篮和组卷，使用时核验。formalWrites 为零不代表未存题。找题用 find + query，可带 materialId 限定单卷。inspect 原样传回 target，canPreview 时用 tool=preview 核对题面图，按 previewIndex 对位。canPreviewAnswer 时另用 answer_preview 取解析图，推荐到试题篮用 paper_draft.recommend。空白试卷用 import，默认 self 自主整理。批量先读 guide。已作答扫描件只走 sheets + batchId + paths。教师报告用 sheet_report + batchId + 单份 PDF paths + params（expectedRevision、reviewRevision、recap）。",
   inputSchema:{type:"object",additionalProperties:false,required:["action"],properties:{
     batchId:{type:"string",description:"已共享的收卷批次 ID。先用 grade_papers list 查看。"},
-    action:{type:"string",enum:["guide","inbox","sheets","sheet_report","import","status","take","submit","release","local","pause","find","inspect","suggest","desk"]},
+    action:{type:"string",enum:["guide","inbox","sheets","sheet_report","import","status","take","submit","release","find","inspect","suggest","desk"]},
     suggestion:{type:"object",additionalProperties:false,required:["field","reason","proposedText"],description:"教师明确委托时，suggest 连同 target 提交待核意见，原题和答案不变。",properties:{
       field:{type:"string",enum:["stem","answer","diagram","tag"]},reason:{type:"string",minLength:1,maxLength:500},proposedText:{type:"string",minLength:1,maxLength:3000}
     }},
     paths:{type:"array",minItems:1,maxItems:100,items:{type:"string"},description:"授权文件、文件夹（仅当前层）或 inbox 交接目录中的相对路径，最多 100 份"},
     answer:{type:"string",description:"指定一份 PDF 原卷单独对应的解析卷"},
-    mode:{type:"string",enum:["qwen","agent","self"],description:"self 用 desk 的 help 获取原件工具，qwen 委托本机千问。用 status 查进度。"},
+    mode:{type:"string",enum:["self"],description:"self 用 desk 的 help 获取原件工具。用 status 查进度。"},
     batch:{type:"boolean",description:"多卷分次提交时传 true；三套起自动提示批量 Skill。"},
-    tool:{type:"string",enum:["help","paper","key","draft","preview","review","deliver"]},
-    params:{type:"object",description:"按 desk 的 help 返回的参数操作。review 可交 expected 和 groups，组内用 no、uses、dependsOn 表达顺序、材料和前问。保存时传最新 revision。"},materialId:{type:"string"},ticket:{type:"string"},
+    tool:{type:"string",enum:["help","paper","key","draft","preview","proof","answer_preview","review","deliver"]},
+    params:{type:"object",description:"按 desk 的 help 返回的参数操作。proof 查看已保存的学生校样。review 可交 expected 和 groups，组内用 no、uses、dependsOn 表达顺序、材料和前问。保存时外层 revision 填 materialRevision。改题时 params.revision 填 questionRevision。"},materialId:{type:"string"},ticket:{type:"string"},
     query:{type:"string",description:"find 按小问找原题。空格同时满足，| 表示同组任选，? 优先，- 排除。例如：陌生氧还 离子方程式 ?酸性 -电极。未知学情请另核对。"},offset:{type:"integer",minimum:0},
-    revision:{type:"string",description:"跨卷 find 翻页带上首次结果的 revision"},
+    revision:{type:"string",description:"desk 写入填 materialRevision。跨卷 find 翻页带上首次结果的 revision"},
     target:{type:"object",additionalProperties:false,required:["materialId","revision","no","part","ref"],description:"inspect 传回命中项的完整 target",properties:{
       origin:{type:"string",enum:["bank","inbox"]},recordId:{type:"string"},materialId:{type:"string"},revision:{type:"string"},no:{type:"string"},part:{type:"string"},ref:{type:"string"}
     }},
@@ -91,7 +91,7 @@ export async function handleIntake(args,request){
   }
   if(args.action==="inbox")return {ok:true,data:{directory:await deliveryFolder(),instruction:"请宿主自行放入本次用户指定的材料副本，勿复制无关资料。用 import 传相对文件名或目录名。"}};
   if(args.action==="inspect"){
-    if(!args.target||Object.keys(args).some(k=>!["action","target","tool"].includes(k))||(args.tool&&!["preview","review"].includes(args.tool)))throw new Error("核对时请原样传回一条命中的 target");
+    if(!args.target||Object.keys(args).some(k=>!["action","target","tool"].includes(k))||(args.tool&&!["preview","answer_preview","review"].includes(args.tool)))throw new Error("核对时请原样传回一条命中的 target");
     return request("POST",{operation:"get_question_collection",target:args.target,tool:args.tool});
   }
   if(args.action==="suggest"){
@@ -118,8 +118,8 @@ export async function handleIntake(args,request){
     return request("POST",{...args,operation:"work_question_intake"});
   }
   const mode=args.mode??"self";
-  if(mode==="local"||mode==="basic") throw new Error("此模式已移除，请用 self 或 qwen。");
-  if(!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100||!["agent","qwen","self"].includes(mode))throw error();
+  if(mode!=="self")throw new Error("请用 self 自主整理原卷。");
+  if(!Array.isArray(args.paths)||!args.paths.length||args.paths.length>100)throw error();
   const files=new Set(),receipts=[];
   for(const [i,value] of args.paths.entries()){
     try{
@@ -144,7 +144,7 @@ export async function handleIntake(args,request){
       const form=new FormData();
       form.set("file",await read(f));
       if(args.answer)form.set("answer",await read(args.answer));
-      form.set("mode",mode==="agent"?"qwen":mode);
+      form.set("mode",mode);
       if(batch)form.set("batch","1");
       const reply=await request("POST",form,300000);
       receipts.push({filename,answer:args.answer?path.basename(args.answer):undefined,
@@ -152,5 +152,5 @@ export async function handleIntake(args,request){
     }catch{receipts.push({filename,state:"check_status",notice:"文件或连接异常。请检查来源材料，已完成部分保留。"})}
   }
   latest=receipts.filter(r=>r.materialId&&r.state!=="duplicate").map(({filename,materialId,reviewPath})=>({filename,materialId,reviewPath}));
-  return {ok:receipts.some(r=>!!r.materialId),data:{receipts,formalWrites:0,...(batch?{skill:"yeerba-batch-intake",guide}:{}),next:"self 用 desk 查工具并自主交稿。千问用 status 查进度。已收文件不用再传。"}};
+  return {ok:receipts.some(r=>!!r.materialId),data:{receipts,formalWrites:0,...(batch?{skill:"yeerba-batch-intake",guide}:{}),next:"self 用 desk 查工具并自主交稿。用 status 查进度。已收文件不用再传。"}};
 }

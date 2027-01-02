@@ -51,7 +51,6 @@ export async function PATCH(
       statusEffectiveAt: result.transition.enrollment.statusEffectiveAt,
     });
   } catch (error) {
-    console.error("PATCH /api/students/[id]/enrollment", error);
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     const failure = safeApiError(error, "转班失败", "api.student_enrollment");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });

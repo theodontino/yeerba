@@ -397,6 +397,10 @@ test("group task advances a ready class and later scans only the unfinished clas
   const storageKey = `student-track:feedback-task-draft:v2:group:${encodeURIComponent(TEST_FIXTURE.semester.id)}:${encodeURIComponent(TEST_FIXTURE.groupLesson.id)}`;
   const activePointerKey = `student-track:feedback-task-draft:v2:active:${encodeURIComponent(TEST_FIXTURE.semester.id)}:${encodeURIComponent(TEST_FIXTURE.class.id)}:${encodeURIComponent(TEST_FIXTURE.sessions[1].code)}`;
   await page.addInitScript(({ key, pointerKey, value }) => {
+    // Seeding a second time on reload would overwrite the real follow-up draft.
+    const marker=key+":fixture-seeded";
+    if(sessionStorage.getItem(marker))return;
+    sessionStorage.setItem(marker,"1");
     sessionStorage.setItem(key, value);
     sessionStorage.setItem(pointerKey, key);
   }, { key: storageKey, pointerKey: activePointerKey, value: JSON.stringify(draft) });
@@ -558,6 +562,10 @@ test("group task advances a ready class and later scans only the unfinished clas
   await expect(page.getByRole("button", { name: "复制反馈任务" })).toBeVisible();
   batchStatus = "completed";
   await page.reload();
+  const continued=await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)??"null"),storageKey);
+  expect(continued?.plannedSessionCodes).toEqual([TEST_FIXTURE.sessions[1].code]);
+  expect(continued.entries.filter((e:{selected:boolean})=>e.selected).map((e:{sessionCode:string})=>e.sessionCode))
+    .toEqual([TEST_FIXTURE.groupSession.code]);
   await page.getByRole("button", { name: /复核 助教交稿、核对与批准/ }).click();
 
   await expect(page.getByRole("button", { name: "继续处理 1 个未完成班" })).toBeVisible();

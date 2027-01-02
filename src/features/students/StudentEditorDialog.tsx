@@ -42,6 +42,11 @@ export function StudentEditorDialog({ workspace }: { workspace: Workspace }) {
           <div className="student-editor-form__presets">{PRESET_TAGS.filter((tag) => !workspace.form.labelNames.includes(tag)).map((tag) => <button key={tag} type="button" onClick={() => workspace.addLabel(tag)}>{tag}</button>)}</div>
           {workspace.form.labelNames.length > 0 && <div className="student-editor-form__labels">{workspace.form.labelNames.map((label) => <span key={label}>{label}<button type="button" aria-label={`移除${label}`} onClick={() => workspace.removeLabel(label)}>×</button></span>)}</div>}
         </FormField>
+        {workspace.editingStudent && <details>
+          <summary>误建档案处理</summary>
+          <p>停课或退班请在本学期设为非活跃。仅误建的空档案可以永久删除。</p>
+          <Button type="button" variant="secondary" disabled={workspace.submitting} onClick={workspace.reviewRemoval}>查看全部学期的影响</Button>
+        </details>}
         <div className="student-editor-form__actions"><Button type="button" variant="secondary" onClick={workspace.closeStudentDialog} disabled={workspace.submitting}>取消</Button><Button type="submit" disabled={workspace.submitting}>{workspace.submitting ? "保存中…" : "保存"}</Button></div>
       </form>
     </Dialog>

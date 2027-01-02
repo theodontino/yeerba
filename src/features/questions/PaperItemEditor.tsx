@@ -1,30 +1,12 @@
 "use client";
 
+import {selectPromptParts} from "@/lib/question-bank/prompt-outline";
 import {useState} from "react";
 import {ArrowDown,ArrowUp,Check,Copy,CopyPlus,FilePlus2,Scissors,Trash2} from "lucide-react";
-import {itemRefs,type DraftItem,type DraftView,paperKinds} from "@/lib/contracts/editable-paper";
-import {QuestionAssetImage,QuestionText} from "./QuestionContent";
+import {draftPrompt,itemRefs,type DraftItem,type DraftView,paperKinds} from "@/lib/contracts/editable-paper";
+import { privateItemText } from "@/lib/question-bank/prompt-safety";
+import { TextBlock } from "./QuestionContent";
 import css from "./PaperEditor.module.css";
-
-const low="₀₁₂₃₄₅₆₇₈₉₊₋",high="⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻";
-function formula(text:string){
-  if(text.includes("|"))return <QuestionText text={text} part="stem"/>;
-  return <span style={{whiteSpace:"pre-wrap"}}>{text.split(/([₀-₉₊₋]+|[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+)/g).map((s,i)=>{
-    if(i%2===0)return s;
-    const down=low.includes(s[0]);
-    const t=[...s].map(x=>"0123456789+−"[(down?low:high).indexOf(x)]).join("");
-    return down?<sub key={i}>{t}</sub>:<sup key={i}>{t}</sup>;
-  })}</span>;
-}
-export function TextBlock({text,allowed=[],refs}:{text:string;allowed?:string[];refs?:string[]}){
-  return <>{text.split(/!\[[^\]]*\]\(([^)\s]+)\)/g).map((s,n)=>{
-    if(n%2===0)return s?<span key={n}>{formula(s)}</span>:null;
-    const id=refs ? allowed[refs.indexOf(s)] : allowed.includes(s) ? s : undefined;
-    return id && id!=="missing" && id!=="original" && (!refs || (refs.length===allowed.length && !allowed.includes("missing")))
-      ? <QuestionAssetImage key={n} id={id} alt="题目配图"/>
-      : <small key={n}>〔配图待核〕</small>;
-  })}</>;
-}
 
 const numberPattern=/(?:^|\n)\s*[(（](\d{1,2})[)）]/g;
 function splitParts(text:string){
@@ -36,30 +18,29 @@ function extract(text:string,nos:string[],renumber:boolean){
   return parts.filter(p=>nos.includes(p.no)).map((p,n)=>"（"+(renumber?n+1:p.no)+"）"+p.text).join("\n");
 }
 
-export function PaperBlock({item,position,student,sources,printSource=true}:{item:DraftItem;position:number;student:boolean;sources:DraftView["sources"];printSource?:boolean}){
+export function PaperBlock({item,previous,position,student,sources,printSource=true,approved=false}:{approved?:boolean;item:DraftItem;previous?:DraftItem;position:number;student:boolean;sources:DraftView["sources"];printSource?:boolean}){
+  if(student && privateItemText(item))
+    return <p role="alert">第 {position} 题题面疑有答案或个人信息，请返回教师版修订。</p>;
   const refs=itemRefs(item).map(s=>sources[s.versionId]).filter(Boolean);
   const prompt=refs.flatMap(s=>s.images);
   const answers=prompt.concat(refs.flatMap(s=>s.answerImages));
   const text=(value:string,teacher=false)=><TextBlock text={value} allowed={teacher?answers:prompt}/>;
-  const stem=item.stem.replace(/^\s*\d{1,3}\s*[．.、]\s*/,"");
+  const {stem, options}=draftPrompt(item,sources,previous);
   return <div className="question-container">
     <div className="question-block">
       <div className="question-title-container">
         <strong className="question-num">{position}.</strong>
         <strong>{item.title}</strong>
         {!student&&<span className="question-type">{paperKinds[item.kind]}</span>}
-        <span className={css.score}>{item.points} 分 {item.partPoints.length>0&&"（"+item.partPoints.join(" + ")+"）"}</span>
+        <span className={css.score}>{item.provisionalPoints&&!approved?"暂定 ":""}{item.points} 分 {item.partPoints.length>0&&"（"+item.partPoints.join(" + ")+"）"}</span>
       </div>
       {!student&&item.topNote&&<div className={css.memo}>教法备注　{text(item.topNote,true)}</div>}
       <div className="stem-container"><div className="stem-item">
         <div className="stem-info">{text(stem)}</div>
         <div className="options-img-container"><div className="options-container">
-          {item.options.map((opt,n)=>{
-            const parsed=opt.match(/^\s*([A-Z])[.．、)]\s*([\s\S]*)$/);
-            const key=parsed?.[1]||String.fromCharCode(65+n);
-            if(parsed&&new RegExp("(^|\\n)\\s*"+key+"[.．、)]").test(stem))return null;
+          {options.map(({key,text:value},n)=>{
             return <div className={"option-item options-item "+(["","one","two","three","four"][item.columns])} key={n}>
-              <span className="option-title">{key}.</span><div className="option-info">{text(parsed?.[2]??opt)}</div></div>;
+              {key && <span className="option-title">{key}.</span>}<div className="option-info">{text(value)}</div></div>;
           })}
         </div></div>
       </div></div>
@@ -88,7 +69,9 @@ export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial
   const [item,set]=useState({...initial,...(adapt&&(initial.sources.length||initial.candidateRef)?{kind:"adapted" as const}:{})});
   const patch=(changes:Partial<DraftItem>)=>set(old=>({...old,...changes}));
   const source=itemRefs(item)[0],original=source&&sources[source.versionId];
-  const {intro,parts}=splitParts(original?.stem??"");
+  const {intro,parts:oldParts}=splitParts(original?.stem??"");
+  const declared=original?.outline?selectPromptParts(original).asks:[];
+  const parts=declared.length?declared.map(a=>({no:a.part,text:a.text})):oldParts;
   const [selected,choose]=useState<string[]>([]);
   const [renumber,renum]=useState(true);
   const [help,message]=useState("");
@@ -107,10 +90,19 @@ export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial
   function pick(){
     if(!original||!selected.length||!source)return;
     const nos=parts.filter(p=>selected.includes(p.no)).map(p=>p.no);
+    if(declared.length){
+      const result=selectPromptParts(original,nos);
+      const part=nos.join("、");
+      patch({kind:"excerpt",...(item.candidateRef?{candidatePart:part}:{sources:[{...source,part}]}),
+        stem:result.stem,options:[],answer:"",analysis:"",partPoints:[],points:1,provisionalPoints:true});
+      updatePoints("");
+      message(result.incomplete?"材料引用不齐，已保留整题，请核对需要的部分。":"已保留相关材料和前问，沿用原编号。请核对分值并补充本问答案。");
+      return;
+    }
     const answer=extract(original.answer,nos,renumber),analysis=extract(original.analysis,nos,renumber);
     const part=nos.map(i=>"（"+i+"）").join("");
     patch({kind:"excerpt",...(item.candidateRef?{candidatePart:part}:{sources:[{...source,part}]}),
-      stem:[intro.trim(),extract(original.stem,nos,renumber)].filter(Boolean).join("\n"),options:[],answer,analysis,partPoints:[]});
+      stem:[intro.trim(),extract(original.stem,nos,renumber)].filter(Boolean).join("\n"),options:[],answer,analysis,partPoints:[],points:1,provisionalPoints:true});
     updatePoints("");
     message("已保留共用题干和所选小问。请核对图文、分值和答案，没有明确分问的解析已留空。");
   }
@@ -121,6 +113,7 @@ export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial
     const changed=["stem","answer","analysis","options"].some(k=>JSON.stringify(item[k as keyof DraftItem])!==JSON.stringify(initial[k as keyof DraftItem]));
     const kind=item.kind==="bank"&&(changed||insertAfter)?"adapted":item.kind;
     onApply({...item,kind,options:item.options.filter(x=>x.trim()),partPoints:list,
+      provisionalPoints:list.length?undefined:item.provisionalPoints,
       points:list.length?list.reduce((a,b)=>a+b,0):item.points},insertAfter);
   }
   return <div className={css.edit} onFocus={e=>{if(e.target instanceof HTMLTextAreaElement)select(e.target)}}>
@@ -128,12 +121,13 @@ export function PaperItemEditor({initial,sources,adapt,onApply,onClose}:{initial
     <div className={css.formRow}>
       <label>分组<input placeholder="如 基础检测" value={item.section} onChange={e=>patch({section:e.target.value})}/></label>
       <label>题名<input value={item.title} onChange={e=>patch({title:e.target.value})}/></label>
-      <label>分值<input type="number" min="0" max="1000" step=".5" disabled={!!points.trim()} value={item.points} onChange={e=>patch({points:Number(e.target.value)})}/></label>
+      <label>分值<input type="number" min="0" max="1000" step=".5" disabled={!!points.trim()} value={item.points} onChange={e=>patch({points:Number(e.target.value),provisionalPoints:undefined})}/></label>
+      {item.provisionalPoints&&!points.trim()&&<button type="button" onClick={()=>patch({provisionalPoints:undefined})}>采用暂定的 {item.points} 分</button>}
       <label>各问分值<input placeholder="如 1、2" value={points} onChange={e=>updatePoints(e.target.value)}/></label>
     </div>
     {original&&parts.length>0&&<details><summary><Scissors size={14}/> 选取小问 · {parts.length} 问</summary>
-      {parts.map(p=><label className={css.pick} key={p.no}><input type="checkbox" checked={selected.includes(p.no)} onChange={e=>choose(e.target.checked?[...selected,p.no]:selected.filter(n=>n!==p.no))}/><span>（{p.no}）{p.text.slice(0,112)}</span></label>)}
-      <div className={css.row}><label><input type="checkbox" checked={renumber} onChange={e=>renum(e.target.checked)}/> 重新编号</label><button disabled={!selected.length} onClick={pick}>保留选中的小问</button></div>
+      {parts.map(p=><label className={css.pick} key={p.no}><input type="checkbox" checked={selected.includes(p.no)} onChange={e=>choose(e.target.checked?[...selected,p.no]:selected.filter(n=>n!==p.no))}/><span>{declared.length?p.no+" · ":"（"+p.no+"）"}{p.text.slice(0,112)}</span></label>)}
+      <div className={css.row}>{declared.length?<small>保留原编号、所需材料与前问</small>:<label><input type="checkbox" checked={renumber} onChange={e=>renum(e.target.checked)}/> 重新编号</label>}<button disabled={!selected.length} onClick={pick}>保留选中的小问</button></div>
     </details>}
     <div className={css.inlineBar} onMouseDown={e=>e.preventDefault()}>
       <button onClick={()=>insert("",false)}>下标 x₂</button><button onClick={()=>insert("",true)}>上标 x²</button>

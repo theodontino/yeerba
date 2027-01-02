@@ -1,3 +1,4 @@
+import { verifyPinnedLessonActivities } from "../pinned-questions";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { ServiceError } from "@/services/service-error";
@@ -48,7 +49,6 @@ export async function freezeDecision(db:DB,raw:unknown) {
     const plan=JSON.parse(saved.snapshot).lesson;
     if(!plan?.activities?.length||canonicalSha256(plan.teachingPolicy??null)!==canonicalSha256(await currentPolicy(db,classId,session.date)))
       throw new ServiceError("请按现行政策重新预演并保存教案",409);
-    const {verifyPinnedLessonActivities}=await import("../lesson-plan-service");
     const check=await verifyPinnedLessonActivities(plan.activities,{...plan.brief,
       excludedKnowledgeTags:[...(plan.brief.excludedKnowledgeTags??[]),...(plan.teachingPolicy?.excluded??[])]},db);
     if(check.slotConflicts.length)throw new ServiceError("题目版本、政策限制或先备条件已变化，请重新预演",409);

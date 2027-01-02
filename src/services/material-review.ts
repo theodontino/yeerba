@@ -1,5 +1,7 @@
 import {readMaterialMeta, recorded, saveMaterialQuestions} from "./source-questions";
-import {membership,groupIssue} from "@/lib/question-bank/question-groups";
+import { bindDraftFigures } from "./paper-figures";
+import { imageRefs } from "@/lib/question-bank/paper-images";
+import {membership,memberships,groupIssue} from "@/lib/question-bank/question-groups";
 import { answerNumbers } from "@/lib/question-bank/intake-analysis";
 import { createHash } from "node:crypto";
 import { inspectSharedTask, searchSharedTasks, reviewKey } from "./shared-candidate-search";
@@ -7,6 +9,7 @@ export {reviewKey} from "./shared-candidate-search";
 import { prisma } from "@/lib/prisma";
 import { collectionOp, reviewAction, selectionOp } from "@/lib/contracts/material-review";
 import { detectStudentAnswerLeakMarkers } from "@/lib/question-bank/paper-parser";
+import { readWordText } from "@/lib/question-bank/word-pages";
 import { readQuestionAsset } from "./question-asset-storage";
 import {
   hasIntakeSource,
@@ -22,6 +25,33 @@ async function load(id: string) {
   if (!row) throw new ServiceError("未找到来源材料", 404);
   return row;
 }
+// Re-read the archived document on explicit local request. Native paragraph
+// numbers belong to this view, never to a PDF produced by a different renderer.
+export async function originalWordParagraphs(id: string, revision: string | null) {
+  const row = await load(id);
+  if (reviewKey(row.pagesJson) !== revision) throw stale();
+  if (row.mimeType !== "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      row.usageScope !== "private_teaching" || await prisma.paperIntakeBatch.count({where:{sourceMaterialId:id}}))
+    throw new ServiceError("仅可查看本人教学原卷的 Word 段落。",403);
+  const {buffer} = await readQuestionAsset(row.fileAssetId);
+  if (createHash("sha256").update(buffer).digest("hex") !== row.sha256)
+    throw new ServiceError("原件校验失败，请核对文件",409);
+  const doc = await readWordText(buffer);
+  const existing = parseStoredMaterialMeta(row.pagesJson).embeddedImageAssetMap;
+  const ids = Object.values(existing);
+  const assets = await prisma.questionAsset.findMany({where:{id:{in:ids},assetKind:"diagram_crop"},
+    select:{id:true,sha256:true}});
+  const byHash = new Map(assets.map(a=>[a.sha256,a.id]));
+  // A newer reader may number the same DOCX pictures differently. When
+  // copying a paragraph to an older draft use only a verified source alias.
+  const stored = new Map(Object.entries(existing).filter(([k])=>/^docx-img-\d+$/.test(k)).map(([k,id])=>[id,k]));
+  const images = doc.embeddedImages.map(a=>{
+    const id=byHash.get(createHash("sha256").update(a.buffer).digest("hex")) ?? "missing";
+    return {ref:a.key,id,storedRef:stored.get(id)};
+  });
+  return { lines:doc.lines.map(l=>l.text), images, unsupported:doc.unsupportedMedia.length };
+}
+
 const clean = (s: string) => s.normalize("NFC").replace(/\s+/g, "");
 const titleKey = (title: string) =>
   clean(title)
@@ -91,7 +121,7 @@ export async function updateReview(id: string, raw: unknown) {
     const paired = parseStoredMaterialMeta(peer.pagesJson);
     if (peer.mimeType !== "application/pdf" || paired.review?.saved?.length || paired.review?.companion)
       throw new ServiceError("请选择未经修改的配套 PDF", 409);
-    // Register the user's choice only. Qwen matches the printed answers later.
+    // Register the user's choice only. The assistant matches the printed answers later.
     original.review = { ...original.review, companion: {
       id: peer.id, title: peer.title, sha256: peer.sha256, fileAssetId: peer.fileAssetId,
     } };
@@ -133,21 +163,23 @@ export async function updateReview(id: string, raw: unknown) {
     });
     if (new Set(input.items.map((i) => i.questionNo)).size !== input.items.length)
       throw new ServiceError("同一题不能重复提交", 400);
-    for (const { focus, materials, ...item } of input.items) {
+    for (const { focus, materials, figures, ...item } of input.items) {
       const q = meta.questions.find((q) => q.questionNo === item.questionNo);
       if (!q || taken.some((t) => t.questionNo === item.questionNo)) throw stale();
       const member=membership(meta.groups,item.questionNo);
       if(member && item.sharedStemText!==undefined && item.sharedStemText!==q.sharedStemText)
         throw new ServiceError("请在题组材料中更正共享内容",409);
       if(materials?.length){
-        const group=meta.groups?.find(g=>g.id===member?.id);
-        if(!group||!member)throw stale();
+        const all=memberships(meta.groups,item.questionNo);
         for(const c of materials){
-          const part=group.context.find(p=>p.id===c.id&&member.uses.includes(p.id));
+          const selected=all.find(g=>g.id===(c.groupId??member?.id));
+          const group=meta.groups?.find(g=>g.id===selected?.id);
+          if(!group||!selected)throw stale();
+          const part=group.context.find(p=>p.id===c.id&&selected.uses.includes(p.id));
           if(!part)throw stale();
           if(part.text!==c.text)part.text=c.text;
         }
-        const issue=groupIssue([group],meta.intake?.agentPaper?.expected??nos);
+        const issue=groupIssue(meta.groups??[],meta.intake?.agentPaper?.expected??nos);
         if(issue)throw new ServiceError(issue,400);
       }
       if (
@@ -158,6 +190,7 @@ export async function updateReview(id: string, raw: unknown) {
         ).length
       )
         throw new ServiceError("候选含学生信息，请先移除", 400);
+      const prior = structuredClone(q);
       const contentChanged =
         item.stemText !== q.stemText ||
         item.analysisText !== q.analysisText ||
@@ -178,6 +211,32 @@ export async function updateReview(id: string, raw: unknown) {
         reviewRequired: true,
         analysisStatus: item.answerText && item.analysisText ? "complete" : "pending_supplement",
       });
+      if(q.outline){
+        // A note/answer edit keeps all anchors. Never keep an old map against
+        // a rewritten stem or silently attach choice notes to reordered options.
+        if(q.stemText!==prior.stemText)delete q.outline;
+        else if(JSON.stringify(q.options)!==JSON.stringify(prior.options))q.outline={spans:q.outline.spans};
+      }
+      if (contentChanged || figures?.length || q.figureRegions) {
+        const used = new Set(imageRefs([q.sharedStemText,q.stemText,...q.options].join("\n")));
+        const previous = new Set(imageRefs([prior.sharedStemText,prior.stemText,...prior.options].join("\n")));
+        // Removing an obsolete marker also removes its "missing" slot. Retain
+        // unplaced legacy diagrams unless the teacher edited their reference.
+        const kept = q.diagramRefs.filter(key=>used.has(key) || !previous.has(key) && !prior.figureRegions?.[key]);
+        const word = [...used].filter(key=>/^docx-(?:img-\d+|missing(?:-.+)?)$/.test(key));
+        q.diagramRefs = [...new Set([...kept,...word])];
+        if (q.figureRegions) {
+          q.figureRegions = Object.fromEntries(Object.entries(q.figureRegions).filter(([key])=>used.has(key)));
+        }
+        if (figures?.length) {
+          if (q.hasLeakMarkers || q.requiresManualCrop || row.usageScope !== "private_teaching" ||
+              await prisma.paperIntakeBatch.count({where:{sourceMaterialId:id}}))
+            throw new ServiceError("请先核对原件、题面范围和答案边界。",409);
+          Object.assign(meta.embeddedImageAssetMap, await bindDraftFigures(
+            meta,q,figures,prior,meta.intake?.agentPaper?.answerStart));
+        }
+        q.visualCount = q.diagramRefs.length || (prior.visualCount ? 1 : 0);
+      }
       if (focus !== undefined) review.focus = { ...review.focus, [item.questionNo]: focus };
       review.lastEdited = item.questionNo;
       saved.add(item.questionNo);

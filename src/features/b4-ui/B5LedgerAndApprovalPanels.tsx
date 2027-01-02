@@ -1,23 +1,16 @@
 "use client";
+import type {PostAction, Pending, EvaluationRuleOption} from "./approval-types";
 
 import { OperationHistory } from "./OperationHistory";
 import { B5BusinessPanels } from "./B5BusinessPanels";
 
-import { B5ConfirmedEvidencePanel, type ConfirmedEvidenceData, type EvaluationRuleOption } from "./B5ConfirmedEvidencePanel";
+import { B5ConfirmedEvidencePanel, type ConfirmedEvidenceData } from "./B5ConfirmedEvidencePanel";
 import { useEffect, useRef, useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import { displayDimensionScore, type DimensionEntry } from "@/lib/b4-ui/catalog";
 import { creditDeliverableKinds, experimentalCreditFaceValues, type CreditDeliverableKind } from "@/config/credit-rules";
 
 type Scope = { semesterId: string; studentId: string; classId: string };
-type Pending = {
-  endpoint: "ledgers" | "approvals" | "assessments" | "business";
-  body: Record<string, unknown>;
-  label: string;
-  review?: unknown;
-};
-export type PostAction = (endpoint: Pending["endpoint"], body: Pending["body"], label: string, review?: unknown) => void;
-
 type Batch = {
   id: string; batchType: string; title: string; batchHash: string; itemCount: number;
   status: string; requiresHumanSend: boolean; noSendOnly: boolean;

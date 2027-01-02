@@ -176,8 +176,9 @@ it("教师词优先，区分别名、同名跨维度、冲突词和历史纠正"
 });
 
 it("本机可以给题面存疑的转录提建议，仍保护隐私和教师手改", () => {
-  const q = {stemText:'比较大小，甲_____B（选“>”或“=”）。',options:[]} as unknown as ParsedQuestionCandidate;
+  const q = {stemText:"填空_____2H2+O2=2H2O",options:[]} as unknown as ParsedQuestionCandidate;
   const row = {note:{excluded:false},gaps:[]} as unknown as IntakeRow;
+  expect(intakeBlock({...q,stemText:'比较大小，甲_____B（选“>”或“=”）。'},row)).toBeUndefined();
   expect(intakeBlock(q, row)).toContain("作答横线");
   expect(intakeBlock(q, row, "local")).toBeUndefined();
   expect(intakeBlock(q, {...row, hasEdits:true}, "local")).toContain("手工标注");

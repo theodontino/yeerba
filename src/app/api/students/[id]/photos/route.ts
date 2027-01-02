@@ -1,3 +1,4 @@
+import {withoutMediaPaths} from "@/lib/private-media-view";
 import { NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { ServiceError } from "@/services/service-error";
@@ -21,7 +22,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         "X-Content-Type-Options": "nosniff",
       } });
     }
-    return NextResponse.json(photos.map(({ relativeLocator: _, avatarRelativeLocator: __, ...photo }) => photo), {
+    return NextResponse.json(photos.map(withoutMediaPaths), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {

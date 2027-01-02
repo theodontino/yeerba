@@ -13,7 +13,6 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
-    console.error("确认共同课失败", error);
     const failure = safeApiError(error, "确认共同课失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

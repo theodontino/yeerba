@@ -149,12 +149,23 @@ describe("question bank agent ops & HTTP routes smoke", () => {
     expect(detailJson).not.toContain("relativeLocator");
     expect(detailJson).toContain('"isOutdated":true');
 
+    const originalId = (await prisma.sourceMaterial.findUniqueOrThrow({where:{id:materialId}})).fileAssetId;
+    const original=(owner:string)=>getAssetContent(
+      new NextRequest("http://localhost/api/question-assets/"+originalId+"/content"+(owner?"?materialId="+owner:"")),
+      {params:Promise.resolve({id:originalId})});
+    expect((await original("")).status).toBe(404);
+    expect((await original("wrong")).status).toBe(404);
+    const originalResponse=await original(materialId);
+    expect(originalResponse.status).toBe(200);
+    expect(originalResponse.headers.get("cache-control")).toContain("no-store");
+    expect(Buffer.from(await originalResponse.arrayBuffer()).toString("base64")).toBe(base64);
     const assetId = (detailRes.resource as { assetIds: string[] }).assetIds[0]!;
     const assetResp = await getAssetContent(
       new NextRequest(`http://127.0.0.1:3000/api/question-assets/${assetId}/content`),
       { params: Promise.resolve({ id: assetId }) },
     );
     expect(assetResp.status).toBe(200);
+    expect((await assetResp.arrayBuffer()).byteLength).toBeGreaterThan(0);
     expect(assetResp.headers.get("content-type")).toBe("image/png");
     expect(assetResp.headers.get("cache-control")).toBe("private, max-age=3600");
 

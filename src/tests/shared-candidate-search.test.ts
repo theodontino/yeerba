@@ -7,6 +7,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/agent/v1/route";
 import { prisma } from "@/lib/prisma";
+import { assertSheetDrafts } from "./assert-sheet-drafts";
 import { readCollection, updateReview } from "@/services/material-review";
 import { workQuestionIntake } from "@/services/intake-work";
 import { assertSafeTestDatabaseUrl } from "../../scripts/test-environment";
@@ -191,7 +192,7 @@ it("跨卷旧链接与翻页游标在教师修订或停止共享后失效，不�
   expect(await search()).toMatchObject({ materials: 1, matches: 2 });
   const changed = await prisma.sourceMaterial.findUniqueOrThrow({ where: { id: target.materialId } });
   expect((await readMaterialMeta(changed.pagesJson)).questions[1].answerText).toBe("教师新答案");
-  expect(await prisma.questionSourceAppearance.count({ where: { materialId: target.materialId } })).toBe(0);
+  await assertSheetDrafts(target.materialId, 5);
 });
 
 it("超过一批的共享卷不会丢页或重复，跨卷也可按单卷限定", async () => {
@@ -285,7 +286,8 @@ it("新 MCP 进程能用上一会话的引用核对小问，原始合列答案�
     const link = new URL(detail.resource.teacherPath, "http://localhost");
     expect(linkedTask(link.searchParams)).toEqual(target);
     const saved = JSON.parse(row.pagesJson);
-    expect(locateTask(target, row.id, target.revision, saved.questions)).toEqual({
+    const {questions}=await readMaterialMeta(row.pagesJson);
+    expect(locateTask(target, row.id, target.revision, questions)).toEqual({
       no: "2",
       quote: "写出电极反应式。",
     });
@@ -297,7 +299,7 @@ it("新 MCP 进程能用上一会话的引用核对小问，原始合列答案�
     });
     expect((await invoke({ action: "suggest", target, suggestion })).resource.deduplicated).toBe(true);
     const latest = reply.resource.target;
-    expect(locateTask(target, row.id, latest.revision, saved.questions)).toBeUndefined();
+    expect(locateTask(target, row.id, latest.revision, questions)).toBeUndefined();
     expect((await invoke({ action: "inspect", target })).state).toBe("blocked");
     const verified = await invoke({ action: "inspect", target: latest });
     expect(verified.resource.original.answer).toBe("(4) 甲、乙、丙");

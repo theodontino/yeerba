@@ -98,8 +98,9 @@ function insertQuestion(db: DatabaseSync, material: string, item: QuestionPlanIt
     .run(version, id, String(row.stem), JSON.stringify(parseOptionsStrict(row.options_json).options),
       String(row.answer), analysis || null, status, JSON.stringify(images), note, now);
   db.prepare(`INSERT INTO QuestionSourceAppearance(id,materialId,questionId,locatorFingerprint,
-    questionNo,sectionTitle,pageStart,pageEnd,createdAt) VALUES(?,?,?,?,?,?,NULL,NULL,?)`)
-    .run(randomUUID(), material, id, item.fingerprint, num.trim() ? num : `q${item.qSeq}`, row.section_title ?? null, now);
+    questionNo,sectionTitle,pageStart,pageEnd,imagesJson,createdAt) VALUES(?,?,?,?,?,?,NULL,NULL,?,?)`)
+    .run(randomUUID(), material, id, item.fingerprint, num.trim() ? num : `q${item.qSeq}`, row.section_title ?? null,
+      JSON.stringify(item.images.map((image, index) => ({ ref: image.ref, id: images[index] }))), now);
 }
 
 // The source snapshot pins every row used in planning. SQLite data_version on the

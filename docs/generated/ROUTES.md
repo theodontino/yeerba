@@ -49,6 +49,7 @@
 | `/api/questions/batches` | `GET`, `POST` |
 | `/api/questions/capture` | `POST` |
 | `/api/questions/duplicates` | `GET`, `POST` |
+| `/api/questions/exams` | `GET`, `POST` |
 | `/api/questions/grading` | `GET`, `POST` |
 | `/api/questions/library/pdf` | `POST` |
 | `/api/questions/library` | `GET`, `POST` |

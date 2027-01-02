@@ -8,7 +8,9 @@ async function main() {
 
   const result = await restoreDatabaseBackup({ backupPath: resolve(argument) });
   console.log(`恢复完成: ${result.restoredManifest.databaseFile}`);
-  console.log(`恢复前备份: ${result.preRestore.backupPath}`);
+  if(result.preRestore)console.log(`恢复前备份: ${result.preRestore.backupPath}`);
+  if(result.preRestore?.manifest.missingAttachmentLinks)console.warn("恢复前的库缺少反馈附件，快照已单独标明。");
+  if (result.preserved.length) console.warn("旧备份未记录下列文件，保留了原目录，请核对：" + result.preserved.join("、"));
   console.log("请重新启动应用。");
 }
 

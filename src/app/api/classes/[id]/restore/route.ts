@@ -11,7 +11,6 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       const failure = safeApiError(error, "恢复班级失败", "api.classes");
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
-    console.error("POST /api/classes/[id]/restore", error);
     const failure = safeApiError(error, "恢复班级失败", "api.classes");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

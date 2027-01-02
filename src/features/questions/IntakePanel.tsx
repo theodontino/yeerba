@@ -78,7 +78,7 @@ export function IntakePanel({
         <strong>标注与收录</strong>
         <span>已保存的题可直接进篮、组卷，使用时核验。</span>
         <span>
-          可核对 {eligible.length} · 待补 {rows.length - eligible.length - skipped} · 已排除 {skipped}
+          可确认收录 {eligible.length} · 标注待补 {rows.length - eligible.length - skipped} · 已排除 {skipped}
         </span>
         {proposals.length > 1 && (
           <button
@@ -514,23 +514,28 @@ export function IntakeEditor({
   );
 }
 
-type Box = { page: number; x: number; y: number; w: number; h: number };
+export type Box = { page: number; x: number; y: number; w: number; h: number };
 export function CropEditor({
+  materialId,
   selected,
   pages,
   rasters,
   save,
   others,
   locked,
+  figure,
 }: {
   selected?: string;
   pages: Array<{ pageNumber: number; width: number; height: number }>;
   rasters: string[];
+  materialId: string;
   save: Save;
   others: string[];
   locked: boolean;
+  figure?: { page: number; options: string[]; disabled: boolean; insert: (box:Box,position:string)=>void };
 }) {
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(figure?.page ?? 1);
+  const [target, setTarget] = useState("stem");
   const [mode, setMode] = useState(selected ? "replace" : "add");
   const [no, setNo] = useState("");
   const [boxes, setBoxes] = useState<Box[]>([]);
@@ -559,7 +564,7 @@ export function CropEditor({
   const next = others[others.indexOf(selected ?? "") + 1];
   return (
     <details className={styles.cropEditor}>
-      <summary>校正题面范围 · 拆题、合并或补录</summary>
+      <summary>校正题面范围 · 插图、拆题、合并或补录</summary>
       <div className={styles.materialLine}>
         <select
           aria-label="校正方式"
@@ -570,6 +575,7 @@ export function CropEditor({
           }}
         >
           {selected && <option value="replace">重划第 {selected} 题</option>}
+          {figure && <option value="figure">给第 {selected} 题补配图</option>}
           <option value="add">补录遗漏题</option>
           {selected && <option value="split">拆出本题下半部分</option>}
           {selected && next && <option value="merge">与第 {next} 题合并</option>}
@@ -587,7 +593,7 @@ export function CropEditor({
           </button>
         ) : (
           <>
-            {mode !== "replace" && (
+            {mode !== "replace" && mode !== "figure" && (
               <input
                 aria-label="新增题号"
                 value={no}
@@ -596,6 +602,10 @@ export function CropEditor({
                 maxLength={80}
               />
             )}
+            {mode === "figure" && <select aria-label="配图位置" value={target} onChange={e => setTarget(e.target.value)}>
+              <option value="stem">题干末尾</option>
+              {figure?.options.map((o,i) => <option key={i} value={String(i)}>选项 {o.match(/^\s*([A-Z])[.．、)）]/)?.[1] ?? i+1} 末尾</option>)}
+            </select>}
             <select aria-label="圈选页码" value={page} onChange={(e) => setPage(Number(e.target.value))}>
               {pages.map((p) => (
                 <option key={p.pageNumber} value={p.pageNumber}>
@@ -606,7 +616,10 @@ export function CropEditor({
             <button type="button" className={styles.quiet} onClick={() => setBoxes([])}>
               清空范围
             </button>
-            <button
+            {mode === "figure" && figure ?
+              <button type="button" className={styles.button} disabled={figure.disabled || boxes.length!==1}
+                onClick={() => { figure.insert(boxes[0],target); setBoxes([]); }}>插到题面</button>
+              : <button
               type="button"
               className={styles.button}
               disabled={locked || !boxes.length || (mode !== "replace" && !no.trim())}
@@ -623,14 +636,15 @@ export function CropEditor({
               }
             >
               保存范围（{boxes.length}）
-            </button>
+            </button>}
           </>
         )}
       </div>
       {mode !== "merge" && (
         <>
           <p>
-            {mode === "split"
+            {mode === "figure" ? "只框本题需要的一幅图，避开答案和身份栏。插入后可移动图标记，保存本题修改后生效。"
+              : mode === "split"
               ? "在单页候选中框出第二题。拆分后需重新核对两题的题干和答案。"
               : "在原页拖动框选题干与图表，避开答案、解析和个人信息。跨页按顺序逐页圈选。"}
           </p>
@@ -650,7 +664,7 @@ export function CropEditor({
             onPointerUp={(e) => {
               if (!drag) return;
               const b = box(e);
-              if (b.w >= 10 && b.h >= 10) setBoxes([...boxes, b]);
+              if (b.w >= 10 && b.h >= 10) setBoxes(mode === "figure" ? [b] : [...boxes,b]);
               setDrag(null);
               setLive(undefined);
             }}
@@ -658,7 +672,7 @@ export function CropEditor({
             {/* eslint-disable-next-line @next/next/no-img-element -- selection uses the unscaled raster */}
             <img
               draggable={false}
-              src={"/api/question-assets/" + encodeURIComponent(rasters[page - 1]) + "/content"}
+              src={"/api/question-assets/" + encodeURIComponent(rasters[page - 1]) + "/content?materialId=" + encodeURIComponent(materialId)}
               alt="圈选题面原图"
             />
             {[...boxes, ...(live ? [live] : [])]

@@ -1327,6 +1327,7 @@ model QuestionVersion {
   changeKind           String   // "initial_capture" | "ocr_correction" | "content_revision" | "adaptation"
   sharedStemText       String?
   stemText             String
+  outlineJson          String?
   optionsJson          String   @default("[]")
   answerText           String?
   analysisText         String?
@@ -2153,6 +2154,8 @@ model TeachingSkillRun {
 
 // One document can contain several papers. Each occurrence keeps its own attribution history.
 model ExamAttribution {
+  // Optional per-appearance course, canonical number and task-level specifications, pinned to this revision.
+  blueprintJson String?
   id String @id @default(cuid())
   appearanceId String
   revision Int

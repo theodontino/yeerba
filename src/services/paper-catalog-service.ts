@@ -3,8 +3,8 @@ import {network} from "./question-network";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { PaperCatalogFilterSchema,type CatalogItemStatus,type PaperCatalogSummary,type TagCount } from "@/lib/contracts/paper-catalog";
-import { assessPaper, isSubject } from "./paper-review";
-import { verifyPinnedLessonActivities } from "./lesson-plan-service";
+import { assessPaper, isSubject, visualVersions } from "./paper-review";
+import { verifyPinnedLessonActivities } from "./pinned-questions";
 import { libraryList } from "./bank-library";
 
 const norm=(s:string)=>s.normalize("NFKC").trim().toLowerCase();
@@ -54,13 +54,14 @@ async function collectPaperCatalog(raw:unknown){
   // rather than per-question DB calls; never load student answer text here.
   // A research drilldown should never materialize version bodies outside the selected IDs.
   const candidates=rank?questions.filter(q=>rank.has(q.id)):questions;
+  const visual=await visualVersions(prisma,candidates.flatMap(q=>q.appearances.map(a=>a.materialId)));
   for(let i=0;i<candidates.length;i+=100){
     const batch=candidates.slice(i,i+100);
     const pins=batch.flatMap(q=>q.currentVersionId?[{questionId:q.id,versionId:q.currentVersionId}]:[]);
     const checked=await verifyPinnedLessonActivities(pins,{verificationMode:"teacher_only",excludedKnowledgeTags:[]},prisma);
     const imports=new Map((await prisma.questionSourceAppearance.findMany({where:{origin:{in:["import","sheet"]},questionId:{in:pins.map(p=>p.questionId)}},
       select:{questionId:true,originalJson:true}})).map(r=>[r.questionId,JSON.parse(r.originalJson)]));
-    const reviews = new Map((await assessPaper(prisma,pins,scope,checked)).items.map(row=>[row.questionId,row]));
+    const reviews = new Map((await assessPaper(prisma,pins,scope,checked,false,visual)).items.map(row=>[row.questionId,row]));
     for(const q of batch){
       const key=q.id+":"+q.currentVersionId;
       const v=checked.versionMap.get(key);

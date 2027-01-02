@@ -1,3 +1,5 @@
+import { promptConcerns } from "@/lib/question-bank/prompt-safety";
+import { appearanceImages, bindVersionImages } from "@/lib/question-bank/paper-images";
 import { agentCanFindMaterial } from "./bank-search-entries";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
@@ -8,7 +10,7 @@ import {
   reviseQuestionVersion,
 } from "./question-capture-service";
 import { ServiceError } from "./service-error";
-import { mapAnnotationDto, mapVersionDto } from "./question-response-service";
+import { mapAnnotationDto, mapVersionDto } from "@/lib/question-bank/version-view";
 
 export async function libraryList(view: string, text: string, offset: number, pageIds?: string[]) {
   const q = text.trim();
@@ -91,8 +93,8 @@ export async function libraryList(view: string, text: string, offset: number, pa
     include: {
       versions: true,
       appearances: {
-        take: 1,
-        include: { material: { select: { title: true, fileAssetId: true } } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        include: { material: { select: { title: true, fileAssetId: true, mimeType: true, sourceKind:true } } },
       },
       annotations: {
         where: { isActive: true },
@@ -134,25 +136,34 @@ export async function libraryList(view: string, text: string, offset: number, pa
     counts,
     total: await prisma.question.count({ where }),
     items: rows.map((r) => {
-      const a = r.appearances[0];
+      const a = r.appearances.find(row => row.origin === "import") ?? r.appearances[0];
       const v = currentVersions.get(r.id);
-      const semanticInput = pageIds && v ? {
+      const display = v ? bindVersionImages(v, appearanceImages(r.appearances)) : undefined;
+      const semanticInput = pageIds && v && display ? {
         questionId: r.id,
-        currentVersion: { ...mapVersionDto(v), options: options(v.optionsJson) },
+        currentVersion: {
+          ...mapVersionDto(v), sharedStemText: display.scan ? null : display.shared,
+          stemText: display.scan ?? display.stem, options: display.scan ? [] : display.options,
+          answerText: display.answer, analysisText: display.analysis,
+        },
         annotations: r.annotations.map(mapAnnotationDto),
         assets: semanticAssets,
       } : null;
       const semantic = semanticInput ? buildQuestionSemanticIR({ ...semanticInput, includeAnswerAnalysis: true }) : null;
       return {
         id: r.id,
+        display,
         title: a?.material.title,
         reviewState:r.reviewState,
         materialId:a?.materialId,
+        sourceKind:a?.material.sourceKind,
+        pdf:a?.material.mimeType==="application/pdf",
         origin:a?.origin,
         ...((a?.origin==="import"&&r.reviewState==="unreviewed")?{revision:a.revision}:{}),
         raw:a?.importId?JSON.parse(a.originalJson).raw_text:undefined,
         issues: [...new Set<string>([...JSON.parse(a?.issues||"[]"),...(!v?.answerText?["MISSING_ANSWER"]:[])])],
         no: a?.questionNo,
+        pageStart: a?.pageStart, pageEnd: a?.pageEnd,
         fileAssetId: a?.material.fileAssetId,
         version: v?.id,
         versionNumber: v?.versionNumber,
@@ -214,6 +225,13 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
   const { stem, answer, analysis, options } = fields;
   const stale = () => new ServiceError("内容已变更，请刷新后重试", 409);
   if(!stem.trim())throw new ServiceError("请保留可识别的题干",400);
+  if (action === "publish") {
+    const issues = promptConcerns(stem, options);
+    if (issues.blockers.includes("missing_diagram_asset") || issues.empty.length)
+      throw new ServiceError("题面或选项还缺图文，可先保存待核版本。", 400);
+    if (issues.blockers.includes("unsafe_student_text"))
+      throw new ServiceError("题面含答案、解析或私人批注，请先分开。", 400);
+  }
   const analysisStatus = analysis.trim() && answer.trim() ? "complete" : "pending_supplement";
   if (action === "revise") {
     if (!id || !version) throw stale();

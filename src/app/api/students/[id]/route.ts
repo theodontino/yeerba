@@ -1,3 +1,4 @@
+import { studentRemovalImpact, removeMistakenStudent } from "@/services/student-removal";
 import { readProfileResearch, readProfiles, type ProfileSummary } from "@/services/evaluation/profile-summary";
 import { NextRequest, NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
@@ -48,6 +49,9 @@ export async function GET(
   try {
     const { id } = await params;
     const url = new URL(request.url);
+    if (url.searchParams.get("removalImpact") === "true") {
+      return NextResponse.json(await studentRemovalImpact(prisma,id), {headers:{"Cache-Control":"no-store"}});
+    }
     const semesterId = await requireSemesterId(prisma, url.searchParams.get("semesterId"));
     const eventLimit = Math.min(parseInt(url.searchParams.get("eventLimit") || "20"), 100);
     const eventOffset = parseInt(url.searchParams.get("eventOffset") || "0");
@@ -160,7 +164,6 @@ export async function GET(
       _pagination: { eventHasMore: events.length > eventLimit, commHasMore: communications.length > commLimit },
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    console.error("[/api/students/[id]] error:", error);
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     const failure = safeApiError(error, "获取学生详情失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
@@ -232,25 +235,24 @@ export async function PUT(
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error?.code === "P2002") return NextResponse.json({ error: "学号已存在" }, { status: 409 });
     if (error?.code === "P2025") return NextResponse.json({ error: "学生不存在" }, { status: 404 });
-    console.error("[/api/students/[id]] error:", error);
     const failure = safeApiError(error, "更新学生失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await params;
-    const student = await prisma.student.findUnique({ where: { id }, select: { name: true, studentId: true } });
-    await prisma.student.delete({ where: { id } });
-    if (student) void logAction({ action: "student.deleted", targetType: "Student", targetId: id, targetName: student.name, detail: { studentId: student.studentId } });
+    await removeMistakenStudent(prisma,id,request.headers.get("If-Match"));
+    void logAction({ action: "student.deleted", targetType: "Student", targetId: id });
     return NextResponse.json({ success: true });
   } catch (error: any) {
+    if (error instanceof ServiceError && error.status < 500) return NextResponse.json({error:error.message},{status:error.status});
+    if (error?.code==="P2003") return NextResponse.json({error:"仍有关联记录，未删除。请改为非活跃。"},{status:409});
     if (error?.code === "P2025") return NextResponse.json({ error: "学生不存在" }, { status: 404 });
-    console.error("[/api/students/[id]] error:", error);
     const failure = safeApiError(error, "删除学生失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

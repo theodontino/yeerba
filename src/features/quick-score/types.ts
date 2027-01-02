@@ -1,6 +1,6 @@
 import type { CardScore } from "@/lib/types";
 import type { TeachingContext } from "@/features/teaching-context/types";
-import type { OriginalScore } from "./score-changes";
+export type OriginalScore = Pick<CardScore, "scoreA" | "scoreB" | "scoreC" | "present">;
 
 export interface QuickScoreStudent {
   id: string;

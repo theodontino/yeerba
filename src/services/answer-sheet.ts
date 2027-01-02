@@ -20,6 +20,7 @@ export function objectiveKey(item:DraftItem){
   return key;
 }
 export function answerLayout(items:DraftItem[]):Layout{
+  if (!items.length) throw new ServiceError("请先在题集中加入题目，再生成答题卡",400);
   const pages:Layout=[[]];
   let y=263;
   items.forEach((it,i)=>{

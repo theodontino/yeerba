@@ -1,16 +1,7 @@
+import {cleanText} from "./source-text";
 import type { ParsedQuestionCandidate as Candidate } from "./paper-parser";
+import { promptConcerns } from "./prompt-safety";
 import type { IntakeLabel, IntakeNote } from "../contracts/question-intake";
-
-// Keep the source typography intact. Only normalize whitespace and separate real numbered subparts.
-export const cleanText = (s: string) =>
-  s
-    .replace(/[\u2e80-\u2fdf\uf900-\ufaff]/gu, (c) => c.normalize("NFKC"))
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u200b\ufeff\u00ad]/g, "")
-    .replace(/[ \t]+/g, " ")
-    .replace(/ *\n */g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 
 // A bare answer line, a formula in the key, or water in the solution
 // cannot justify calling a writing task a missing-species exercise.
@@ -83,8 +74,13 @@ export function intakeContentIssue(
   )
     return "题面混入答案或解析区，请对照原件分离";
   if (q.options.length >= 2 && embeddedChoiceKey(q.stemText)) return "选择题已填答案，请分离后核对";
-  if (/(?<!_)_{4,}[ \t]*\d*[A-Z\[][^\n。；，、_]{1,90}[=＝→][^\n。；，、_]{1,100}/u.test(content))
+  // A blank before a comparison or a missing coefficient does not supply
+  // an answer. Require an actual right-hand side before raising this doubt.
+  if (/(?<!_)_{4,}[ \t]*\d*[A-Z\[][^\n。；，、_填]{1,90}[=＝→][ \t]*(?:\d+[ \t]*)?[A-Z\[]/u.test(content))
     return "作答横线后疑有现成答案，请对照原件分离答案";
+  const concerns = promptConcerns([q.sharedStemText, q.stemText].join("\n"),q.options);
+  if (concerns.blockers.includes("unsafe_student_text")) return "题面混入答案或解析区，请对照原件分离";
+  if (concerns.empty.length) return "选项 "+concerns.empty.join("、")+" 只有标号，请核对原图";
   const starts = q.options.filter((s) => /^\s*A\s*[.．、|]/.test(s));
   if (starts.length > 1 || q.options.length > 10) return "多组选项合在一题，请重新拆题";
   return undefined;
@@ -173,12 +169,12 @@ export const likelyFigure = (q: Candidate) =>
       ),
   );
 // A teacher can still use the manual form without any model installed.
-// Never mix these manual defaults into a Qwen/Agent suggestion.
+// Never mix these manual defaults into an assistant suggestion.
 export function initialNote(q: Candidate, aliases: Map<string, string>, assisted = false): IntakeNote {
   const score = q.stemText.match(/^[^\n]{0,22}?[（(【]\s*(\d+(?:\.\d+)?)\s*分[】)）]/)?.[1];
   return {
     labels: assisted ? [] : manualDefaults(q, aliases),
-    score: score && Number(score) > 0 && Number(score) <= 1000 ? Number(score) : null,
+    score: q.printedPoints && q.printedPoints>0 && q.printedPoints<=1000?q.printedPoints:score && Number(score) > 0 && Number(score) <= 1000 ? Number(score) : null,
     noPrerequisites: false, imageNotes: [], excluded: false, duplicate: null, relation: null,
   };
 }

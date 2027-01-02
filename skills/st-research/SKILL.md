@@ -15,3 +15,11 @@ description: 研究考情与学情，比较跨年考法、不同班的作答和�
 - 前后测看同一学生、同一能力、两次均独立且已评分的配对数、转对和转错。留意原题重做、难度变化和样本差异。只比较同群体、同科目的考试名次。普通事件、专门观察、STEP 巡堂分开看，巡堂覆盖看确认到课者中有有效观察的去重人数。提及次数不代表覆盖，正确率不能换算六维。
 
 指出最值得改的一处讲练和检验办法。结论按班分别给；缺证据只作假设。需要图表、交互或选区时用 student_track_skills 取 topic=report。实际用题时核对原题、小问、版本与 pendingAdvice。按教师常设委托只交回有依据的新建议并读回；明确只读时不写。
+
+## 考情、细目和教材
+
+从教师的考试范围与教学决定出发。问“苏州高一上期末怎么考”先用 `research_exams`，按 district、course、kind 和学年结束年份 from/to 限定。summary 找代表性变化，rows 核题号、具体小问、选项和版本；可把 target 原样交给 inspect 或试题篮。knowledge 看上位知识、教材和大纲；只有明确需要本班教学覆盖时才带 classId。把官方细目、教师修订、助教判断分开说明。缺卷、待核、未命中、未知分值不能互换；同一题出现在原卷和解析版只算一次。比较“要求学生交出什么”，即使同一考法连续命中，选项辨析转为独立书写也值得指出。
+
+按主题查新东方课纲，对照真实课次和学生独立表现，不能仅凭讲次号拼接。术语、讲法或深度有疑问才查学校教材。用 `get_teaching_outline` 传 kind=textbook、view=pages、search；对照苏教与人教，鲁科补充，沪科参考。可用 edition、volume 缩小版本和册次。view=catalog 看书架，contents 传 documentId 查目录。page 或 page_image 传 sectionId，或 documentId 和 pdfPage、printedPage 之一。核对图表、公式与边栏回原图；区分教材提及、课堂要求与真实考题，注明版别、册次、印刷页与 PDF 页。expandedTerms 只是分词线索。
+
+教师委托登记新考试时，通过 find 确认材料，`research_exams` 的 view=source 传 materialId，按 nextOffset 取齐。核实整场大题数和编号，再用 `register_exam` 按材料批量交回。保留 appearanceId、versionId、revision；lines 引用原 part、ref，写 topic、pattern，可加 strand、focus、ability，role 区分 direct、option、context 和 unknown。只在有评分依据时给分。同场 paperKey 一致，异版用 copy 和 canonicalNo 指向已登记题位，重号加分节，不能仅凭相似题干合并。登记后换查询读回。没有明确写入委托只分析。

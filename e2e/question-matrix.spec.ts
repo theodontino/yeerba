@@ -87,10 +87,12 @@ test("离线导入后，无学生作答也能检索题目、答案和配图", as
   await expect(choices.locator("option").first()).toContainText("共 1 条");
   await choices.selectOption({ index: 1 });
   await page.getByRole("button", { name: "查看题目", exact: true }).click();
-  await expect(page.getByText(name + " （见配图）", { exact: true })).toBeVisible();
+  const prompt = page.locator("div.whitespace-pre-wrap").filter({hasText:name});
+  await expect(prompt).toHaveText(name);
+  await expect(prompt.getByAltText("题目配图")).toHaveJSProperty("naturalWidth", 22);
   await expect(page.getByText(/合成答案/).last()).toBeVisible();
   await expect(page.getByText(/页码未知/).last()).toBeVisible();
-  await expect(page.getByAltText(/题目原图或配图/)).toHaveJSProperty("naturalWidth", 22);
+  await expect(page.getByAltText("题目配图")).toHaveCount(1);
 });
 
 test("逐题矩阵按学生筛选、生成受控 sel_ 引用并解析范围与口径", async ({ page, request }, info) => {

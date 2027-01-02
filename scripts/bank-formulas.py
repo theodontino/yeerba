@@ -188,14 +188,17 @@ def simplify(tex):
     return re.sub("[{}]", "", s)
 
 
+# Latin letter slots in a Symbol run encode Greek glyphs (Adobe Symbol).
+# https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt
 sym = {
+    **dict(enumerate("ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ", start=ord("A"))),
+    **dict(enumerate("αβχδεφγηιϕκλμνοπθρστυϖωξψζ", start=ord("a"))),
     186: "≡",
     215: "·",
     180: "×",
     173: "↑",
     174: "→",
     175: "↓",
-    68: "Δ",
     176: "°",
     163: "≤",
     179: "≥",

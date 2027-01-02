@@ -1,3 +1,4 @@
+import { resumeClassroomSheets } from "./grading";
 import { prisma } from "@/lib/prisma";
 import { usesAttendance } from "@/lib/session-semantics";
 import { recalculateScoreDForStudents } from "@/lib/scoreD";
@@ -51,20 +52,26 @@ export async function updateSessionAttendance(sessionId: string, updates: Attend
       throw new ServiceError("学生不存在或不属于当前课次班级", 400);
     }
 
-    const changedStudentIds: string[] = [];
-    for (const update of updates) {
-      const previous = await tx.attendance.findUnique({
-        where: { sessionId_studentId: { sessionId, studentId: update.studentId } },
-        select: { present: true },
+    const existing = await tx.attendance.findMany({
+      where: {sessionId,studentId:{in:studentIds}},
+      select: {studentId:true,present:true},
+    });
+    const previous=new Map(existing.map(row=>[row.studentId,row.present]));
+    const changed=updates.filter(row=>previous.get(row.studentId)!==row.present);
+    const changedStudentIds=changed.map(row=>row.studentId);
+    const additions=changed.filter(row=>!previous.has(row.studentId));
+    if(additions.length)await tx.attendance.createMany({
+      data:additions.map(({studentId,present})=>({sessionId,studentId,present})),
+    });
+    for(const present of [true,false]){
+      const ids=changed.filter(row=>row.present===present&&previous.has(row.studentId)).map(row=>row.studentId);
+      if(!ids.length)continue;
+      const saved=await tx.attendance.updateMany({
+        where:{sessionId,studentId:{in:ids},present:!present},data:{present},
       });
-      if (previous?.present === update.present) continue;
-      await tx.attendance.upsert({
-        where: { sessionId_studentId: { sessionId, studentId: update.studentId } },
-        create: { sessionId, studentId: update.studentId, present: update.present },
-        update: { present: update.present },
-      });
-      changedStudentIds.push(update.studentId);
+      if(saved.count!==ids.length)throw new ServiceError("本课考勤已变化，请刷新后再操作",409);
     }
+    await resumeClassroomSheets(tx,sessionId,updates.filter(u=>u.present).map(u=>u.studentId));
     if (changedStudentIds.length === 0) return { success: true, duplicate: true };
     await recalculateScoreDForStudents({
       semesterId: session.semesterId,

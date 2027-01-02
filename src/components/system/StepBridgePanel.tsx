@@ -1,7 +1,9 @@
 "use client";
 
+import {pollVisible} from "@/lib/visible-poll";
+
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useEffect, useState } from "react";
 import { Badge, Button, Section, StatusBanner } from "@/components/ui";
 import { requestJson } from "@/lib/api-client";
 
@@ -65,25 +67,24 @@ type ControlAction =
 export default function StepBridgePanel() {
   const [status, setStatus] = useState<StepBridgeStatus | null>(null);
   const [error, setError] = useState("");
+  const [controlError, setControlError] = useState("");
   const [working, setWorking] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      setStatus(await requestJson<StepBridgeStatus>("/api/step-bridge/status", { cache: "no-store" }));
-      setError("");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "读取 STEP 直连状态失败");
-    }
-  }, []);
-
+  const cancelRead = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 2_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+    if (working) return;
+    cancelRead.current = pollVisible(2000,
+      signal => requestJson<StepBridgeStatus>("/api/step-bridge/status", { cache: "no-store", signal }),
+      next => { setStatus(next); setError(""); },
+      reason => setError(reason instanceof Error ? reason.message : "读取 STEP 直连状态失败"),
+    );
+    return cancelRead.current;
+  }, [working]);
 
   async function control(action: ControlAction) {
+    cancelRead.current?.();
     setWorking(true);
+    setControlError("");
     setError("");
     try {
       setStatus(await requestJson<StepBridgeStatus>("/api/step-bridge/status", {
@@ -92,7 +93,7 @@ export default function StepBridgePanel() {
         body: JSON.stringify(action),
       }));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "更新 STEP 直连状态失败");
+      setControlError(reason instanceof Error ? reason.message : "更新 STEP 直连状态失败");
     } finally {
       setWorking(false);
     }
@@ -131,7 +132,7 @@ export default function StepBridgePanel() {
     actions={<Badge tone={stateTone}>{stateLabel}</Badge>}
   >
     <div className="local-tools-panel__body">
-      {error && <StatusBanner tone="danger">{error}</StatusBanner>}
+      {(controlError || error) && <StatusBanner tone="danger">{controlError || error}</StatusBanner>}
       {!status?.hostAvailable && <StatusBanner tone="warning">直连宿主没有运行。正式 Full 启动器会同时启动它；普通网页功能不受影响，仍可使用人工文件桥。</StatusBanner>}
       {host?.localNetwork === "denied" && <StatusBanner tone="danger">macOS 没有允许局域网访问。请在系统设置中允许叶儿粑后重试。</StatusBanner>}
       {host?.phase === "error" && <StatusBanner tone="danger">直连宿主需要处理（{host.errorCode ?? "unknown"}）。人工文件桥仍然可用。</StatusBanner>}

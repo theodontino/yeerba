@@ -4,7 +4,7 @@ import { readEventAnchors } from "@/services/evidence/anchored-event";
 import { canonicalSha256 } from "./canonical-hash";
 import { evidenceTimeAtOrBefore } from "@/services/evidence/time";
 import { ServiceError } from "@/services/service-error";
-import type { FormalAssessmentActor,FormalAssessmentAccess } from "./formal-assessment-service";
+import type { FormalAssessmentActor,FormalAssessmentAccess } from "./assessment-access";
 type DB=PrismaClient|Prisma.TransactionClient;
 const id=z.string().trim().min(1).max(200);
 const sourceSchema=z.strictObject({kind:z.enum(["event","question_response","communication"]),id});

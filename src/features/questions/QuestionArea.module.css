@@ -440,3 +440,13 @@
 .trayAccess{position:fixed;bottom:calc(54px + env(safe-area-inset-bottom));right:26px;z-index:22;display:flex;flex-direction:column;align-items:flex-end;max-width:300px}
 .trayAccess>button{box-shadow:0 6px 20px #092a3840;padding:11px 16px;border-radius:25px;font-size:14px}
 .trayAccess>span{padding:6px 10px;background:white;border-radius:7px}
+
+.wordExtract { padding: 8px 0; }
+.wordExtract summary { cursor: pointer; color: var(--question-accent); }
+.wordExtract input, .wordExtract textarea { border: 1px solid var(--question-line); background: var(--question-panel); border-radius: 6px; padding: 5px; margin: 5px 0; }
+.wordExtract input { max-width: 5em; }
+.wordExtract textarea { width: 100%; font: inherit; display: block; }
+.wordExtract label { margin-right: 10px; }
+.wordLine { margin-block: 10px; padding-block: 6px; border-bottom: 1px solid var(--question-line); }
+.wordLine > small { color: var(--question-muted); }
+.wordLine figure img { max-width: 100%; max-height: 260px; }

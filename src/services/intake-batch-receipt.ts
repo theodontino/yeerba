@@ -1,7 +1,7 @@
 import {readFile, stat} from "node:fs/promises";
 import {prisma} from "@/lib/prisma";
 
-// A local CLI can run for hours. The operator selects the receipt when
+// Read-only historical receipts. The operator selects the receipt when
 // starting ST. Neither a browser nor an MCP request supplies a filesystem path.
 async function receipt(){
   const file=process.env.STUDENT_TRACK_INTAKE_RECEIPT;
@@ -29,12 +29,6 @@ async function receipt(){
     }catch{ /* last line may still be streaming */ }
   }
   return {entries,finished,errors};
-}
-
-export async function inLocalBatch(id:string){
-  const state=await receipt().catch(()=>null);
-  const item=state?.entries.get(id);
-  return !!item&&!state?.finished&&!item.finished;
 }
 
 export async function localBatchOverview(){

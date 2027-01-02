@@ -1,14 +1,14 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Pause, Play } from "lucide-react";
+import { IntakeHandoff } from "./IntakeHandoff";
 import { requestJson } from "@/lib/api-client";
 import type { IntakeProgress } from "@/lib/contracts/question-intake";
 import styles from "./QuestionArea.module.css";
 
-type Status = IntakeProgress & { revision: string; batchActive: boolean };
+type Status = IntakeProgress & { revision: string; canDelegate:boolean; delegatedUntil?:number };
 
 export function IntakeWorkBar({
-  url,
+  url,materialId,companion,
   nativeWord,
   revision,
   locked,
@@ -16,7 +16,7 @@ export function IntakeWorkBar({
   refresh,
   select,
 }: {
-  url: string;
+  url: string; materialId:string; companion?:string;
   nativeWord: boolean;
   revision: string;
   locked: boolean;
@@ -25,7 +25,6 @@ export function IntakeWorkBar({
   select: (no: string, quote?: string, ref?: string) => void;
 }) {
   const [work, setWork] = useState<Status>();
-  const [sending, setSending] = useState(false);
   const [tick, setTick] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -40,7 +39,7 @@ export function IntakeWorkBar({
           refresh();
           return;
         }
-        if (next.running || shared || next.batchActive) timer = setTimeout(read, next.running ? 2200 : 8000);
+        if (next.running || shared || next.delegatedUntil) timer = setTimeout(read, next.running ? 2200 : 8000);
       } catch {
         if (!stop.signal.aborted) setError("进度读取中断，请刷新后继续。");
       }
@@ -52,31 +51,14 @@ export function IntakeWorkBar({
     };
   }, [url, revision, locked, shared, tick, refresh]);
 
-  async function send(action: "runLocal" | "pauseWork") {
-    setSending(true);
-    setError("");
-    try {
-      await requestJson(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-st-material-source": "local" },
-        body: JSON.stringify({ action, revision }),
-      });
-      setTick((t) => t + 1);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "请检查本机服务");
-    } finally {
-      setSending(false);
-    }
-  }
   if (!work) return error ? <p role="alert">{error}</p> : null;
   const { running, completed, remaining, partial, held, total } = work;
   const solveCount = work.review.pendingSolutions?.length ?? 0;
-  const canContinue = !!work.agentPaper && (remaining.length > 0 || solveCount > 0);
-  const actor = running?.source === "local" ? "本机 Qwen" : "外部助教";
   return (
     <section className={styles.intakeWork} aria-label="收题进度">
-      {work.coverage&&<details open={!!(work.coverage.repairs.length||work.coverage.missing.length||work.coverage.unread.length)}>
+      {work.coverage&&<details open={!!(work.coverage.repairs.length||work.coverage.missing.length||work.coverage.unread.length||work.coverage.unlisted?.length)}>
         <summary>结构初查 · 已定位 {work.coverage.captured} 题 · 有简述 {work.coverage.described} · 待修 {work.coverage.repairs.length} · 缺题 {work.coverage.missing.length}</summary>
+        {!!work.coverage.unlisted?.length&&<p>已存片段，待核原卷题序　{work.coverage.unlisted.join("、")}</p>}
         {!!work.coverage.unread.length&&<p>目录待补页　{work.coverage.unread.join("、")}</p>}
         {!!work.coverage.missing.length&&<p>缺少题号　{work.coverage.missing.join("、")}</p>}
         {work.coverage.repairs.map(x=><p key={x.no}>第 {x.no} 题 · {x.reason}</p>)}
@@ -91,58 +73,19 @@ export function IntakeWorkBar({
         <progress
           value={running?.locating ? undefined : completed.length}
           max={Math.max(total, 1)}
-          aria-label="已完成预标注"
+          aria-label="已整理题数"
         />
         <span>
           待整理 {remaining.length} · 可选补解 {solveCount} · 已跳过 {held.length}
         </span>
-        {running ? (
-          <>
-            <span>
-              {actor} ·{" "}
-              {running.stopping
-                ? "等待在途题目完成"
-                : running.locating
-                  ? "正在核对原卷"
-                  : running.numbers.length
-                    ? (running.source === "local" ? "正在整理第 " : "正在标注第 ") + running.numbers.join("、") + " 题"
-                    : "排队中"}
-            </span>
-            <button
-              type="button"
-              className={styles.button}
-              disabled={sending || running.stopping}
-              onClick={() => void send("pauseWork")}
-            >
-              <Pause size={13} />
-              {running.source === "agent" ? "收回任务" : "暂停"}
-            </button>
-          </>
-        ) : work.batchActive ? (
-          <span>已交本机批次，进度会自动更新</span>
-        ) : (
-          (canContinue || work.layout) && (
-            <>
-              <button
-                type="button"
-                className={styles.primary}
-                disabled={locked || sending}
-                onClick={() => void send("runLocal")}
-              >
-                <Play size={13} />
-                {work.layout
-                  ? "继续千问自主录卷"
-                  : completed.length || partial.length
-                    ? "本机 Qwen 继续整理"
-                    : "交给本机 Qwen"}
-              </button>
-            </>
-          )
-        )}
+        {running && <span>助教正在整理 {running.numbers.join("、")}</span>}
       </div>
+      <IntakeHandoff key={materialId} materialId={materialId} companion={companion} revision={revision} url={url}
+        locked={locked} active={!!(work.delegatedUntil||running)} canDelegate={work.canDelegate}
+        refresh={()=>setTick(t=>t+1)}/>
       {work.archiveNote && <p>仅归档 · {work.archiveNote}</p>}
       {work.agentPaper && !work.archiveNote && <small>
-        {nativeWord ? (work.agentPaper.read ? "已读 Word 原文" : "待读 Word 原文") : "已读原卷 "+work.agentPaper.read+" / "+work.agentPaper.pages+" 页"} · 已交回 {total}{work.agentPaper.expected ? " / "+work.agentPaper.expected : ""} 题
+        {nativeWord ? (work.agentPaper.read ? "已读 Word 原文" : "待读 Word 原文") : "已读原卷 "+work.agentPaper.read+" / "+work.agentPaper.pages+" 页"} · 已交回 {work.agentPaper.expected?work.agentPaper.expected-work.agentPaper.missing.length:completed.length}{work.agentPaper.expected ? " / "+work.agentPaper.expected : ""} 题
         {!!work.agentPaper.missing.length && " · 待交齐 "+work.agentPaper.missing.join("、")}
       </small>}
       {error ? <p role="alert">{error}</p> : !running && work.message && <p role="status">{work.message}</p>}
@@ -175,18 +118,12 @@ export function IntakeWorkBar({
           </div>
         </details>
       )}
-      {!running && !work.batchActive && canContinue && (
-        <small>
-          按已保存题序处理，结果仅供核对。
-          {shared ? "本机交回后会停止共享。" : "要让其他助教接手，可在下方共享选题。"}
-        </small>
-      )}
       {!!total && (
         <TaskLookup
           key={revision}
           url={url}
           select={select}
-          disabled={locked || !!work.layout || !!running?.locating}
+          disabled={locked}
         />
       )}
     </section>

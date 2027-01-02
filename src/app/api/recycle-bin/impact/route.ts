@@ -11,7 +11,6 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json(await getRecycleImpact(kind, id));
   } catch (error) {
-    console.error("GET /api/recycle-bin/impact", error);
     const failure = safeApiError(error, "读取删除影响失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

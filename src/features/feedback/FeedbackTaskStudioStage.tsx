@@ -58,16 +58,6 @@ function feedbackQueueItemStatusLabel(item: QueueItem) {
   return "有稿 · 待复核";
 }
 
-function feedbackStudioConfiguredApproachLabel(record: {
-  generationApproach?: "restricted" | "free" | null;
-  generationApproachLabel?: string;
-  legacyReadonly?: boolean;
-}) {
-  if (record.legacyReadonly === true) return record.generationApproachLabel?.trim() || feedbackGenerationApproachLabel(null);
-  if (record.generationApproach) return record.generationApproachLabel?.trim() || feedbackGenerationApproachLabel(record.generationApproach);
-  return "生成方式未标注";
-}
-
 export function shouldRefreshFeedbackTaskBatch(status: string) {
   return status !== "archived";
 }

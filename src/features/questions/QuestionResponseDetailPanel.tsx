@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import {useEffect,useState} from "react";
 import {modeLabel,type LessonReview} from "@/lib/contracts/grading";
 import { Badge, Card, StatusBanner } from "@/components/ui";
@@ -77,10 +78,10 @@ export function QuestionResponseDetailPanel({ response }: QuestionResponseDetail
           </div>
           {!originalLayer.initialImageAssetId&&<OriginalCard key={response.responseId} id={response.responseId}/>}
           {originalLayer.initialImageAssetId && (
-            <img
-              src={`/api/question-assets/${encodeURIComponent(originalLayer.initialImageAssetId)}/content`}
+            <Image unoptimized width={800} height={560}
+              src={`/api/question-assets/${encodeURIComponent(originalLayer.initialImageAssetId)}/content?responseId=${encodeURIComponent(response.responseId)}`}
               alt={`${response.studentName}首次作答原图`}
-              className="max-h-48 rounded border border-[var(--color-border)] object-contain"
+              className="h-auto w-auto max-w-full max-h-48 rounded border border-[var(--color-border)] object-contain"
             />
           )}
           {originalLayer.prompts.length > 0 && (
@@ -102,10 +103,10 @@ export function QuestionResponseDetailPanel({ response }: QuestionResponseDetail
                 {originalLayer.revisedAnswerText ?? "（仅附图）"}
               </span>
               {originalLayer.revisedImageAssetId && (
-                <img
-                  src={`/api/question-assets/${encodeURIComponent(originalLayer.revisedImageAssetId)}/content`}
+                <Image unoptimized width={800} height={560}
+                  src={`/api/question-assets/${encodeURIComponent(originalLayer.revisedImageAssetId)}/content?responseId=${encodeURIComponent(response.responseId)}`}
                   alt={`${response.studentName}修订作答原图`}
-                  className="mt-1.5 max-h-48 rounded border border-[var(--color-border)] object-contain"
+                  className="mt-1.5 h-auto w-auto max-w-full max-h-48 rounded border border-[var(--color-border)] object-contain"
                 />
               )}
             </div>

@@ -59,7 +59,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(await generateTeachingSummary(parsed.data));
   } catch (error) {
     const safe = mapServiceError(error);
-    console.error(`[/api/report/teaching-summary] POST error (${safe.diagnosticId ?? "no-diagnostic-id"}):`, error);
     return NextResponse.json(apiErrorBody(safe), { status: safe.status });
   }
 }

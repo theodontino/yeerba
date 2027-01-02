@@ -10,7 +10,7 @@ async function main() {
   assertSafeTestDatabaseUrl();
   const {title,pdf,rows}=JSON.parse(readFileSync(0,"utf8")) as {
     title:string;pdf:string;
-    rows:Array<{stem:string;top:number;bottom:number;printed?:string;printedAnalysis?:string}>;
+    rows:Array<{stem:string;shared?:string;brief?:string;top:number;bottom:number;printed?:string;printedAnalysis?:string}>;
   };
   const form=new FormData();
   form.set("file",new File([Uint8Array.from(Buffer.from(pdf,"base64"))],title,{type:"application/pdf"}));
@@ -28,8 +28,8 @@ async function main() {
   await call("paper",{page:1});
   if(rows.some(q=>q.printed))await call("paper",{page:2});
   await call("review",{expected:rows.map((_,i)=>i+1)});
-  for (const [i,{stem,top,bottom}] of rows.entries())
-    await call("draft",{no:i+1,regions:[{page:1,top,bottom}],stem,brief:stem});
+  for (const [i,{stem,shared,brief,top,bottom}] of rows.entries())
+    await call("draft",{no:i+1,regions:[{page:1,top,bottom}],shared,stem,brief:brief??stem});
   await call("deliver",{items:rows.map(({printed,printedAnalysis},i)=>({
     no:i+1,...(printed?{printed,printedAnalysis,answerPage:2}:{})
   }))});

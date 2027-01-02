@@ -1,17 +1,16 @@
-import {readMaterialMeta} from "./source-questions";
-import type {QuestionGroup} from "@/lib/question-bank/question-groups";
-import type { Prisma } from "@/generated/prisma/client";
-import { createHash } from "node:crypto";
+import { mapVersionDto as toQuestionVersionDto, mapAnnotationDto as toQuestionAnnotationDto } from "@/lib/question-bank/version-view";
+import { optionLines, sourceImages } from "@/lib/question-bank/paper-images";
+import { scanCaptureNote, wholePromptImage } from "@/lib/question-bank/prompt-layout";
+import { readMaterialMeta } from "./source-questions";
+import { type StoredMaterialPagesMeta } from "./material-meta";
+import { type Prisma } from "@/generated/prisma/client";
 import {
-  AnnotationSourceSchema,
   QuestionAnalysisStatusSchema,
   QuestionChangeKindSchema,
   QuestionCreatedBySchema,
   QuestionDetailDtoSchema,
   RegionRectSchema,
-  type AnnotationSource,
   type QuestionAnalysisStatus,
-  type QuestionAnnotationDto,
   type QuestionChangeKind,
   type QuestionCreatedBy,
   type QuestionDetailDto,
@@ -22,79 +21,37 @@ import {
 } from "@/lib/contracts/question-bank";
 import { prisma } from "@/lib/prisma";
 import { intakeContentIssue } from "@/lib/question-bank/intake-analysis";
-import {
-  detectStudentAnswerLeakMarkers,
-  inferSourceKindFromMime,
-  normalizeQuestionNo,
-  parseSourceMaterial,
-  type ParsedPageInfo,
-  type ParsedQuestionCandidate,
-  type ParsedSourceMaterial,
-} from "@/lib/question-bank/paper-parser";
+import { normalizeQuestionNo, type ParsedPageInfo, type ParsedQuestionCandidate } from "@/lib/question-bank/paper-parser";
 import { ServiceError } from "./service-error";
-import { readQuestionAsset, cropRegion, stitchVertical, storeQuestionAsset } from "@/services/question-asset-storage";
+import { probeImageDimensions, readQuestionAsset, cropRegion, stitchVertical } from "@/services/question-asset-storage";
+import {
+  assertCleanPrompt,
+  StudentAnswerLeakError,
+  parseJsonArray,
+  sha256Hex,
+} from "./question-source-material";
+export {
+  StudentAnswerLeakError,
+  hasIntakeSource,
+  type IngestSourceMaterialInput,
+  type IngestSourceMaterialResult,
+  ingestSourceMaterial,
+} from "./question-source-material";
+export {
+  type AddQuestionAnnotationInput,
+  addQuestionAnnotation,
+  type BatchAnnotateQuestionItemInput,
+  type BatchAnnotateQuestionReceipt,
+  type BatchAnnotateQuestionsResult,
+  batchAnnotateQuestions,
+  type ConfirmQuestionAnnotationInput,
+  confirmQuestionAnnotation,
+  type ListQuestionAnnotationsInput,
+  listQuestionAnnotations,
+} from "./question-annotations";
 
-export class StudentAnswerLeakError extends Error {
-  readonly markers: string[];
-
-  constructor(message: string, markers: string[] = []) {
-    super(message);
-    this.name = "StudentAnswerLeakError";
-    this.markers = markers;
-  }
-}
-
-export interface StoredMaterialPagesMeta {
-  groups?:QuestionGroup[];
-  layoutPending?: boolean;
-  pageDraft?: { original: ParsedPageInfo[]; answers: ParsedPageInfo[]; peerRevision?: string };
-  intake?: import("@/lib/contracts/question-intake").IntakeState;
-  review?: import("@/lib/contracts/material-review").MaterialReview;
-  version: number;
-  needsManualRegion: boolean;
-  manualRegionReason: string | null;
-  pageRasterAssetIds: string[];
-  embeddedImageAssetMap: Record<string, string>;
-  pages: ParsedPageInfo[];
-  questions: ParsedQuestionCandidate[];
-}
-
-// Word paragraphs can be cited without page coordinates. Never treat a
-// damaged PDF, or a filename alone, as a native document.
-export function hasIntakeSource(meta: StoredMaterialPagesMeta, mimeType: string) {
-  if (meta.pageRasterAssetIds.length) return true;
-  return mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    && meta.pages.length === 1 && meta.pages[0].textLines.some(l => l.text.trim());
-}
-
-export interface IngestSourceMaterialInput {
-  title: string;
-  sourceKind?: SourceKind;
-  mimeType: string;
-  buffer: Buffer;
-  pageImages?: Buffer[];
-  originNote?: string;
-  usageScope?: string;
-}
-
-export interface IngestSourceMaterialResult {
-  material: {
-    id: string;
-    sha256: string;
-    title: string;
-    sourceKind: SourceKind;
-    fileAssetId: string;
-    mimeType: string;
-    pageCount: number | null;
-    usageScope: string;
-    originNote: string | null;
-    createdAt: string;
-  };
-  parsed: Omit<ParsedSourceMaterial, "pageCount" | "generatedPageImages"> & { pageCount: number | null };
-  pageRasterAssetIds: string[];
-  embeddedImageAssetMap: Record<string, string>;
-  deduplicated: boolean;
-}
+export { toQuestionVersionDto, toQuestionAnnotationDto };
+export { parseStoredMaterialMeta, type StoredMaterialPagesMeta } from "./material-meta";
 
 export type StudentAnswerLeakCheckFn = (payload: {
   sharedStemText: string | null;
@@ -144,53 +101,8 @@ export type CaptureQuestionResult =
       appearance: QuestionSourceAppearanceDto;
     };
 
-function sha256Hex(buffer: Buffer): string {
-  return createHash("sha256").update(buffer).digest("hex");
-}
-
-function detectImageMime(buffer: Buffer): string {
-  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
-  if (buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
-  if (buffer.toString("utf8", 0, 256).includes("<svg")) return "image/svg+xml";
-  return "image/png";
-}
-
-function parseJsonArray<T>(raw: string | null | undefined, fallback: T[] = []): T[] {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function parseStoredMaterialMeta(pagesJson: string): StoredMaterialPagesMeta {
-  try {
-    const parsed = JSON.parse(pagesJson) as Partial<StoredMaterialPagesMeta>;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return {
-        version: parsed.version ?? 1,
-        ...(parsed.layoutPending === true ? {layoutPending:true, pageDraft:parsed.pageDraft} : {}),
-        groups: parsed.groups,
-        review: parsed.review,
-        intake:parsed.intake,
-        needsManualRegion: Boolean(parsed.needsManualRegion),
-        manualRegionReason: parsed.manualRegionReason ?? null,
-        pageRasterAssetIds: Array.isArray(parsed.pageRasterAssetIds) ? parsed.pageRasterAssetIds : [],
-        embeddedImageAssetMap: parsed.embeddedImageAssetMap && typeof parsed.embeddedImageAssetMap === "object" ? parsed.embeddedImageAssetMap : {},
-        pages: Array.isArray(parsed.pages) ? parsed.pages : [],
-        questions: Array.isArray(parsed.questions) ? parsed.questions : [],
-      };
-    }
-  } catch {
-    // ignore malformed json
-  }
-  return { version: 1, needsManualRegion: false, manualRegionReason: null, pageRasterAssetIds: [], embeddedImageAssetMap: {}, pages: [], questions: [] };
-}
-
 export async function assertCleanQuestionContent(payload: {
+  options?: string[];
   sharedStemText: string | null;
   stemText: string;
   answerText: string | null;
@@ -199,13 +111,7 @@ export async function assertCleanQuestionContent(payload: {
   customCheck?: StudentAnswerLeakCheckFn;
   assetClient?: Pick<typeof prisma, "questionAsset">;
 }): Promise<void> {
-  const markers = [
-    ...detectStudentAnswerLeakMarkers(payload.sharedStemText ?? ""),
-    ...detectStudentAnswerLeakMarkers(payload.stemText),
-  ];
-  if (markers.length > 0) {
-    throw new StudentAnswerLeakError("题干或共用题干包含疑似学生作答标记，禁止混入干净题面", markers);
-  }
+  assertCleanPrompt(payload.sharedStemText,payload.stemText,payload.options);
   if (payload.customCheck) {
     payload.customCheck({
       sharedStemText: payload.sharedStemText,
@@ -227,42 +133,6 @@ export async function assertCleanQuestionContent(payload: {
       throw new StudentAnswerLeakError("禁止将学生作答截图 (response_crop) 绑定为题目原图", leaked.map((a) => a.id));
     }
   }
-}
-
-export function toQuestionVersionDto(row: {
-  id: string;
-  questionId: string;
-  versionNumber: number;
-  changeKind: string;
-  sharedStemText: string | null;
-  stemText: string;
-  optionsJson: string;
-  answerText: string | null;
-  analysisText: string | null;
-  analysisStatus: string;
-  originalImageAssetId: string | null;
-  diagramAssetIdsJson: string;
-  createdBy: string;
-  changeNote: string | null;
-  createdAt: Date;
-}): QuestionVersionDto {
-  return {
-    id: row.id,
-    questionId: row.questionId,
-    versionNumber: row.versionNumber,
-    changeKind: QuestionChangeKindSchema.parse(row.changeKind),
-    sharedStemText: row.sharedStemText,
-    stemText: row.stemText,
-    options: parseJsonArray<string>(row.optionsJson),
-    answerText: row.answerText,
-    analysisText: row.analysisText,
-    analysisStatus: QuestionAnalysisStatusSchema.parse(row.analysisStatus),
-    originalImageAssetId: row.originalImageAssetId,
-    diagramAssetIds: parseJsonArray<string>(row.diagramAssetIdsJson),
-    createdBy: QuestionCreatedBySchema.parse(row.createdBy),
-    changeNote: row.changeNote,
-    createdAt: row.createdAt.toISOString(),
-  };
 }
 
 export function toQuestionAppearanceDto(row: {
@@ -302,36 +172,6 @@ export function toQuestionAppearanceDto(row: {
   };
 }
 
-export function toQuestionAnnotationDto(row: {
-  id: string;
-  questionId: string;
-  questionVersionId?: string | null;
-  dimension: string;
-  tag: string;
-  description: string | null;
-  evidence: string | null;
-  targetPart: string | null;
-  source: string;
-  supersedesId: string | null;
-  isActive: boolean;
-  createdAt: Date;
-}): QuestionAnnotationDto {
-  return {
-    id: row.id,
-    questionId: row.questionId,
-    questionVersionId: row.questionVersionId ?? null,
-    dimension: row.dimension,
-    tag: row.tag,
-    description: row.description,
-    evidence: row.evidence,
-    targetPart: row.targetPart,
-    source: AnnotationSourceSchema.parse(row.source),
-    supersedesId: row.supersedesId,
-    isActive: row.isActive,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
 export async function getQuestionDetail(questionId: string): Promise<QuestionDetailDto | null> {
   const row = await prisma.question.findUnique({
     where: { id: questionId },
@@ -358,140 +198,6 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   });
-}
-
-export async function ingestSourceMaterial(
-  input: IngestSourceMaterialInput,
-): Promise<IngestSourceMaterialResult> {
-  const kind = inferSourceKindFromMime(input.mimeType);
-  if (input.sourceKind && input.sourceKind !== kind) throw new ServiceError("材料类型与原件格式不符", 400);
-  const sha256 = sha256Hex(input.buffer);
-  const existing = await prisma.sourceMaterial.findUnique({ where: { sha256 } });
-  if (existing && existing.mimeType !== input.mimeType) throw new ServiceError("补录材料类型不一致", 409);
-  const cached=existing?parseStoredMaterialMeta(existing.pagesJson):null;
-  if (existing && !input.pageImages?.length && (cached?.intake||cached?.review ||
-      !!cached?.questions.length || (kind === "pdf" &&
-      typeof existing.pageCount === "number" && existing.pageCount > 0 &&
-      parseStoredMaterialMeta(existing.pagesJson).pageRasterAssetIds.length >= existing.pageCount))) {
-    const meta = await readMaterialMeta(existing.pagesJson);
-    return {
-      material: {
-        id: existing.id,
-        sha256: existing.sha256,
-        title: existing.title,
-        sourceKind: existing.sourceKind as SourceKind,
-        fileAssetId: existing.fileAssetId,
-        mimeType: existing.mimeType,
-        pageCount: existing.pageCount,
-        usageScope: existing.usageScope,
-        originNote: existing.originNote,
-        createdAt: existing.createdAt.toISOString(),
-      },
-      parsed: {
-        title: existing.title,
-        sourceKind: existing.sourceKind as SourceKind,
-        pageCount: existing.pageCount,
-        needsManualRegion: meta.needsManualRegion,
-        manualRegionReason: meta.manualRegionReason,
-        pages: meta.pages,
-        questions: meta.questions,
-        embeddedImages: [],
-        leakedMarkersFound: [],
-      },
-      pageRasterAssetIds: meta.pageRasterAssetIds,
-      embeddedImageAssetMap: meta.embeddedImageAssetMap,
-      deduplicated: true,
-    };
-  }
-
-  if(existing && (cached?.review||cached?.intake))throw new ServiceError("已有审核草稿，不能用新页图覆盖，请保留原件另存修订",409);
-  const inferredKind = kind;
-  const fileAsset = await storeQuestionAsset(input.buffer, "source_material", input.mimeType);
-  const parsed = await parseSourceMaterial({
-    buffer: input.buffer,
-    mimeType: input.mimeType,
-    title: input.title,
-    pageImages: input.pageImages,
-  });
-  if (cached?.questions.length) throw new ServiceError("原件已有题目，请保留当前结果，不可覆盖。",409);
-  const pageImages = input.pageImages?.length ? input.pageImages : parsed.generatedPageImages;
-
-  const pageRasterAssetIds: string[] = [];
-  if (pageImages && pageImages.length > 0) {
-    for (const pageBuf of pageImages) {
-      const rasterAsset = await storeQuestionAsset(pageBuf, "page_raster", detectImageMime(pageBuf));
-      pageRasterAssetIds.push(rasterAsset.id);
-    }
-  } else if (inferredKind === "image") {
-    pageRasterAssetIds.push(fileAsset.id);
-  }
-
-  if (existing) {
-    const prior = parseStoredMaterialMeta(existing.pagesJson).pageRasterAssetIds;
-    if (prior.some((id, index) => id && id !== pageRasterAssetIds[index])) {
-      throw new ServiceError("补录须按页序提供完整页图，不能替换或丢弃已有页面", 409);
-    }
-  }
-  const embeddedImageAssetMap: Record<string, string> = {};
-  for (const img of parsed.embeddedImages) {
-    const asset = await storeQuestionAsset(img.buffer, "diagram_crop", img.mimeType);
-    embeddedImageAssetMap[img.key] = asset.id;
-  }
-
-  const pagesMeta: StoredMaterialPagesMeta = {
-    version: 1,
-    layoutPending: true,
-    needsManualRegion: parsed.needsManualRegion,
-    manualRegionReason: parsed.manualRegionReason,
-    pageRasterAssetIds,
-    embeddedImageAssetMap,
-    pages: parsed.pages,
-    questions: parsed.questions,
-  };
-
-  if (existing) {
-    const updated = await prisma.sourceMaterial.updateMany({
-      where: { id: existing.id, pagesJson: existing.pagesJson },
-      data: { pagesJson: JSON.stringify(pagesMeta), pageCount: Math.max(1, parsed.pageCount) },
-    });
-    if (!updated.count) throw new ServiceError("材料已更新，请重新读取", 409);
-  }
-  const created = await prisma.sourceMaterial.upsert({
-    where: { sha256 },
-    create: {
-      sha256,
-      title: input.title,
-      sourceKind: inferredKind,
-      fileAssetId: fileAsset.id,
-      mimeType: input.mimeType,
-      pageCount: Math.max(1, parsed.pageCount),
-      usageScope: input.usageScope ?? "private_teaching",
-      originNote: input.originNote ?? null,
-      pagesJson: JSON.stringify(pagesMeta),
-    },
-    update: {},
-  });
-
-  const { generatedPageImages: _generatedPageImages, ...publicParsed } = parsed;
-  void _generatedPageImages;
-  return {
-    material: {
-      id: created.id,
-      sha256: created.sha256,
-      title: created.title,
-      sourceKind: created.sourceKind as SourceKind,
-      fileAssetId: created.fileAssetId,
-      mimeType: created.mimeType,
-      pageCount: created.pageCount,
-      usageScope: created.usageScope,
-      originNote: created.originNote,
-      createdAt: created.createdAt.toISOString(),
-    },
-    parsed: publicParsed,
-    pageRasterAssetIds,
-    embeddedImageAssetMap,
-    deduplicated: Boolean(existing),
-  };
 }
 
 function canonicalRegionsKey(regions: RegionRect[]): string {
@@ -541,8 +247,15 @@ function findCandidate(questions: ParsedQuestionCandidate[], rawQuestionNo?: str
 
 async function verifyQuestionImage(id: string) {
   const { asset, buffer } = await readQuestionAsset(id);
-  if (!asset.mimeType.startsWith("image/") || !asset.width || !asset.height || sha256Hex(buffer) !== asset.sha256) {
-    throw new ServiceError("题图无效或文件已损坏", 409);
+  const invalid = () => new ServiceError("题图无效或文件已损坏", 409);
+  if (!asset.mimeType.startsWith("image/") || buffer.length !== asset.sizeBytes || sha256Hex(buffer) !== asset.sha256)
+    throw invalid();
+  // Early imports omitted the dimensions. Probe the verified file locally
+  // without changing its receipt or assuming every legacy image is readable.
+  if (!asset.width || !asset.height) {
+    const size = await probeImageDimensions(buffer,asset.mimeType);
+    if (!size.width || !size.height || asset.width && size.width!==asset.width ||
+        asset.height && size.height!==asset.height) throw invalid();
   }
 }
 
@@ -623,15 +336,17 @@ async function executeCapture(
   const stemText = (input.stemOverride ?? candidate?.stemText ?? "").trim()
     || (validRegions.length > 0 ? `[图像题目 ${normalizedNo || locatorFingerprint}]` : "");
   const options = input.optionsOverride ?? candidate?.options ?? [];
+  // A privacy violation must not be persisted as an incomplete capture.
+  assertCleanPrompt(sharedStemText,stemText,options);
   const concern = intakeContentIssue({sharedStemText,stemText,options});
   if(concern) return incomplete(concern);
   const answerText = input.answerOverride !== undefined ? input.answerOverride : (candidate?.answerText ?? null);
   const analysisText = input.analysisOverride !== undefined ? input.analysisOverride : (candidate?.analysisText ?? null);
   const analysisStatus: QuestionAnalysisStatus = analysisText && analysisText.trim() ? "complete" : "pending_supplement";
 
-  const mappedDiagrams = (candidate?.diagramRefs ?? [])
-    .map((ref) => meta.embeddedImageAssetMap[ref])
-    .filter((id): id is string => Boolean(id));
+  const imageMap = candidate ? sourceImages(meta.embeddedImageAssetMap,{...candidate,
+    stemText,sharedStemText,options,answerText,analysisText}) : [];
+  const mappedDiagrams = imageMap.map(i=>i.id);
   const diagramAssetIds = [...new Set([...(input.diagramAssetIds ?? []), ...mappedDiagrams])];
   const requiresRaster = material.mimeType !== "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || hasExplicitRegions;
   if (candidate?.requiresManualCrop && !hasExplicitRegions) {
@@ -699,12 +414,16 @@ async function executeCapture(
       const createdQ=source?{id:source.questionId}:await tx.question.create({
         data:{subject:input.subject??"chemistry",level:input.level??"L0",analysisStatus}
       });
-      const content={sharedStemText,stemText,optionsJson:JSON.stringify(options),answerText,analysisText,
+      const outlineJson=candidate?.outline && candidate.stemText===stemText &&
+        JSON.stringify(candidate.options)===JSON.stringify(options)?JSON.stringify(candidate.outline):null;
+      const content={outlineJson,sharedStemText,stemText,optionsJson:JSON.stringify(options),answerText,analysisText,
         analysisStatus,originalImageAssetId,diagramAssetIdsJson:JSON.stringify(diagramAssetIds)};
       const same=prior && Object.entries(content).every(([k,v])=>prior[k as keyof typeof content]===v);
       const createdV=same?prior:await tx.questionVersion.create({data:{
         ...content,createdBy,questionId:createdQ.id,versionNumber:(prior?.versionNumber??0)+1,
-        changeKind:prior?"content_revision":"initial_capture"
+        changeKind:prior?"content_revision":"initial_capture",
+        ...(intake?.useCropAsDiagram && originalImageAssetId && diagramAssetIds.length===1 &&
+          diagramAssetIds[0]===originalImageAssetId ? {changeNote:scanCaptureNote} : {}),
       }});
       await tx.question.update({where:{id:createdQ.id,currentVersionId:prior?.id??null},
         data:{currentVersionId:createdV.id,reviewState:"recorded",analysisStatus}});
@@ -722,6 +441,7 @@ async function executeCapture(
         hasCrossPage,
         hasSharedStem,
         regionsJson: JSON.stringify(validRegions),
+        ...(!source && !input.targetQuestionId && imageMap.length ? {imagesJson:JSON.stringify(imageMap)} : {}),
         maxScore: input.maxScore ?? null,
     };
     const appearance=source?
@@ -918,11 +638,17 @@ export async function reviseQuestionVersion(
 
     const nextStem = input.stemText !== undefined ? input.stemText : latest.stemText;
     const nextShared = input.sharedStemText !== undefined ? input.sharedStemText : latest.sharedStemText;
-    const nextOptions = input.options !== undefined ? input.options : parseJsonArray<string>(latest.optionsJson);
+    const nextOptions = input.options !== undefined ? input.options : optionLines(latest.optionsJson);
     const nextAnswer = input.answerText !== undefined ? input.answerText : latest.answerText;
     const nextAnalysis = input.analysisText !== undefined ? input.analysisText : latest.analysisText;
     const nextOrigImg = input.originalImageAssetId !== undefined ? input.originalImageAssetId : latest.originalImageAssetId;
-    const nextDiagrams = input.diagramAssetIds !== undefined ? input.diagramAssetIds : parseJsonArray<string>(latest.diagramAssetIdsJson);
+    const previousDiagrams = parseJsonArray<string>(latest.diagramAssetIdsJson);
+    const scan = wholePromptImage({...latest,diagramAssetIds:previousDiagrams,options:optionLines(latest.optionsJson)});
+    const promptChanged = nextStem!==latest.stemText || nextShared!==latest.sharedStemText ||
+      JSON.stringify(nextOptions)!==JSON.stringify(optionLines(latest.optionsJson)) || nextOrigImg!==latest.originalImageAssetId;
+    // After a teacher edits the text, a former full scan remains reachable as
+    // source evidence. Do not append the old question to the teacher's new one.
+    const nextDiagrams = input.diagramAssetIds ?? (scan && promptChanged ? [] : previousDiagrams);
     const nextStatus = input.analysisStatus
       ? QuestionAnalysisStatusSchema.parse(input.analysisStatus)
       : (nextAnalysis && nextAnalysis.trim() ? "complete" : "pending_supplement");
@@ -930,6 +656,7 @@ export async function reviseQuestionVersion(
     await assertCleanQuestionContent({
       sharedStemText: nextShared,
       stemText: nextStem,
+      options: nextOptions,
       answerText: nextAnswer,
       analysisText: nextAnalysis,
       assetIds: [nextOrigImg ?? "", ...nextDiagrams],
@@ -944,6 +671,7 @@ export async function reviseQuestionVersion(
         changeKind,
         sharedStemText: nextShared,
         stemText: nextStem,
+        outlineJson: nextStem===latest.stemText && JSON.stringify(nextOptions)===latest.optionsJson ? latest.outlineJson:null,
         optionsJson: JSON.stringify(nextOptions),
         answerText: nextAnswer,
         analysisText: nextAnalysis,
@@ -951,7 +679,7 @@ export async function reviseQuestionVersion(
         originalImageAssetId: nextOrigImg,
         diagramAssetIdsJson: JSON.stringify(nextDiagrams),
         createdBy,
-        changeNote: input.changeNote ?? null,
+        changeNote: input.changeNote ?? (scan && !promptChanged ? scanCaptureNote : null),
       },
     });
     const changed = await tx.question.updateMany({
@@ -972,387 +700,4 @@ export async function reviseQuestionVersion(
   const version = detail.versions.find((v) => v.id === versionId);
   if (!version) throw new Error("Failed to find revised version");
   return { question: detail, version };
-}
-
-const VERSION_BOUND_ANNOTATION_DIMENSIONS = new Set([
-  "exam_pattern","solution_method","response_format","integration","difficulty",
-  "prerequisite_check",
-  "image_semantics",
-  "prerequisite_knowledge",
-]);
-
-export interface AddQuestionAnnotationInput {
-  questionId: string;
-  questionVersionId?: string | null;
-  dimension: string;
-  tag: string;
-  description?: string | null;
-  evidence?: string | null;
-  targetPart?: string | null;
-  source: AnnotationSource;
-  supersedesId?: string | null;
-}
-
-export async function addQuestionAnnotation(input: AddQuestionAnnotationInput): Promise<QuestionAnnotationDto> {
-  const source = AnnotationSourceSchema.parse(input.source);
-  const dimension = input.dimension.trim();
-  const tag = input.tag.trim();
-  if (!dimension || !tag) {
-    throw new ServiceError("标注维度和标签不能为空", 400);
-  }
-  const created = await prisma.$transaction(async (tx) => {
-    const question = await tx.question.findUnique({
-      where: { id: input.questionId },
-      select: { id: true, currentVersionId: true },
-    });
-    if (!question) throw new ServiceError(`题目不存在: ${input.questionId}`, 404);
-
-    let resolvedVersionId: string | null;
-    if (input.questionVersionId !== undefined) {
-      if (input.questionVersionId) {
-        const version = await tx.questionVersion.findFirst({
-          where: { id: input.questionVersionId, questionId: input.questionId },
-          select: { id: true },
-        });
-        if (!version) {
-          throw new ServiceError("目标题目版本不存在或不属于该题目", 400);
-        }
-        resolvedVersionId = version.id;
-      } else {
-        resolvedVersionId = null;
-      }
-    } else {
-      resolvedVersionId = VERSION_BOUND_ANNOTATION_DIMENSIONS.has(dimension)
-        ? (question.currentVersionId ?? null)
-        : null;
-    }
-
-    if (input.supersedesId) {
-      const target = await tx.questionAnnotation.findUnique({ where: { id: input.supersedesId } });
-      if (!target || target.questionId !== input.questionId) {
-        throw new ServiceError(`要替代的标注不存在: ${input.supersedesId}`, 404);
-      }
-      if (target.source === "teacher" && source !== "teacher") {
-        throw new ServiceError("非教师来源不得替代或停用教师已确认标注", 403);
-      }
-      await tx.questionAnnotation.update({ where: { id: input.supersedesId }, data: { isActive: false } });
-    }
-    return tx.questionAnnotation.create({
-      data: {
-        questionId: input.questionId,
-        questionVersionId: resolvedVersionId,
-        dimension,
-        tag,
-        description: input.description?.trim() || null,
-        evidence: input.evidence?.trim() || null,
-        targetPart: input.targetPart?.trim() || null,
-        source,
-        supersedesId: input.supersedesId ?? null,
-        isActive: true,
-      },
-    });
-  });
-  return toQuestionAnnotationDto(created);
-}
-
-export interface BatchAnnotateQuestionItemInput {
-  questionId: string;
-  questionVersionId?: string | null;
-  dimension: string;
-  tag: string;
-  description?: string | null;
-  evidence?: string | null;
-  targetPart?: string | null;
-  source?: "ai";
-}
-
-export interface BatchAnnotateQuestionReceipt {
-  questionId: string;
-  status: "created" | "skipped_existing" | "skipped_teacher_locked";
-  annotationId?: string;
-}
-
-export interface BatchAnnotateQuestionsResult {
-  receipts: BatchAnnotateQuestionReceipt[];
-  summary: {
-    total: number;
-    createdCount: number;
-    skippedExistingCount: number;
-    skippedTeacherLockedCount: number;
-  };
-}
-
-function normalizeAnnotationKey(value: string): string {
-  return value.trim().normalize("NFKC");
-}
-
-export async function batchAnnotateQuestions(
-  items: BatchAnnotateQuestionItemInput[],
-): Promise<BatchAnnotateQuestionsResult> {
-  if (!Array.isArray(items) || items.length === 0) {
-    throw new ServiceError("批量标注列表不能为空", 400);
-  }
-  for (const item of items) {
-    if (item.source !== undefined && item.source !== "ai") {
-      throw new ServiceError("批量候选标注仅支持 source: ai", 400);
-    }
-    if (!item.dimension?.trim() || !item.tag?.trim()) {
-      throw new ServiceError("标注维度和标签不能为空", 400);
-    }
-  }
-
-  const receipts = await prisma.$transaction(async (tx) => {
-    const uniqueQuestionIds = Array.from(new Set(items.map((item) => item.questionId)));
-    const foundQuestions = await tx.question.findMany({
-      where: { id: { in: uniqueQuestionIds } },
-      select: { id: true, currentVersionId: true },
-    });
-    const currentVersionByQuestion = new Map(foundQuestions.map((q) => [q.id, q.currentVersionId ?? null]));
-    for (const qid of uniqueQuestionIds) {
-      if (!currentVersionByQuestion.has(qid)) {
-        throw new ServiceError(`题目不存在: ${qid}`, 404);
-      }
-    }
-
-    const explicitVersionIds = Array.from(
-      new Set(
-        items
-          .map((item) => item.questionVersionId)
-          .filter((id): id is string => typeof id === "string" && id.trim().length > 0),
-      ),
-    );
-    const versionOwnerById = new Map<string, string>();
-    if (explicitVersionIds.length > 0) {
-      const versionRows = await tx.questionVersion.findMany({
-        where: { id: { in: explicitVersionIds } },
-        select: { id: true, questionId: true },
-      });
-      for (const vr of versionRows) {
-        versionOwnerById.set(vr.id, vr.questionId);
-      }
-      for (const item of items) {
-        if (item.questionVersionId && versionOwnerById.get(item.questionVersionId) !== item.questionId) {
-          throw new ServiceError("目标题目版本不存在或不属于该题目", 400);
-        }
-      }
-    }
-
-    const activeRows = await tx.questionAnnotation.findMany({
-      where: { questionId: { in: uniqueQuestionIds }, isActive: true },
-      orderBy: { createdAt: "asc" },
-    });
-    const byQuestion = new Map<string, typeof activeRows>();
-    for (const row of activeRows) {
-      const list = byQuestion.get(row.questionId) ?? [];
-      list.push(row);
-      byQuestion.set(row.questionId, list);
-    }
-
-    const results: BatchAnnotateQuestionReceipt[] = [];
-    for (const item of items) {
-      const dim = item.dimension.trim();
-      const tag = item.tag.trim();
-      const normDim = normalizeAnnotationKey(dim);
-      const normTag = normalizeAnnotationKey(tag);
-      const normEvidence = item.evidence != null && item.evidence.trim() !== "" ? item.evidence.trim() : null;
-      const normDescription = item.description != null && item.description.trim() !== "" ? item.description.trim() : null;
-      const normTargetPart = item.targetPart != null && item.targetPart.trim() !== "" ? item.targetPart.trim() : null;
-      const resolvedVersionId = item.questionVersionId !== undefined
-        ? (item.questionVersionId || null)
-        : (VERSION_BOUND_ANNOTATION_DIMENSIONS.has(dim)
-          ? (currentVersionByQuestion.get(item.questionId) ?? null)
-          : null);
-
-      const currentActive = byQuestion.get(item.questionId) ?? [];
-      const teacherLocked = currentActive.find(
-        (row) =>
-          row.source === "teacher"
-          && normalizeAnnotationKey(row.dimension) === normDim
-          && normalizeAnnotationKey(row.tag) === normTag
-          && (resolvedVersionId === null || row.questionVersionId === null || row.questionVersionId === resolvedVersionId)
-          && (dim !== "image_semantics" || (row.targetPart ?? null) === normTargetPart),
-      );
-      if (teacherLocked) {
-        results.push({
-          questionId: item.questionId,
-          status: "skipped_teacher_locked",
-          annotationId: teacherLocked.id,
-        });
-        continue;
-      }
-
-      const existingAi = currentActive.find(
-        (row) =>
-          row.source === "ai"
-          && normalizeAnnotationKey(row.dimension) === normDim
-          && normalizeAnnotationKey(row.tag) === normTag
-          && (row.questionVersionId ?? null) === resolvedVersionId
-          && (dim !== "image_semantics" || (row.targetPart ?? null) === normTargetPart)
-          && (row.evidence != null && row.evidence.trim() !== "" ? row.evidence.trim() : null) === normEvidence,
-      );
-      if (existingAi) {
-        results.push({
-          questionId: item.questionId,
-          status: "skipped_existing",
-          annotationId: existingAi.id,
-        });
-        continue;
-      }
-
-      const created = await tx.questionAnnotation.create({
-        data: {
-          questionId: item.questionId,
-          questionVersionId: resolvedVersionId,
-          dimension: dim,
-          tag,
-          description: normDescription,
-          evidence: normEvidence,
-          targetPart: normTargetPart,
-          source: "ai",
-          supersedesId: null,
-          isActive: true,
-        },
-      });
-      currentActive.push(created);
-      byQuestion.set(item.questionId, currentActive);
-      results.push({
-        questionId: item.questionId,
-        status: "created",
-        annotationId: created.id,
-      });
-    }
-    return results;
-  });
-
-  return {
-    receipts,
-    summary: {
-      total: receipts.length,
-      createdCount: receipts.filter((r) => r.status === "created").length,
-      skippedExistingCount: receipts.filter((r) => r.status === "skipped_existing").length,
-      skippedTeacherLockedCount: receipts.filter((r) => r.status === "skipped_teacher_locked").length,
-    },
-  };
-}
-
-export interface ConfirmQuestionAnnotationInput {
-  annotationId: string;
-  teacherTag?: string;
-  teacherDescription?: string | null;
-  teacherEvidence?: string | null;
-  teacherTargetPart?: string | null;
-}
-
-export async function confirmQuestionAnnotation(input: ConfirmQuestionAnnotationInput): Promise<{
-  annotation: QuestionAnnotationDto;
-  superseded: QuestionAnnotationDto;
-}> {
-  return prisma.$transaction(async (tx) => {
-    const old = await tx.questionAnnotation.findUnique({ where: { id: input.annotationId } });
-    if (!old) {
-      throw new ServiceError(`标注不存在: ${input.annotationId}`, 404);
-    }
-    const supersededChild = await tx.questionAnnotation.findFirst({
-      where: { supersedesId: old.id },
-      select: { id: true },
-    });
-    if (!old.isActive || supersededChild) {
-      throw new ServiceError("该标注已被替代或已失效，请刷新后操作", 409);
-    }
-
-    const nextTag = input.teacherTag !== undefined ? input.teacherTag.trim() : old.tag;
-    if (!nextTag) {
-      throw new ServiceError("确认后的标签不能为空", 400);
-    }
-    const nextDescription = input.teacherDescription !== undefined
-      ? (input.teacherDescription?.trim() || null)
-      : old.description;
-    const nextEvidence = input.teacherEvidence !== undefined
-      ? (input.teacherEvidence?.trim() || null)
-      : old.evidence;
-    const nextTargetPart = input.teacherTargetPart !== undefined
-      ? (input.teacherTargetPart?.trim() || null)
-      : old.targetPart;
-
-    if (
-      old.source === "teacher"
-      && nextTag === old.tag
-      && nextDescription === old.description
-      && nextEvidence === old.evidence
-      && nextTargetPart === old.targetPart
-    ) {
-      throw new ServiceError("该标注已是教师确认版本且内容未变化", 409);
-    }
-
-    const updated = await tx.questionAnnotation.updateMany({
-      where: { id: old.id, isActive: true },
-      data: { isActive: false },
-    });
-    if (updated.count !== 1) {
-      throw new ServiceError("标注状态已变化，请重新读取", 409);
-    }
-
-    let resolvedVersionId = old.questionVersionId ?? null;
-    if (!resolvedVersionId && VERSION_BOUND_ANNOTATION_DIMENSIONS.has(old.dimension)) {
-      const question = await tx.question.findUnique({
-        where: { id: old.questionId },
-        select: { currentVersionId: true },
-      });
-      resolvedVersionId = question?.currentVersionId ?? null;
-    }
-
-    const created = await tx.questionAnnotation.create({
-      data: {
-        questionId: old.questionId,
-        questionVersionId: resolvedVersionId,
-        dimension: old.dimension,
-        tag: nextTag,
-        description: nextDescription,
-        evidence: nextEvidence,
-        targetPart: nextTargetPart,
-        source: "teacher",
-        supersedesId: old.id,
-        isActive: true,
-      },
-    });
-
-    return {
-      annotation: toQuestionAnnotationDto(created),
-      superseded: toQuestionAnnotationDto({ ...old, isActive: false }),
-    };
-  });
-}
-
-export interface ListQuestionAnnotationsInput {
-  questionId: string;
-  dimension?: string;
-  source?: AnnotationSource;
-  activeOnly?: boolean;
-}
-
-export async function listQuestionAnnotations(input: ListQuestionAnnotationsInput): Promise<{
-  questionId: string;
-  annotations: QuestionAnnotationDto[];
-}> {
-  const source = input.source !== undefined ? AnnotationSourceSchema.parse(input.source) : undefined;
-  const question = await prisma.question.findUnique({
-    where: { id: input.questionId },
-    select: { id: true },
-  });
-  if (!question) {
-    throw new ServiceError(`题目不存在: ${input.questionId}`, 404);
-  }
-  const rows = await prisma.questionAnnotation.findMany({
-    where: {
-      questionId: input.questionId,
-      ...(input.dimension?.trim() ? { dimension: input.dimension.trim() } : {}),
-      ...(source ? { source } : {}),
-      ...(input.activeOnly !== false ? { isActive: true } : {}),
-    },
-    orderBy: { createdAt: "asc" },
-  });
-  return {
-    questionId: input.questionId,
-    annotations: rows.map(toQuestionAnnotationDto),
-  };
 }

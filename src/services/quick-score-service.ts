@@ -1,3 +1,4 @@
+import { resumeClassroomSheets } from "./grading";
 import { normalizeDimensionScore, normalizeScoreA } from "@/config/rules";
 import { metricEnabled, usesAttendance } from "@/lib/session-semantics";
 import { prisma } from "@/lib/prisma";
@@ -242,6 +243,7 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
       }, tx)
       : 0;
 
+    if (session && input.attendances?.length) await resumeClassroomSheets(tx,session.id,input.attendances.filter(a=>a.present).map(a=>a.studentId));
     if (session && (changedStudentIds.size || derivedChanges)) {
       await invalidateFeedbackPlans({
         classId: session.classId ?? undefined,

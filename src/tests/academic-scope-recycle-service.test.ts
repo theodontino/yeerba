@@ -192,7 +192,26 @@ describe("academic scope recycle service", () => {
       { type: "event_micro", outputRequirement: "测试", status: "approved", semesterId: semester.id, classId: retainedClass.id, sessionId: retainedSession.id, inputFingerprint: `${marker}-PURGE-B`, batchId: batch.id, batchOrder: 2 },
     ] });
 
+    const another=await prisma.semester.create({data:{name:marker+"-NEXT",startDate:"2100-01-01",endDate:"2100-02-01"}});
+    const unrelated = await Promise.all([semester,another].map(term=>prisma.feedbackPlan.create({data:{
+      structureVersion:2,type:"event_micro",outputRequirement:marker,status:"draft",semesterId:term.id,inputFingerprint:term.id,
+    }})));
+    const task=await prisma.teacherTask.create({data:{planId:unrelated[0].id,classId:removedClass.id,action:marker,dueType:"date"}});
+    const basket=await prisma.questionBasketRevision.create({data:{basketKey:marker,revision:1,requestKey:marker,requestHash:marker,
+      title:marker,selectionJson:"{}",contentHash:marker,ownerKey:marker}});
+    const paper=await prisma.paperSetRevision.create({data:{paperKey:marker,revision:1,requestKey:marker,requestHash:marker,title:marker,
+      basketRevisionId:basket.id,basketContentHash:marker,ownerKey:marker,approvedBy:marker}});
+    const sheets=await prisma.sheetBatch.create({data:{code:marker,requestKey:marker,paperId:paper.id,classId:removedClass.id,
+      sessionId:removedSession.id,rosterJson:"[]",layoutJson:"[]"}});
+    const result=await prisma.sheetResult.create({data:{batchId:sheets.id,studentId:student.id,marksJson:"[]",score:1,maxScore:1}});
+    await prisma.sheetPage.create({data:{batchId:sheets.id,resultId:result.id,imageHash:marker,imageLocator:marker,
+      originalLocator:marker,filePage:1,readingJson:"{}"}});
     await expect(purgeExpiredRecycleBin({ now: new Date("2099-01-01") })).resolves.toMatchObject({ purgedClasses: 1, backup: { verified: true } });
+    expect(await prisma.sheetBatch.count({where:{id:sheets.id}})).toBe(0);
+    expect(await prisma.teacherTask.count({where:{id:task.id}})).toBe(0);
+    expect(await prisma.feedbackPlan.count({where:{id:{in:unrelated.map(t=>t.id)}}})).toBe(2);
+    await prisma.paperSetRevision.delete({where:{id:paper.id}});
+    await prisma.questionBasketRevision.delete({where:{id:basket.id}});
     await expect(prisma.class.findUnique({ where: { id: removedClass.id } })).resolves.toBeNull();
     await expect(prisma.feedbackPlanBatch.findUnique({ where: { id: batch.id } })).resolves.toBeNull();
     await expect(prisma.feedbackPlan.count({ where: { batchId: batch.id } })).resolves.toBe(0);

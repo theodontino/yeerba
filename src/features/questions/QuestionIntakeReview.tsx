@@ -3,59 +3,17 @@ import {intakeTasks} from "@/lib/question-bank/intake-tasks";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { IntakeWorkBar } from "./IntakeWorkBar";
-import { TextBlock } from "./PaperItemEditor";
-import { ArrowLeft, Check, ExternalLink, FileQuestion, TriangleAlert } from "lucide-react";
-import { IntakePanel, IntakeEditor, CropEditor } from "./IntakePanel";
-import type { IntakeSheet } from "@/lib/contracts/question-intake";
+import { questionAssetUrl as asset, TextBlock } from "./QuestionContent";
+import { QuestionSourceViewer } from "./QuestionSourceViewer";
+import type { ParsedQuestionCandidate as Candidate } from "@/lib/question-bank/paper-parser";
+import { ArrowLeft, Check, FileQuestion, TriangleAlert } from "lucide-react";
+import { IntakePanel, IntakeEditor, CropEditor, type Box } from "./IntakePanel";
 import { requestJson } from "@/lib/api-client";
-import type {QuestionGroup} from "@/lib/question-bank/question-groups";
-import type { MaterialReview, SharedTaskTarget } from "@/lib/contracts/material-review";
+import type { Figure, SharedTaskTarget } from "@/lib/contracts/material-review";
 import { locateTask,taskOffset } from "@/lib/question-bank/candidate-link";
-import type { PickedPaperQuestion } from "./IndependentPaperPanel";
+import type { PickedPaperQuestion, ReviewData } from "./types";
 import styles from "./QuestionArea.module.css";
 
-type Candidate = {
-  questionNo: string;
-  rawLabel: string;
-  stemText: string;
-  sharedStemText?: string | null;
-  options: string[];
-  answerText: string | null;
-  analysisText: string | null;
-  answerPages?: [number, number];
-  answerTop?: number;
-  wordLines?: [number,number];
-  answerLine?: number;
-  pageStart: number;
-  pageEnd: number;
-  hasCrossPage: boolean;
-  diagramRefs: string[];
-  visualCount?: number;
-  requiresManualCrop?: boolean;
-  hasLeakMarkers?: boolean;
-  regions: Array<{ page?: number; x: number; y: number; w: number; h: number }>;
-};
-type ReviewData = {
-  material: { id: string; title: string; fileAssetId: string | null; pageCount: number; sourceKind: string };
-  groups?:QuestionGroup[];
-  questions: Candidate[];
-  pages: Array<{ pageNumber: number; width: number; height: number }>;
-  pageRasterAssetIds: string[];
-  manualRegionReason: string | null;
-  capturedQuestionNos: string[];
-  captured: Array<PickedPaperQuestion & { no: string }>;
-  intake: IntakeSheet;
-  pdf: boolean;
-  docx: boolean;
-  layoutPending?: boolean;
-  agentCanSearch?: boolean;
-  revision: string;
-  review?: MaterialReview;
-  companions: { id: string; title: string }[];
-  answerRasters: string[];
-};
-
-const asset = (id: string) => `/api/question-assets/${encodeURIComponent(id)}/content`;
 const fail = (error: unknown) => (error instanceof Error ? error.message : "操作未完成");
 
 
@@ -79,7 +37,6 @@ function candidateNotes(question: Candidate, data: ReviewData) {
 }
 
 export default function QuestionIntakeReview({
-  reader,
   materialId,
   initialTask,initialNo,
   onClose,
@@ -89,7 +46,6 @@ export default function QuestionIntakeReview({
   onBrowse,
   onDirty,
 }: {
-  reader: "qwen";
   materialId: string;
   initialTask?: SharedTaskTarget;
   initialNo?:string;
@@ -107,22 +63,18 @@ export default function QuestionIntakeReview({
   const [textDirty, setDirty] = useState(false);
   const [fieldsDirty, setFieldsDirty] = useState(false);
   const dirty = textDirty || fieldsDirty;
-  const [zoomed, setZoomed] = useState(false);
-  const [answers, setAnswers] = useState(false);
-
   const [reload, setReload] = useState(0);
   const refreshWork = useCallback(()=>setReload(i=>i+1),[]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [peer, setPeer] = useState("");
   const editor = useRef<HTMLDivElement>(null);
-  const viewer = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const figures = useRef(new WeakMap<HTMLFormElement, Figure[]>());
   const follow = useRef(initialTask);
   const [jump,setJump]=useState<{no:string;quote?:string;ref?:string}>();
   const focusTask = useCallback((no:string,quote?:string,ref?:string)=>{
     setSelected(no);
-    setAnswers(false);
     setJump({no,quote,ref});
   },[]);
   useEffect(()=>{
@@ -130,11 +82,10 @@ export default function QuestionIntakeReview({
     if (!data || !jump || jump.no !== selected) return;
     setJump(undefined);
     layout.current?.scrollIntoView({block:"start"});
-    viewer.current?.scrollTo(0,0);
     const stem=formRef.current?.elements.namedItem("stem");
     if(!jump.quote||!(stem instanceof HTMLTextAreaElement))return;
     const options=data.questions.find(q=>q.questionNo===selected)?.options??[];
-    const i=jump.ref?taskOffset(stem.value,options,jump.ref,jump.quote):stem.value.indexOf(jump.quote);
+    const i=jump.ref?taskOffset(stem.value,options,jump.ref,jump.quote,data?.questions.find(q=>q.questionNo===jump.no)?.outline):stem.value.indexOf(jump.quote);
     if(i<0)return;
     stem.focus({preventScroll:true});
     stem.setSelectionRange(i,i+jump.quote.length);
@@ -181,17 +132,21 @@ export default function QuestionIntakeReview({
   const question = data?.questions.find((q) => q.questionNo === selected);
   const group=data?.groups?.find(g=>g.members.some(m=>m.no===selected));
   const member=group?.members.find(m=>m.no===selected);
-  const materials=group?.context.filter(c=>!member?.uses||member.uses.includes(c.id));
+  const memberships=data?.groups?.filter(g=>g.members.some(m=>m.no===selected))??[];
+  const materials=memberships.flatMap(g=>{
+    const uses=g.members.find(m=>m.no===selected)?.uses;
+    return g.context.filter(c=>!uses||uses.includes(c.id)).map(c=>({...c,groupId:g.id}));
+  });
   const notes = data && question ? candidateNotes(question, data) : [];
   const row = data?.intake?.rows.find((r) => r.no === selected);
   const solution = row?.solution;
   const captured = !!data?.capturedQuestionNos.includes(selected);
-  const original = data?.material.fileAssetId ? asset(data.material.fileAssetId) : "";
+  const original = data?.material.fileAssetId ? asset(data.material.fileAssetId,data.material.id) : "";
   const linked = data?.review?.companion;
   const pending = data?.review?.proposal;
   const checks = data?.review?.checks ?? [];
   const adopted = data?.review?.adopted?.find((i) => i.no === selected);
-  const answerOriginal = linked ? asset(linked.fileAssetId) : original;
+  const answerOriginal = linked ? asset(linked.fileAssetId,linked.id) : original;
   const byNo = new Map(data?.questions.map((q) => [q.questionNo, q]));
   const savedOrder = data?.review?.sequence ?? [...byNo.keys()];
   const orderChanged = JSON.stringify(chosen) !== JSON.stringify(savedOrder);
@@ -245,12 +200,8 @@ export default function QuestionIntakeReview({
   }
   function prepare(answerId?: string) {
     void run(async () => {
-      const result = await update({ action: "prepare", answerId, reader });
-      await requestJson(url, {
-        method: "POST", headers: { ...json, "x-st-material-source": "local" },
-        body: JSON.stringify({ action: "runLocal", revision: result.revision }),
-      });
-      return "已交千问自主读卷。";
+      await update({action:"prepare",answerId});
+      return answerId?"答案卷已配对，可交给助教核对。":"已保留原页，可交给助教整理。";
     }, true);
   }
   function decide(adopt: boolean) {
@@ -267,16 +218,39 @@ export default function QuestionIntakeReview({
     const stop = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="stop";
     e.currentTarget.reset();
     void run(async () => {
-      const shared = !stop && !data?.review?.shared;
+      const shared = !stop;
       await update({ action: "share", shared, shareCrops: shared && shareCrops }, secret);
-      return shared ? "已允许接入本库的助教读取本次选题，使用时核验。" : "已停止共享。";
+      return shared ? (shareCrops ? "已共享选题和题面裁图。" : "已共享选题文字，题面裁图未共享。") : "已停止共享。";
     });
+  }
+  function insertFigure(box: Box, position: string) {
+    const form=formRef.current, size=data?.pages[box.page-1];
+    if (!form || !size?.width || !size.height) return;
+    const el=form.elements.namedItem(position==="stem"?"stem":"options");
+    if (!(el instanceof HTMLTextAreaElement) || el.readOnly) return;
+    const lines=el.value.split("\n");
+    const index=position==="stem" ? lines.length-1 : Number(position);
+    if (index>=lines.length) {setStatus("选项已变化，请先保存本题修改。"); return;}
+    const pending=figures.current.get(form) ?? [];
+    const ref="fig-"+(pending.length+1), tag="![图]("+ref+")";
+    pending.push({page:box.page,ref,top:1000*box.y/size.height,bottom:1000*(box.y+box.h)/size.height,
+      left:1000*box.x/size.width,right:1000*(box.x+box.w)/size.width});
+    figures.current.set(form,pending);
+    lines[index] += " "+tag;
+    el.value=lines.join("\n");
+    const start=el.value.indexOf(tag);
+    el.focus(); el.setSelectionRange(start,start+tag.length);
+    mark(true);
+    setStatus("已插入配图标记。可移动到对应文字之间，保存本题修改后生效。");
   }
   function editPayload() {
     const form = new FormData(formRef.current!);
+    const visible = ["stem","options","sharedStem"].map(k=>String(form.get(k)??"")).join("\n");
+    const placed = figures.current.get(formRef.current!)?.filter(f=>visible.includes("]("+f.ref+")"));
     return {
       questionNo: selected,
-      ...(group?{materials:materials?.map((c,i)=>({id:c.id,text:String(form.get("context"+i)??c.text)}))}:
+      ...(placed?.length ? {figures:placed} : {}),
+      ...(group?{materials:materials?.map((c,i)=>({id:c.id,groupId:c.groupId,text:String(form.get("context"+i)??c.text)}))}:
         {sharedStemText:String(form.get("sharedStem")??"").trim()||null}),
       focus: String(form.get("focus") ?? ""),
       stemText: String(form.get("stem") ?? "").trim(),
@@ -302,10 +276,7 @@ export default function QuestionIntakeReview({
       return message + (data?.review?.shared ? "已停止共享。" : "");
     });
   }
-  const showAnswer = answers && !!(question?.answerPages || question?.answerLine);
-  const word = data?.docx;
-  const [first, last] = (showAnswer && question?.answerPages) || [question?.pageStart ?? 1, question?.pageEnd ?? 1];
-  const source = showAnswer ? "解析" : "原件";
+  const word = data?.docx && !data.pageRasterAssetIds.length;
   return (
     <section className={styles.intakeReview} aria-label="集中核对收题候选">
       <header className={styles.intakeHeader}>
@@ -327,7 +298,7 @@ export default function QuestionIntakeReview({
           <h2>{data?.material.title ?? "收题候选"}</h2>
           <p>
             {data
-              ? `${data.questions.length} 道候选 · ${data.review?.saved?.length ?? 0} 道已保存修改 · ${data.capturedQuestionNos.length} 道已收题`
+              ? `已保存 ${data.questions.length} 道题 · 教师修订 ${data.review?.saved?.length ?? 0} 道 · 教师确认收录 ${data.capturedQuestionNos.length} 道`
               : "正在读取候选…"}
           </p>
         </div>
@@ -341,7 +312,7 @@ export default function QuestionIntakeReview({
               disabled={busy || dirty || orderChanged}
               onClick={() => prepare()}
             >
-              {busy ? "处理中…" : "按原页交给千问"}
+              {busy ? "处理中…" : "准备原页"}
             </button>
           )}
         {!!data?.captured.length && (
@@ -387,7 +358,7 @@ export default function QuestionIntakeReview({
               disabled={busy || dirty || orderChanged || !peer}
               onClick={() => prepare(peer)}
             >
-              {"千问读卷并配答案"}
+              {"关联答案卷"}
             </button>
           </div>
         )}
@@ -413,7 +384,7 @@ export default function QuestionIntakeReview({
           </p>
         </div>
       )}
-      {data&&(data.intake.rows.length>0||data.pages.length>0)&&<IntakeWorkBar url={url} nativeWord={data.docx&&!data.pageRasterAssetIds.length} revision={data.revision} locked={busy||dirty||orderChanged}
+      {data&&(data.intake.rows.length>0||data.pages.length>0)&&<IntakeWorkBar url={url} materialId={materialId} companion={data.review?.companion?.title} nativeWord={data.docx&&!data.pageRasterAssetIds.length} revision={data.revision} locked={busy||dirty||orderChanged}
         shared={!!data.review?.shared} refresh={refreshWork} select={focusTask}/>}
       {checks.length>0&&<section className={styles.intakeWork} aria-label="待核意见">
         <strong>助教核对意见 · {checks.length} 处</strong>
@@ -435,7 +406,6 @@ export default function QuestionIntakeReview({
           disabled={busy || dirty || orderChanged}
           select={(no) => {
             setSelected(no);
-            setAnswers(false);
           }}
           save={saveIntake}
           run={run}
@@ -444,10 +414,13 @@ export default function QuestionIntakeReview({
       )}
       {data && !captured && (
         <CropEditor
+          materialId={materialId}
           key={data.revision + selected}
           selected={selected}
           pages={data.pages}
           rasters={data.pageRasterAssetIds}
+          figure={question?.regions.length ? { page:question.pageStart, options:question.options,
+            disabled:busy||fieldsDirty||orderChanged, insert:insertFigure } : undefined}
           save={saveIntake}
           others={data.questions.map((q) => q.questionNo)}
           locked={busy || dirty || orderChanged}
@@ -472,7 +445,6 @@ export default function QuestionIntakeReview({
                         disabled={dirty || busy}
                         onClick={() => {
                           setSelected(item.no);
-                          setAnswers(false);
                         }}
                       >
                         原题 {item.no} · {item.focus}
@@ -584,9 +556,9 @@ export default function QuestionIntakeReview({
                     : "共享后，接入本库的助教可读取所选题的文字、选用备注、答案、解析、材料标题和页码。"}
                   内容可能进入外部模型。原件和页图不共享。
                 </p>
-                <form onSubmit={share}>
-                  {!data.review?.shared ? <label><input name="shareCrops" type="checkbox" /> 同时允许按题查看裁图。请先核对框内无作答和个人信息，裁图可能交给外部模型。</label>
-                    : data.review.shareCrops && <small>已允许按题查看裁图，停止共享将同时撤回。</small>}
+                <form onSubmit={share} key={data.revision}>
+                  <label><input name="shareCrops" type="checkbox" defaultChecked={!!data.review?.shared && !!data.review.shareCrops} /> 同时允许按题查看裁图。请核对局部图和原题框内无作答或个人信息，图片可能交给外部模型。</label>
+                  {data.review?.shared && <small>{data.review.shareCrops ? "已允许按题查看裁图，取消勾选可只保留文字共享。" : "当前共享文字，未共享裁图。"}</small>}
                   <input
                     name="secret"
                     type="password"
@@ -596,8 +568,9 @@ export default function QuestionIntakeReview({
                     required
                   />
                   <button type="submit" disabled={dirty || busy || orderChanged} className={styles.button}>
-                    {data.review?.shared ? "停止共享" : "确认共享选题"}
+                    {data.review?.shared ? "更新共享范围" : "确认共享选题"}
                   </button>
+                  {data.review?.shared && <button type="submit" value="stop" disabled={dirty || busy || orderChanged} className={styles.quiet}>停止共享</button>}
                   {data.agentCanSearch && !data.review?.shared &&
                     <button type="submit" value="stop" disabled={dirty || busy || orderChanged} className={styles.quiet}>停止本卷候选检索</button>}
                 </form>
@@ -623,8 +596,6 @@ export default function QuestionIntakeReview({
                       mark(false);
                       setSelected(no);
                       setStatus("");
-                      setAnswers(false);
-                      viewer.current?.scrollTo(0, 0);
                     }}
                   >
                     <span>
@@ -659,109 +630,7 @@ export default function QuestionIntakeReview({
             </nav>
             {question && (
               <div className={styles.intakeMain}>
-                <div className={styles.intakeSourceBar}>
-                  <strong>
-                    {question.rawLabel} · {word ? (showAnswer ? "答案与解析" : "Word 题面文字") :
-                      `${source}第 ${first}${last > first ? "–" + last : ""} 页`}
-                  </strong>
-                  <span>
-                    {(question.answerPages || question.answerLine) && (
-                      <button
-                        type="button"
-                        className={styles.button}
-                        aria-pressed={!!showAnswer}
-                        onClick={() => {
-                          setAnswers((v) => !v);
-                          viewer.current?.scrollTo(0, 0);
-                        }}
-                      >
-                        {showAnswer ? "返回题面" : word ? "看解析文字" : "看解析原页"}
-                      </button>
-                    )}
-                    {!word && <button type="button" className={styles.quiet} onClick={() => setZoomed((v) => !v)}>
-                      {zoomed ? "适合宽度" : "原尺寸放大"}
-                    </button>}
-                    {original && (
-                      <a
-                        href={word ? original : `${showAnswer ? answerOriginal : original}#page=${first}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {word ? "打开 Word 原件" : "打开原页"} <ExternalLink size={13} />
-                      </a>
-                    )}
-                  </span>
-                </div>
-                <div className={styles.intakePageViewer} data-zoom={zoomed} aria-label="原页对照" ref={viewer}>
-                  {word ? (
-                    <div className={styles.intakeWordText}>
-                      <small>
-                        {showAnswer && question.answerLine ? "原答案从第 "+question.answerLine+" 段开始。" :
-                          question.wordLines ? "原文第 "+question.wordLines.join("–")+" 段。" : ""}
-                        配图和公式请对照 Word 原件。
-                      </small>
-                      {showAnswer ? <pre>{[question.answerText, question.analysisText].filter(Boolean).join("\n\n") || "暂无解析文字"}</pre>
-                        : <div className={styles.wordPrompt}><TextBlock
-                            text={[question.sharedStemText,question.stemText,...question.options].filter(Boolean).join("\n\n")}
-                            refs={question.diagramRefs}
-                            allowed={row?.images ?? []}
-                          /></div>}
-                    </div>
-                  ) : Array.from({ length: last - first + 1 }, (_, i) => first + i).map((page) => {
-                    const raster = (showAnswer && linked ? data.answerRasters : data.pageRasterAssetIds)[
-                      page - 1
-                    ];
-                    const size = data.pages.find((item) => item.pageNumber === page);
-                    return (
-                      <div key={selected + source + page + String(zoomed)} className={styles.intakePage}>
-                        <span>
-                          {source}第 {page} 页
-                        </span>
-                        {raster ? (
-                          <div className={styles.intakePageCanvas}>
-                            {/* Deliberately keep the original raster so overlay coordinates match. */}
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={asset(raster)}
-                              onLoad={(e) => {
-                                const panel = viewer.current;
-                                if (page !== first || !panel) return;
-                                const top = showAnswer
-                                  ? question.answerTop
-                                  : size && question.regions[0]?.y / size.height;
-                                // Some existing page matches used source pixels instead of a fraction.
-                                if (top) {
-                                  const ratio = top > 1 ? top / e.currentTarget.naturalHeight : top;
-                                  panel.scrollTop = Math.max(0, ratio * e.currentTarget.clientHeight - 20);
-                                }
-                              }}
-                              alt={`${source}第 ${page} 页，供核对题目范围`}
-                            />
-                            {!showAnswer &&
-                              size &&
-                              question.regions
-                                .filter((r) => (r.page ?? question.pageStart) === page)
-                                .map((r, i) => (
-                                  <span
-                                    key={i}
-                                    className={styles.intakeCropOutline}
-                                    title="预计保存为题面图的范围"
-                                    style={{
-                                      left: `${(r.x / size.width) * 100}%`,
-                                      top: `${(r.y / size.height) * 100}%`,
-                                      width: `${(r.w / size.width) * 100}%`,
-                                      height: `${(r.h / size.height) * 100}%`,
-                                    }}
-                                  />
-                                ))}
-                          </div>
-                        ) : (
-                          <p>本页图片待补。可通过上方链接查看 PDF 原件。</p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                <QuestionSourceViewer key={selected} data={data} question={question} url={url} images={row?.images ?? []}/>
                 <div key={selected} ref={editor} className={styles.intakeReviewBody}>
                   {checks.map(({target,suggestion,quote,outdated},i)=>target.no===selected&&
                     <aside className={styles.checkNote} key={i}>
@@ -816,7 +685,7 @@ export default function QuestionIntakeReview({
 
                   {captured && <p>已收题。这里保留来源候选，正式题目请在题库中修订。</p>}
                   <form
-                    key={data.revision + String(captured)}
+                    key={JSON.stringify([data.revision, selected, captured])}
                     ref={formRef}
                     onSubmit={(e) => e.preventDefault()}
                     onChange={(e) => {
@@ -829,6 +698,7 @@ export default function QuestionIntakeReview({
                       className={styles.sharedBox}
                     >
                       <summary>{group ? (group.title||"题组")+" · 第 "+(group.members.indexOf(member!)+1)+" / "+group.members.length+" 题" : "共用题干"}</summary>
+                      {memberships.length>1&&<p>共用 {memberships.length} 组材料 · {memberships.map(g=>g.title||g.id).join("、")}</p>}
                       {group&&<p>同组 {group.members.map(m=>m.no).join("、")}{member?.dependsOn?.length?"　依赖前问 "+member.dependsOn.join("、"):""}</p>}
                       {materials?.map((c,i)=><label key={c.id}>共用材料 {c.id}{c.page?" · 第 "+c.page+" 页":""} · 修改会同步到引用它的题目
                         <textarea name={"context"+i} rows={4} defaultValue={c.text} readOnly={captured||busy||orderChanged||fieldsDirty}/>
@@ -861,6 +731,11 @@ export default function QuestionIntakeReview({
                         defaultValue={question.options.join("\n")}
                       />
                     </label>
+                    {question.diagramRefs.length > 0 && !word && <details className={styles.sharedBox}>
+                      <summary>查看已保存的图文位置</summary>
+                      <TextBlock text={[question.sharedStemText, question.stemText, ...question.options].filter(Boolean).join("\n")}
+                        allowed={row?.images ?? []} refs={question.diagramRefs} />
+                    </details>}
                     {!captured && !!row?.answerHolds?.length && (
                       <aside className={styles.checkNote}>
                         <strong>目前仍不可靠 · 以下设问留空</strong>
@@ -870,9 +745,9 @@ export default function QuestionIntakeReview({
                     )}
                     {!captured && row?.comparison && (
                       <details className={styles.checkNote}>
-                        <summary>对照原卷答案与千问试解</summary>
+                        <summary>对照原卷答案与历史试解</summary>
                         <p>原卷　{question.answerText}</p>
-                        <p>千问试解　{row.comparison.answer}</p>
+                        <p>历史试解　{row.comparison.answer}</p>
                         <p style={{ whiteSpace: "pre-wrap" }}>{row.comparison.explanation}</p>
                         {row.comparison.caution && <p className={styles.gold}>{row.comparison.caution}</p>}
                       </details>

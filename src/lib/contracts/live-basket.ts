@@ -9,9 +9,9 @@ export const pickRequest=z.strictObject({
 });
 export type PickRequest=z.infer<typeof pickRequest>;
 export type PickRow={
-  key:string; questionId:string; versionId:string; stem:string; title:string; reason:string;
+  points?:number; key:string; questionId:string; versionId:string; stem:string; title:string; reason:string;
   options:string[]; answer:string; analysis:string; type:string; difficulty:string; topic:string;
-  location:string; href:string; part:string; images:string[]; warning:string;
+  location:string; href:string; part:string; images:string[]; answerImages?:string[]; scan?:string; warning:string;
   decisionNote?:string; candidateRef?:string; target?:z.infer<typeof sharedTaskTarget>; author:"agent"|"teacher";
 };
 export type Tray={

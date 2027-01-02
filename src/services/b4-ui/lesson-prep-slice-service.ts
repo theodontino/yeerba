@@ -1,3 +1,4 @@
+import { verifyPinnedLessonActivities } from "@/services/pinned-questions";
 import { z } from "zod";
 import { LessonPlanSchema } from "@/lib/contracts/lesson-plan";
 import { prisma } from "@/lib/prisma";
@@ -6,7 +7,6 @@ import { getLessonContext } from "@/services/lesson-context-service";
 import {
   exportLesson,
   planLesson,
-  verifyPinnedLessonActivities,
 } from "@/services/lesson-plan-service";
 import { resolveReportSelectionSnapshot } from "@/services/question-matrix-service";
 import { ServiceError } from "@/services/service-error";

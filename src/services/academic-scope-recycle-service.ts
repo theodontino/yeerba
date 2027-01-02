@@ -1,3 +1,4 @@
+import { removeStudentMedia } from "./student-media-storage";
 import { createHash } from "node:crypto";
 import { FeedbackPlanInputSnapshotV2Schema } from "@/lib/feedback-plan";
 import { derivePlanStatus } from "@/services/feedback-plan/model";
@@ -292,18 +293,18 @@ async function collectPurgeTargets(kind: ScopeKind, id: string, db: RecycleDb) {
   const classIds = kind === "semester"
     ? (await db.class.findMany({ where: { semesterId: id }, select: { id: true } })).map((item) => item.id)
     : [id];
-  const semesterIds = kind === "semester"
-    ? [id]
-    : (await db.class.findUnique({ where: { id }, select: { semesterId: true } }))?.semesterId
-      ? [(await db.class.findUnique({ where: { id }, select: { semesterId: true } }))!.semesterId]
-      : [];
+  const semesterIds = kind === "semester" ? [id] :
+    [(await db.class.findUniqueOrThrow({ where: { id }, select: { semesterId: true } })).semesterId];
   const directPlans = await db.feedbackPlan.findMany({ where: { classId: { in: classIds } }, select: { id: true, batchId: true } });
   const batchIds = [...new Set(directPlans.flatMap((plan) => plan.batchId ? [plan.batchId] : []))];
   const planIds = (await db.feedbackPlan.findMany({
     where: { OR: [
       ...(kind === "semester" ? [{ semesterId: id }] : []),
       { classId: { in: classIds }, structureVersion: 1 },
-      { structureVersion: 2, items: { every: { classId: { in: classIds } } } },
+      { structureVersion: 2, semesterId: { in: semesterIds }, items: {
+        some: { classId: { in: classIds } },
+        none: { OR: [{ classId: null }, { classId: { notIn: classIds } }] },
+      } },
       ...(batchIds.length ? [{ batchId: { in: batchIds } }] : []),
     ] },
     select: { id: true },
@@ -344,19 +345,62 @@ async function collectPurgeTargets(kind: ScopeKind, id: string, db: RecycleDb) {
   };
 }
 
-async function permanentlyPurgeScope(kind: ScopeKind, id: string, db: PrismaClient) {
+// Frozen rosters and independent teaching work belong to the semester. Recycling
+// one class must not remove the rest of a renewal cohort or its audit trail.
+async function purgeClassArtifacts(tx: Prisma.TransactionClient, scope: Awaited<ReturnType<typeof collectPurgeTargets>>, semesterId?: string) {
+  const classId = { in: scope.classIds };
+  const batch = { OR: [{ classId }, { sessionId: { in: scope.sessionIds } }] };
+  const pages = await tx.sheetPage.findMany({where:{batch},select:{imageLocator:true,originalLocator:true}});
+  await tx.sheetPage.deleteMany({where:{batch}});
+  await tx.sheetResult.deleteMany({where:{batch}});
+  await tx.sheetBatch.deleteMany({where:batch});
+  await tx.teacherTask.deleteMany({where:{classId}});
+  await tx.teachingSkillRun.deleteMany({where:semesterId ? {semesterId} : {classId}});
+  await tx.evaluationOpportunityWindow.deleteMany({where:semesterId ? {semesterId} : {classId}});
+  if (semesterId) {
+    await tx.teachingWorkRecord.deleteMany({where:{semesterId}});
+    const cycle = {semesterId};
+    await tx.renewalTargetRevision.deleteMany({where:{cycle}});
+    await tx.renewalRecord.deleteMany({where:{cycle}});
+    await tx.renewalCycle.deleteMany({where:cycle});
+  }
+  return new Set(pages.flatMap(page=>[page.imageLocator,page.originalLocator]));
+}
+
+// One PDF scan can supply several classes. Never remove another batch's file
+// or follow a damaged locator into a different area of the media library.
+async function pruneUnreferencedScans(db: PrismaClient, candidates:Set<string>) {
+  if (!candidates.size) return;
+  const keep = await db.sheetPage.findMany({select:{imageLocator:true,originalLocator:true}});
+  for(const page of keep) {
+    candidates.delete(page.imageLocator);
+    candidates.delete(page.originalLocator);
+  }
+  const reports = await db.agentCheckpoint.findMany({where:{jobId:{startsWith:"grading-"}},select:{snapshot:true}});
+  const unreferenced = [...candidates].filter(path=>{
+    const match=/^student-media\/answer-sheets\/([a-f0-9]{64})\.(?:png|pdf|jpeg|heif|webp)$/.exec(path);
+    return match && !reports.some(r=>r.snapshot.includes(match[1]));
+  });
+  await removeStudentMedia(unreferenced);
+}
+
+async function permanentlyPurgeScope(kind: ScopeKind, id: string, db: PrismaClient, cutoff: Date) {
   const targets = await collectPurgeTargets(kind, id, db);
-  const partialPlans = (await db.feedbackPlan.findMany({
-    where: { structureVersion: 2, semesterId: { in: targets.semesterIds }, id: { notIn: targets.planIds } },
+  const partialPlans = await db.feedbackPlan.findMany({
+    where: { structureVersion: 2, semesterId: { in: targets.semesterIds }, id: { notIn: targets.planIds },
+      OR: [{classId: {in:targets.classIds}}, {items:{some:{classId:{in:targets.classIds}}}}] },
     include: { items: true },
-  })).filter((plan) => {
-    const snapshot = FeedbackPlanInputSnapshotV2Schema.parse(JSON.parse(plan.inputSnapshot));
-    return snapshot.factSnapshot.items.some((fact) => fact.context && targets.classIds.includes(fact.context.class.id));
   });
   const partialItemIds = partialPlans.flatMap((plan) => plan.items.filter((item) => item.classId && targets.classIds.includes(item.classId)).map((item) => item.id));
   const itemIds = [...partialItemIds, ...(await db.feedbackPlanItem.findMany({ where: { planId: { in: targets.planIds } }, select: { id: true } })).map((item) => item.id)];
   const attachments = await db.feedbackAttachment.findMany({ where: { planItemId: { in: partialItemIds } } });
+  let scans = new Set<string>();
   const commit = () => db.$transaction(async (tx) => {
+    const expired = {id,deletedAt:{lte:cutoff}};
+    const stillExpired = kind==="semester" ? await tx.semester.count({where:expired})
+      : await tx.class.count({where:{...expired,semester:{deletedAt:null}}});
+    if (!stillExpired) throw new ApiError("回收状态已有变化，未清除",409,"conflict",false);
+    scans = await purgeClassArtifacts(tx,targets,kind==="semester"?id:undefined);
     if (targets.sessionIds.length) {
       await tx.sessionMetricHistory.deleteMany({ where: { sessionId: { in: targets.sessionIds } } });
     }
@@ -456,7 +500,8 @@ async function permanentlyPurgeScope(kind: ScopeKind, id: string, db: PrismaClie
   };
   await removeFiles(0);
   await db.systemLog.create({ data: { action: `${kind}.purged`, targetType: kind === "class" ? "Class" : "Semester", targetId: id } }).catch(() => undefined);
-  await purgeFeedbackAttachmentDirectories(targets.planIds);
+  await Promise.all([purgeFeedbackAttachmentDirectories(targets.planIds),pruneUnreferencedScans(db,scans)])
+    .catch(async()=>{await db.systemLog.create({data:{action:"purge.files_pending",targetType:kind,targetId:id}}).catch(()=>undefined);});
   return targets;
 }
 
@@ -472,10 +517,10 @@ export async function purgeExpiredRecycleBin(options: { now?: Date; db?: PrismaC
 
   const backup = await createDatabaseBackup({ prefix: "pre-recycle-bin-purge" });
   await verifyDatabaseBackup(backup.backupPath);
-  for (const semester of semesters) await permanentlyPurgeScope("semester", semester.id, db);
+  for (const semester of semesters) await permanentlyPurgeScope("semester", semester.id, db, cutoff);
   for (const klass of classes) {
     const exists = await db.class.findUnique({ where: { id: klass.id }, select: { id: true } });
-    if (exists) await permanentlyPurgeScope("class", klass.id, db);
+    if (exists) await permanentlyPurgeScope("class", klass.id, db, cutoff);
   }
   return { purgedSemesters: semesters.length, purgedClasses: classes.length, backup: { verified: true, createdAt: backup.manifest.createdAt } };
 }

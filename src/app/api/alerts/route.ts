@@ -27,7 +27,6 @@ export async function GET(request: NextRequest) {
       classOverview: data.classOverview.map(row => ({ ...row, profile: profiles?.get(row.classId) ?? null })),
     });
   } catch (error) {
-    console.error("[/api/alerts] error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

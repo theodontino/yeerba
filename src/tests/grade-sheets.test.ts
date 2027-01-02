@@ -4,9 +4,10 @@ import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {prisma} from "@/lib/prisma";
-import {approveDraft,readDraft,saveTeacherDraft} from "@/services/editable-paper-service";
-import {gradePapers,ingestSheets,sheetDesk,teacherSheet} from "@/services/grading";
-import {drawCard,bubble} from "@/services/answer-sheet";
+import {collectedQuestionId,approveDraft,readDraft,saveTeacherDraft} from "@/services/editable-paper-service";
+import {updateSessionAttendance} from "@/services/attendance-service";
+import {issueClassroomCards,gradePapers,ingestSheets,sheetDesk,teacherSheet} from "@/services/grading";
+import {drawCard,bubble,answerLayout} from "@/services/answer-sheet";
 import {gradeOp} from "@/lib/contracts/grading";
 import type {SheetDesk} from "@/lib/contracts/grading";
 
@@ -35,7 +36,8 @@ afterAll(async()=>{
     await prisma.paperSetRevision.deleteMany({where:{paperKey:"editable-"+twoPageDraftId}});
     await prisma.questionBasketRevision.deleteMany({where:{basketKey:"editable-"+twoPageDraftId}});
   }
-  if(paperId)await prisma.paperSetRevision.deleteMany({where:{id:paperId}});
+  await prisma.classSession.deleteMany({where:{classId:id}});
+  if(draftId)await prisma.paperSetRevision.deleteMany({where:{basketRevision:{basketKey:"editable-"+draftId}}});
   if(draftId)await prisma.questionBasketRevision.deleteMany({where:{basketKey:"editable-"+draftId}});
   await prisma.student.deleteMany({where:{studentId:{startsWith:id}}});
   await prisma.class.deleteMany({where:{id}});
@@ -54,6 +56,38 @@ async function photo(d:SheetDesk,i:number,options:number[],rotation=0){
   return sharp(Buffer.from(svg.replace(/<\/svg>$/,ink+"</svg>"))).rotate(rotation).jpeg({quality:84}).toBuffer();
 }
 describe("统一答题卡",()=>{
+  it("rejects empty papers before layout",()=>{
+    expect(()=>answerLayout([])).toThrow("请先在题集中加入题目");
+  });
+  it("files exactly once after an absent pupil with a complete card is marked present",async()=>{
+    const session=await prisma.classSession.create({data:{classId:id,semesterId:id,code:"2091062098",date:"2091-06-20",semesterNumber:1}});
+    const fresh=await saveTeacherDraft(prisma,{expectedRevision:0,requestKey:id+"-late-draft",shared:true,
+      body:{title:"合成迟到",items:[item(1),item(2)]}});
+    const draftId=fresh.draftId;
+    const draft=await readDraft(prisma,draftId,"teacher");
+    const issued=await issueClassroomCards(prisma,gradeOp.parse({operation:"grade_papers",action:"issue",draftId,
+      expectedRevision:draft.revision,sessionId:session.id,classId:id,spares:0}));
+    const d=await sheetDesk(prisma,issued.batchId);
+    const studentId=d.roster[0].studentId!;
+    const mark=(present:boolean)=>updateSessionAttendance(session.id,[{studentId,present}]);
+    await mark(false);
+    await ingestSheets(prisma,d.id,await photo(d,0,[1]));
+    const p=(await sheetDesk(prisma,d.id)).pages[0];
+    await gradePapers(prisma,gradeOp.parse({operation:"grade_papers",batchId:d.id,action:"submit",pageId:p.id,
+      expectedRevision:p.revision,proposal:{marks:[{no:2,score:1,answer:"合成答案",reason:"合成评分依据"}]}}));
+    expect((await sheetDesk(prisma,d.id)).progress).toMatchObject({confirmed:0,attendanceConflicts:1});
+    await mark(true);
+    await mark(true);
+    expect((await sheetDesk(prisma,d.id)).progress).toMatchObject({confirmed:1,missing:1,attendanceConflicts:0});
+    expect(await prisma.studentQuestionResponse.count({where:{studentId,sessionId:session.id}})).toBe(2);
+    await prisma.studentQuestionResponse.deleteMany({where:{sessionId:session.id}});
+    await prisma.question.deleteMany({where:{id:{in:draft.body.items.map(i=>collectedQuestionId(draftId,i))}}});
+    await prisma.sheetPage.deleteMany({where:{batchId:d.id}});
+    await prisma.sheetResult.deleteMany({where:{batchId:d.id}});
+    await prisma.sheetBatch.delete({where:{id:d.id}});
+    await prisma.paperSetRevision.deleteMany({where:{basketRevision:{basketKey:"editable-"+draftId}}});
+    await prisma.questionBasketRevision.deleteMany({where:{basketKey:"editable-"+draftId}});
+  });
   it("reads only handwriting for a clear fill, rejects stale changes and confirms ready students alone",async()=>{
     const d=await batch("-regular");
     const img=await photo(d,0,[1],180);

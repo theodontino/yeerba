@@ -54,7 +54,6 @@ export async function GET(
       const failure = safeApiError(error, "获取学期详情失败");
       return NextResponse.json(apiErrorBody(failure), { status: failure.status });
     }
-    console.error("[/api/semesters/[id]] error:", error);
     const failure = safeApiError(error, "获取学期详情失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

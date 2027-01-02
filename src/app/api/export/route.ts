@@ -157,7 +157,6 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
-    console.error("[/api/export] error:", error);
     const failure = safeApiError(error, "导出失败", "api.export");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

@@ -52,34 +52,47 @@ export async function recalculateScoreDForStudents({
   })).filter(usesAttendance);
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
   const sessionIds = [...sessionById.keys()];
+  const metricSessions = updateExistingInSemester ? sessionIds :
+    targetSessionId && sessionById.has(targetSessionId) ? [targetSessionId] : [];
+  if (!metricSessions.length) return 0;
+
   let changed = 0;
-  for (const student of students) {
-    const attendance = await db.attendance.findMany({
-      where: { studentId: student.id, sessionId: { in: sessionIds } },
-      select: { present: true, sessionId: true },
-    });
-    function scoreAt(date: string) {
-      const rows = attendance.filter((row) => sessionById.get(row.sessionId)!.date <= date);
-      return calculateAttendanceScore(rows.filter((row) => row.present).length, rows.length);
+  // Bound working memory when recalculating many classes. Archive each
+  // changed metric individually so the previous operator and scores survive.
+  const batchSize = 100;
+  for (let start=0; start<students.length; start+=batchSize) {
+    const batch = students.slice(start,start+batchSize).map(s=>s.id);
+    const attendanceByStudent = Map.groupBy(await db.attendance.findMany({
+      where: { studentId: { in: batch }, sessionId: { in: sessionIds } },
+      select: { studentId: true, present: true, sessionId: true },
+    }), row=>row.studentId);
+    const metricsByStudent = Map.groupBy(await db.sessionMetric.findMany({
+      where: { studentId: { in: batch }, sessionId: { in: metricSessions } },
+      select: { id:true, studentId:true, sessionId:true, scoreD:true },
+    }), row=>row.studentId);
+    const additions: Prisma.SessionMetricCreateManyInput[] = [];
+    for (const studentId of batch) {
+      const attendance=attendanceByStudent.get(studentId) ?? [];
+      const metrics=metricsByStudent.get(studentId) ?? [];
+      const scoreAt=(date:string)=>{
+        const rows=attendance.filter(row=>sessionById.get(row.sessionId)!.date<=date);
+        return calculateAttendanceScore(rows.filter(row=>row.present).length,rows.length);
+      };
+      for (const metric of metrics) {
+        const date = sessionById.get(metric.sessionId!)!.date;
+        const scoreD = scoreAt(date);
+        if (metric.scoreD === scoreD) continue;
+        await archiveMetricBeforeUpdate(metric.id, "update", db);
+        await db.sessionMetric.update({ where: { id: metric.id }, data: { scoreD } });
+        changed++;
+      }
+      if (target && sessionById.has(target.id) && createMissingForTargetSession && !metrics.some(m=>m.sessionId===target.id)) {
+        additions.push({
+          studentId,sessionId:target.id,date:target.date,scoreD:scoreAt(target.date),operator:"system",
+        });
+      }
     }
-    const metrics = await db.sessionMetric.findMany({
-      where: { studentId: student.id, sessionId: { in: updateExistingInSemester ? sessionIds : targetSessionId && sessionById.has(targetSessionId) ? [targetSessionId] : [] } },
-    });
-    for (const metric of metrics) {
-      const date = sessionById.get(metric.sessionId!)!.date;
-      const scoreD = scoreAt(date);
-      if (metric.scoreD === scoreD) continue;
-      await archiveMetricBeforeUpdate(metric.id, "update", db);
-      await db.sessionMetric.update({ where: { id: metric.id }, data: { scoreD } });
-      changed++;
-    }
-    if (targetSessionId && target && sessionById.has(targetSessionId) && createMissingForTargetSession && !metrics.some((metric) => metric.sessionId === targetSessionId)) {
-      await db.sessionMetric.create({ data: {
-        studentId: student.id, sessionId: targetSessionId, date: target.date,
-        scoreA: null, scoreB: null, scoreC: null, scoreD: scoreAt(target.date), operator: "system",
-      } });
-      changed++;
-    }
+    if (additions.length) changed += (await db.sessionMetric.createMany({data:additions})).count;
   }
   return changed;
 }

@@ -1,8 +1,10 @@
-import type {StoredMaterialPagesMeta} from "@/services/question-capture-service";
+import type {IntakeCoverage} from "../contracts/question-intake";
+import type {StoredMaterialPagesMeta} from "@/services/material-meta";
+import {namedAsks} from "./prompt-outline";
+import { promptConcerns } from "./prompt-safety";
 import {intakeContentIssue} from "./intake-analysis";
-export type Coverage={expected:number;captured:number;unread:number[];missing:string[];repairs:{no:string;reason:string}[];described:number;ready:number};
 // A structural screen only. Matching counters do not establish faithful transcription.
-export function intakeCoverage(m:StoredMaterialPagesMeta):Coverage{
+export function intakeCoverage(m:StoredMaterialPagesMeta):IntakeCoverage{
  const a=m.intake?.agentPaper;
  const unread=m.pages.flatMap((_,j)=>a&&(!a.read.includes(j+1)||a.catalog&&!a.catalog["p"+(j+1)])?[j+1]:[]);
  const found=new Set(m.questions.map(q=>q.questionNo));
@@ -22,6 +24,14 @@ export function intakeCoverage(m:StoredMaterialPagesMeta):Coverage{
    if(q.wordLines && /\[(?:FORMULA|缺图)\]/.test([q.sharedStemText,q.stemText,...q.options].join("")))warn(no,"原文公式或嵌图待核");
    if(q.hasLeakMarkers)warn(no,"题面混入批注或答案");
    if(q.requiresManualCrop)warn(no,"裁图待复核");
+   if(q.visualCount&&!q.diagramRefs.length)warn(no,"原卷第 "+q.pageStart+" 页有图示，尚未绑定局部图");
+   if(namedAsks(q).some(t=>t.incomplete))warn(no,"小问材料依赖待核，保留整题");
+   if(/\[(?:缺图|题干待核)\]/.test(key))warn(no,"题面有待补内容，请对照原件");
+   const concerns=promptConcerns([q.sharedStemText,q.stemText].join("\n"),q.options);
+   if(concerns.warnings.includes("check_notation"))warn(no,"原文有截断或未识别的记号，请对照原件");
+   if(concerns.warnings.includes("option_layout"))warn(no,"选项标号可能并排或重复，请核对排版");
+   if(concerns.warnings.includes("check_question_boundaries"))warn(no,"多处题号或说明，核对题目起止");
+   if(concerns.warnings.includes("repeated_text"))warn(no,"原文存在多次连续重复，请核对原页");
    const brief=m.intake?.briefs?.[no];if(brief?.text)described++;
    if(brief?.issue)warn(no,brief.issue);
    const issue=intakeContentIssue(q);if(issue)warn(no,issue);
@@ -37,7 +47,7 @@ export function intakeCoverage(m:StoredMaterialPagesMeta):Coverage{
       warn(no,"目录关联第 "+p.slice(1)+" 页，裁图未覆盖");
    }
  }
- return {expected:a?.expected.length??found.size,captured:m.questions.length,unread,missing,described,
+ return {...(a?.unlisted?.length?{unlisted:a.unlisted}:{}),expected:a?.expected.length??found.size,captured:m.questions.length,unread,missing,described,
    repairs:[...warnings].map(([no,reasons])=>({no,reason:[...reasons].join("；")})),
    ready:[...found].filter(no=>!warnings.has(no)&&!!m.intake?.briefs?.[no]?.text).length};
 }

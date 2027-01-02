@@ -1,4 +1,5 @@
-import {imageRefs} from "@/lib/question-bank/paper-images";
+import { imageRefs } from "@/lib/question-bank/paper-images";
+import { promptLayout } from "@/lib/question-bank/prompt-layout";
 import {pickRequest,candidateKey,type PickRow,type Tray} from "./live-basket";
 import {z} from "zod";
 import {PaperSelectionSchema} from "./paper-catalog";
@@ -18,6 +19,7 @@ export const paperItem=z.strictObject({
   stem:text.default(""), options:z.array(z.string().max(8000)).max(30).default([]),
   answer:text.default(""),analysis:text.default(""),note:z.string().max(4000).default("").describe("仅用于教师版的教法备注"),
   points:z.number().min(0).max(1000).multipleOf(.5).default(1),
+  provisionalPoints:z.boolean().optional().describe("题源未提供配分，采用暂定值。明确设置分值后清除。"),
   lines:z.int().min(0).max(20).default(2),
   columns:z.int().min(1).max(4).default(1),
   spaceStyle:z.enum(["blank","line","grid"]).default("blank"),
@@ -56,7 +58,7 @@ export const paperDraftOp=z.strictObject({
   expectedRevision:z.int().nonnegative().optional(),requestKey:id.optional().describe("写入必填，重试沿用"),
   title:id.optional(),minutes:z.int().min(1).max(600).optional(),instructions:z.string().max(1000).optional(),
   selection:PaperSelectionSchema.optional(),
-  items:z.array(paperItem).min(1).max(100).optional().describe("仅 create 使用"),
+  items:z.array(paperItem.extend({points:draftFields.shape.points})).min(1).max(100).optional().describe("仅 create 使用。未配分的题以暂定分值进入草稿"),
   changes:z.array(draftChange).max(200).optional().describe("patch 按 itemId 逐条修改。insert 和 move 用 afterId 定位，null 表示最前。edit 只传需要改的字段。"),
 });
 export const savePaperDraft=z.strictObject({
@@ -80,7 +82,7 @@ export type DraftView={
   classroomPaperId?:string;
   draftId:string; revision:number; digest:string; shared:boolean; author:"agent"|"teacher";
   body:DraftBody; issues:DraftIssue[]; url:string; paperId:string|null;
-  sources:Record<string,{version:number;locations:string[];stem:string;options:string[];answer:string;analysis:string;images:string[];answerImages:string[];difficulty?:string}>;
+  sources:Record<string,{outline?:import("@/lib/question-bank/prompt-outline").Outline;common?:string;version:number;locations:string[];stem:string;options:string[];answer:string;analysis:string;images:string[];answerImages:string[];difficulty?:string;scan?:string}>;
   initial?:Pick<Tray,"revision"|"items"|"recommended">;changed:string[]; updatedAt:string;
 };
 // A revision author may have changed only the layout. Compare the actual answer
@@ -96,19 +98,42 @@ export function paperAnswerLabel(item:DraftItem,sources:DraftView["sources"]){
   if(item.answer.trim()===source.answer.trim())return "与题源答案一致";
   return refs[0].part?"本卷小问答案，参照题源核对":"本卷答案与题源不同";
 }
-export type DraftSummary=Pick<DraftView,"draftId"|"revision"|"shared"|"author"|"url"|"updatedAt"|"paperId">&{title:string;count:number;points:number};
+export type DraftSummary=Pick<DraftView,"draftId"|"revision"|"shared"|"author"|"url"|"updatedAt"|"paperId">&{title:string;count:number;points:number;provisionalPoints?:boolean};
 export const paperCode=(id:string)=>"YB-"+id.replace(/[^A-Za-z0-9]/g,"").slice(-10).toUpperCase();
 export const paperKinds={candidate:"待核题",bank:"原题",excerpt:"摘问",adapted:"改编",original:"原创"};
 
 // Preserve the exact same source and image bindings on every path into a draft.
 export function pickItem(p:PickRow){
+  const score=p.points===undefined ? {provisionalPoints:true}:{points:p.points};
   if(p.candidateRef){
-    const picture=imageRefs([p.stem,...p.options].join("\n")).length?"":p.images.map(id=>"![]("+id+")").join("\n");
-    return paperItem.parse({kind:p.part?"excerpt":"candidate",candidateRef:p.candidateRef,
+    const picture=p.scan??(imageRefs([p.stem,...p.options].join("\n")).length?"":p.images.map(id=>"![]("+id+")").join("\n"));
+    return paperItem.parse({...score,kind:p.part?"excerpt":"candidate",candidateRef:p.candidateRef,
       sources:p.questionId.startsWith("candidate-")?[]:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
       candidatePart:p.part||undefined,stem:picture&&!p.part?picture:p.stem,options:picture&&!p.part?[]:p.options,
       title:p.type,answer:p.answer,analysis:p.analysis,note:p.reason});
   }
-  return paperItem.parse({kind:p.part?"excerpt":"bank",sources:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
+  return paperItem.parse({...score,kind:p.part?"excerpt":"bank",sources:[{questionId:p.questionId,versionId:p.versionId,part:p.part||undefined}],
     ...(p.part?{stem:p.stem,options:p.options,answer:p.answer}:{}),title:p.type,note:p.reason});
+}
+
+// Only substitute a full capture for an unchanged bank item. Layout edits are
+// independent of content. A teacher's adapted prompt always takes precedence.
+export function draftPrompt(item: DraftItem, sources: DraftView["sources"], previous?:DraftItem) {
+  // Collapse only explicitly shared text of consecutive original questions.
+  const common=(row:DraftItem)=>{
+    if(row.kind!=="bank"&&row.kind!=="candidate")return;
+    const source=sources[itemRefs(row)[0]?.versionId];
+    if(source?.common&&row.stem===source.stem&&row.stem.startsWith(source.common+"\n")&&!source.scan)return source.common;
+  };
+  const shared=common(item);
+  if(previous && !item.pageBreak && previous.section===item.section && shared && shared===common(previous)){
+    return promptLayout(item.stem.slice(shared.length+1),item.options,true);
+  }
+  const original = item.kind === "bank" && item.sources.length === 1
+    ? sources[item.sources[0].versionId] : undefined;
+  if (original?.scan && original.stem === item.stem &&
+    original.options.length === item.options.length && original.options.every((v, k) => v === item.options[k])) {
+    return { stem: original.scan, options: [] };
+  }
+  return promptLayout(item.stem, item.options, true);
 }

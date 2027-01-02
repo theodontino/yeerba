@@ -1,3 +1,4 @@
+import { changeRosterStatus } from "./student-roster-write-service";
 import { createHash } from "node:crypto";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
@@ -246,26 +247,7 @@ async function transferStudent(input: Extract<AcademicMaintenanceAgentOperation,
 }
 
 async function setRosterStatus(input: Extract<AcademicMaintenanceAgentOperation, { operation: "set_student_roster_status" }>) {
-  const result = await prisma.$transaction(async (tx) => {
-    const current = await tx.studentClassEnrollment.findUnique({
-      where: { studentId_semesterId: { studentId: input.studentId, semesterId: input.semesterId } },
-    });
-    if (!current) throw new ServiceError("学生在所选学期没有班级归属", 404);
-    await assertClassInSemester(tx, current.classId, input.semesterId);
-    if (current.rosterStatus === input.status) return { enrollment: current, duplicate: true };
-    if (current.statusEffectiveAt.toISOString() !== input.expectedStatusEffectiveAt) {
-      throw new ServiceError("花名册状态已变化，请重新读取", 409);
-    }
-    const effectiveAt = new Date(Math.max(Date.now(), current.statusEffectiveAt.getTime() + 1));
-    const changed = await tx.studentClassEnrollment.updateMany({
-      where: { id: current.id, rosterStatus: current.rosterStatus, statusEffectiveAt: current.statusEffectiveAt },
-      data: { rosterStatus: input.status, statusEffectiveAt: effectiveAt },
-    });
-    if (changed.count !== 1) throw new ServiceError("花名册状态已变化，请重新读取", 409);
-    const enrollment = await tx.studentClassEnrollment.findUniqueOrThrow({ where: { id: current.id } });
-    return { enrollment, duplicate: false };
-  });
-  if (!result.duplicate) await audit(input.operation, "Student", input.studentId);
+  const result = await changeRosterStatus(input, "agent");
   return { operation: input.operation, state: "completed" as const, resource: {
     studentId: input.studentId, semesterId: input.semesterId, classId: result.enrollment.classId,
     rosterStatus: result.enrollment.rosterStatus, statusEffectiveAt: result.enrollment.statusEffectiveAt,

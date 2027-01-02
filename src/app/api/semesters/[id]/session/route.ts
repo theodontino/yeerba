@@ -26,7 +26,6 @@ export async function GET(
     const classCode = searchParams.get("classCode") || searchParams.get("className") || undefined;
     return NextResponse.json(await getClassSessionCreationOptions({ semesterId, classId, classCode, date }));
   } catch (error) {
-    console.error("GET session creation options error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
@@ -81,7 +80,6 @@ export async function POST(
     });
     return NextResponse.json(session, { status: session.idempotentReplay ? 200 : 201 });
   } catch (error) {
-    console.error("POST session error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
@@ -106,7 +104,6 @@ export async function DELETE(
 
     return NextResponse.json(await deleteClassSession({ semesterId, code }));
   } catch (error) {
-    console.error("DELETE session error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

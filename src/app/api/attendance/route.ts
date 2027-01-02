@@ -75,7 +75,6 @@ export async function GET(request: NextRequest) {
       },
     })));
   } catch (error) {
-    console.error("[/api/attendance] error:", error);
     const failure = safeApiError(error, "获取考勤失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }
@@ -87,7 +86,6 @@ export async function PUT(request: NextRequest) {
     const body = await request.json() as { sessionId: string; updates: AttendanceUpdate[] };
     return NextResponse.json(await updateSessionAttendance(body.sessionId, body.updates));
   } catch (error) {
-    console.error("[/api/attendance] error:", error);
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

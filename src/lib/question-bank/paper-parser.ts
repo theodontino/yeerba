@@ -1,6 +1,6 @@
 import {readWordText, renderWordPages} from "./word-pages";
 export { detectStudentAnswerLeakMarkers, sanitizeStudentAnswerLeak } from "./student-answer-markers";
-import {cleanText} from "./intake-analysis";
+import {cleanText} from "./source-text";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf.mjs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import type {
   RegionRect,
   SourceKind,
 } from "@/lib/contracts/question-bank";
-import { readDocxBuffer, type DocxEmbeddedImage } from "@/lib/question-bank/docx-reader";
+import type { DocxEmbeddedImage } from "@/lib/question-bank/docx-reader";
 
 export interface ParsedTextLine {
   text: string;
@@ -42,6 +42,9 @@ export interface ParsedPageInfo {
 }
 
 export interface ParsedQuestionCandidate {
+  outline?: import('./prompt-outline').Outline;
+  printedPoints?: number;
+  questionType?: string;
   qSeq: number;
   numberByOrder?: boolean;
   questionNo: string;
@@ -60,6 +63,7 @@ export interface ParsedQuestionCandidate {
   hasSharedStem: boolean;
   regions: RegionRect[];
   wordLines?: [number, number];
+  figureRegions?: Record<string, RegionRect>;
   answerLine?: number;
   diagramRefs: string[];
   hasLeakMarkers: boolean;
@@ -81,6 +85,7 @@ export interface ParsedSourceMaterial {
   embeddedImages: DocxEmbeddedImage[];
   leakedMarkersFound: string[];
   generatedPageImages?: Buffer[];
+  word?: { paragraphs: string[]; previewWarning?: string };
 }
 
 export interface ParseSourceMaterialInput {
@@ -392,12 +397,21 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
   if (sourceKind === "docx") {
     // Original paragraphs are usable even without an office installation or
     // when the renderer cannot reconstruct the layout.
+    const docx = await readWordText(input.buffer);
     const rendered = await renderWordPages(input.buffer).catch(() => undefined);
     if (rendered) {
       const result = await parseSourceMaterial({...input, mimeType:"application/pdf", buffer:rendered}).catch(() => undefined);
-      if (result) return {...result, sourceKind, embeddedImages:readDocxBuffer(input.buffer).embeddedImages};
+      if (result) {
+        const paragraphs = docx.lines.map(l => l.text);
+        const chinese = (s: string) => s.match(/\p{Script=Han}/gu)?.length ?? 0;
+        const count = chinese(paragraphs.join(""));
+        const visible = result.pages.reduce((n, p) => n + chinese(p.textLines.map(l => l.text).join("")), 0);
+        const previewWarning = count && visible < count / 2
+          ? "分页预览的中文明显少于 Word 原文，可能缺字体。请对照原段落和页图，不能照搬旧页码。" : undefined;
+        return { ...result, sourceKind, embeddedImages: docx.embeddedImages,
+          word: { paragraphs, previewWarning }, manualRegionReason: previewWarning ?? result.manualRegionReason };
+      }
     }
-    const docx = await readWordText(input.buffer);
     const textLines = docx.lines.map(({text}) => ({page:1,x:0,y:0,width:0,height:0,text}));
     const hasText = textLines.some(line => line.text.trim());
     return {
@@ -412,30 +426,50 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
 
 // Render locally even when the optional OCR engine is not installed. Never
 // silently crop an oversized page or substitute a blank raster on failure.
-export async function renderSourcePages(buffer:Buffer){
+function openLocalPdf(input: { data:Uint8Array } | { url:string }) {
  configurePdfWorker();
- const task=getDocument({data:new Uint8Array(buffer),cMapUrl:localPdfAssetDir("cmaps"),cMapPacked:true,
+ return getDocument({...input, ...("url" in input ? {disableStream:true,disableAutoFetch:true}:{}),cMapUrl:localPdfAssetDir("cmaps"),cMapPacked:true,
    standardFontDataUrl:localPdfAssetDir("standard_fonts"),wasmUrl:localPdfAssetDir("wasm"),
    // Keep drawing valid objects after a recoverable PDF graphics-state error.
    // Aborting the operator list here can turn an entire exam into white pages.
    useWorkerFetch:false,verbosity:0,stopAtErrors:false,maxImageSize:40000000});
+}
+
+async function renderPage(doc:Awaited<ReturnType<typeof openLocalPdf>["promise"]>, n:number, jpeg=false){
+ const factory=doc.canvasFactory as {create(w:number,h:number):{canvas:HTMLCanvasElement&{toBuffer(type:string,quality?:number):Buffer};context:CanvasRenderingContext2D};destroy(pair:unknown):void};
+ const page=await doc.getPage(n);
+ const plain=page.getViewport({scale:1});
+ const limit=jpeg?2000:2400;
+ const viewport=page.getViewport({scale:Math.min(jpeg?4:2,limit/Math.max(plain.width,plain.height))});
+ const pair=factory.create(Math.ceil(viewport.width),Math.ceil(viewport.height));
+ try{
+   await page.render({canvas:pair.canvas,canvasContext:pair.context,viewport}).promise;
+   return jpeg?pair.canvas.toBuffer("image/jpeg",92):pair.canvas.toBuffer("image/png");
+ }finally{factory.destroy(pair);page.cleanup()}
+}
+
+// A textbook may be much longer than an exam. Read a single page from disk
+// with PDF.js range requests and leave the rest of the document on disk.
+export async function renderPdfPageJpeg(filename:string,n:number) {
+ const task=openLocalPdf({url:pathToFileURL(filename).href});
+ try{
+   const doc=await task.promise;
+   if(!Number.isSafeInteger(n)||n<1||n>doc.numPages)return;
+   return await renderPage(doc,n,true);
+ }finally{await task.destroy().catch(()=>undefined)}
+}
+
+export async function renderSourcePages(buffer:Buffer){
+ const task=openLocalPdf({data:new Uint8Array(buffer)});
  try{
    const doc=await task.promise;
    if(doc.numPages>200)return;
-   const factory=doc.canvasFactory as {create(w:number,h:number):{canvas:HTMLCanvasElement&{toBuffer(type:string):Buffer};context:CanvasRenderingContext2D};destroy(pair:unknown):void};
    const images:Buffer[]=[];
    let bytes=0;
    for(let n=1;n<=doc.numPages;n++){
-     const page=await doc.getPage(n);
-     const plain=page.getViewport({scale:1});
-     const viewport=page.getViewport({scale:Math.min(2,2400/Math.max(plain.width,plain.height))});
-     const pair=factory.create(Math.ceil(viewport.width),Math.ceil(viewport.height));
-     try{
-       await page.render({canvas:pair.canvas,canvasContext:pair.context,viewport}).promise;
-       const image=pair.canvas.toBuffer("image/png");
-       bytes+=image.length;if(bytes>128*1024*1024)return;
-       images.push(image);
-     }finally{factory.destroy(pair);page.cleanup()}
+     const image=await renderPage(doc,n);
+     bytes+=image.length;if(bytes>128*1024*1024)return;
+     images.push(image);
    }
    return images;
  }finally{await task.destroy().catch(()=>undefined)}

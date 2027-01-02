@@ -17,7 +17,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });
     if (error instanceof ZodError) return NextResponse.json({ error: "共同课参数无效" }, { status: 400 });
-    console.error("创建共同课失败", error);
     const failure = safeApiError(error, "创建共同课失败");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
   }

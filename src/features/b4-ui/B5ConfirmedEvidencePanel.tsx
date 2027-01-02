@@ -4,7 +4,7 @@ import { useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import { dimensions,teacherCalibrationCandidate, productionCalibrationCandidate, rulesSchema } from "@/config/evaluation";
 import { RCBEvaluationPanel } from "./RCBEvaluationPanel";
-import type { PostAction } from "./B5LedgerAndApprovalPanels";
+import type { PostAction, EvaluationRuleOption } from "./approval-types";
 
 type Identity={id:string;grade:string;administrativeClass:string;effectiveFrom:string;effectiveThrough:string;
   school:{name:string;region:string}};
@@ -14,7 +14,6 @@ type Exam={id:string;identityId:string;examKey:string;revision:number;status:str
 type Window={id:string;dimension:string;revision:number;status:string;from:string;through:string;evidenceRef:string;
   manifest:Array<{sessionId:string;sessionDate:string;state:string;episodeKeys:string[]}>};
 export type ConfirmedEvidenceData={identities:Identity[];exams:Exam[];windows:Window[];metrics?:{ability:Metrics|null;relationship:Metrics|null}};
-export type EvaluationRuleOption={id:string;version:string;contentHash:string;configJson:string};
 type Preview={
   expectedRevision:number;scopeFingerprint:string;previewFingerprint:string;
   sessions:Array<{id:string;date:string;code:string;displayLabel:string|null;sources:Array<{key:string;label:string;seal:string}>}>;

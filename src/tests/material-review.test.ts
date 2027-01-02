@@ -2,6 +2,7 @@ import { scryptSync } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
+import { assertSheetDrafts } from "./assert-sheet-drafts";
 import { type ParsedPageInfo } from "@/lib/question-bank/paper-parser";
 import { GET, POST } from "@/app/api/questions/materials/[id]/route";
 import { POST as agentPost } from "@/app/api/agent/v1/route";
@@ -193,5 +194,5 @@ it("教师可继续选题和修改，未授权的助教无权分享或读取，�
   });
   await updateReview(id, { action: "edit", revision: adopted.revision, items });
   await expect(readCollection({ operation, materialId: id })).rejects.toThrow("未向助教共享");
-  expect(await prisma.questionSourceAppearance.count({ where: { materialId: id } })).toBe(0);
+  await assertSheetDrafts(id, 3);
 });

@@ -48,6 +48,10 @@ export async function getSessionFactsImpact(sessionId: string, db: PrismaClient 
     draftCount,
     transcriptDraftCount,
     preserved: {
+      sheets: await db.sheetBatch.count({where:{sessionId}}),
+      responses: await db.studentQuestionResponse.count({where:{sessionId}}),
+      recordings: await db.sessionRecording.count({where:{sessionId}}),
+      elements: await db.stepElementEncounter.count({where:{sessionId}}),
       communications: await db.communication.count({ where: { sessionId } }),
       feedbackPlans: await db.feedbackPlan.count({
         where: { OR: [{ sessionId }, { rangeStartSessionId: sessionId }, { rangeEndSessionId: sessionId }] },

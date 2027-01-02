@@ -1,5 +1,7 @@
 "use client";
 
+import {pollVisible} from "@/lib/visible-poll";
+
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./Academic.module.css";
@@ -28,7 +30,7 @@ interface SemesterClass { id: string; code: string; name: string | null; activeS
 interface SemesterDetail { id: string; name: string; startDate: string; endDate: string; sessions: Session[]; classes: SemesterClass[]; sessionCount: number; checkpointCount: number; totalStudents: number; attendances: number; }
 interface ProgressChoice { group: { id: string; name: string }; lesson: { id: string; sequence: number; title: string } | null; status: string; }
 interface RecycleImpact { kind: "class" | "semester"; id: string; name: string; sessionCount: number; batchCount: number; factCount: number; intakeRunCount: number; planCount?: number; directPlanCount?: number; affectedPlanCount?: number; classCount?: number; }
-interface FactsImpact { session: { id: string; code: string }; metricCount: number; attendanceCount: number; eventCount: number; teacherHandlingCount: number; intakeRunCount: number; draftCount: number; transcriptDraftCount: number; preserved: { communications: number; feedbackPlans: number; commonMaterial: boolean; groupLessonLink: boolean }; }
+interface FactsImpact { session: { id: string; code: string }; metricCount: number; attendanceCount: number; eventCount: number; teacherHandlingCount: number; intakeRunCount: number; draftCount: number; transcriptDraftCount: number; preserved: { sheets: number; responses: number; recordings: number; elements: number; communications: number; feedbackPlans: number; commonMaterial: boolean; groupLessonLink: boolean }; }
 interface StepPresetPreview {
   semester: { id: string; name: string };
   session: { id: string; code: string; number: number; date: string; title: string };
@@ -136,15 +138,15 @@ export default function SemesterDetailWorkspace() {
   }, [params.id]);
   useEffect(() => { void loadScriptLibrary(); }, [loadScriptLibrary]);
 
+  const pendingId = stepTransfer?.status === "pending_send" ? stepTransfer.id : undefined;
   useEffect(() => {
-    if (!stepTransfer || stepTransfer.status !== "pending_send") return;
-    const timer = window.setInterval(() => {
-      void requestJson<{ transfer: StepTransferState }>(`/api/step-bridge/transfers/${encodeURIComponent(stepTransfer.id)}`)
-        .then(({ transfer }) => setStepTransfer(transfer))
-        .catch(() => undefined);
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [stepTransfer]);
+    if (!pendingId) return;
+    return pollVisible(1500,
+      signal => requestJson<{ transfer: StepTransferState }>(`/api/step-bridge/transfers/${encodeURIComponent(pendingId)}`,{signal}),
+      ({transfer}) => setStepTransfer(old => old?.id === pendingId && old.status === "pending_send" ? transfer : old),
+      () => undefined, true,
+    );
+  }, [pendingId]);
 
   useEffect(() => {
     if (!semester || window.location.hash !== "#semester-common-materials") return;
@@ -371,6 +373,6 @@ export default function SemesterDetailWorkspace() {
     </Dialog>
     <Dialog open={Boolean(progressSession)} title="调整班级组共同进度" onClose={() => { if (!savingProgress) setProgressSession(null); }}><form className="dialog-form" onSubmit={saveProgress}>{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}<p className="dialog-form__hint">{progressGroupName} · {progressSession?.class?.name ?? progressSession?.class?.code} · {progressSession?.code}</p><label>对应共同课<select value={progressChoice} onChange={(event) => setProgressChoice(event.target.value)}><option value="">设为独立课次</option>{progressLessons.map((lesson) => <option key={lesson.id} value={lesson.id}>第 {lesson.sequence} 讲 · {lesson.title}</option>)}</select></label><p className="dialog-form__hint">调整只改变共同进度关系，不移动或合并本课的评分、考勤和事件。</p><div className="dialog-form__actions"><Button variant="secondary" onClick={() => setProgressSession(null)}>取消</Button><Button type="submit" disabled={savingProgress}>{savingProgress ? "保存中…" : "保存调整"}</Button></div></form></Dialog>
     <Dialog open={Boolean(deleteTarget)} title={`删除${deleteTarget?.kind === "semester" ? "学期" : "班级"}`} onClose={() => { if (!deleting) setDeleteTarget(null); }}><div className="dialog-form">{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}{!deleteImpact ? <LoadingState label="正在统计影响…" /> : <><StatusBanner tone="warning">删除后 30 天内可以恢复；期间该范围不可用。运行中的生成会先暂停。</StatusBanner><p><strong>{deleteTarget?.name}</strong>：{deleteImpact.classCount !== undefined ? `${deleteImpact.classCount} 个班级、` : ""}{deleteImpact.sessionCount} 个课次、{deleteImpact.affectedPlanCount ?? deleteImpact.planCount ?? deleteImpact.directPlanCount ?? 0} 份受影响计划。</p>{deleteImpact.batchCount > 0 && <StatusBanner tone="danger">其中 {deleteImpact.batchCount} 份多班计划会连同所有班级结果整体停用；到期时整份清除。</StatusBanner>}<p className="dialog-form__hint">原始 ID 与关联数据在恢复期内保留。恢复后，原本手动归档的计划仍保持归档。</p></>}<div className="dialog-form__actions"><Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>取消</Button><Button variant="danger" onClick={() => void confirmDelete()} disabled={deleting || !deleteImpact}>{deleting ? "正在移入…" : "移入回收站"}</Button></div></div></Dialog>
-<Dialog open={Boolean(factsTarget)} title="清空课次已录入事实" onClose={() => { if (!clearingFacts) setFactsTarget(null); }}><div className="dialog-form">{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}{!factsImpact ? <LoadingState label="正在统计事实…" /> : <><StatusBanner tone="danger">此操作会先创建并校验数据库备份，然后清空当前事实。计划快照与已经生成的反馈不会改变。</StatusBanner><p><strong>{factsImpact.session.code}</strong> 将清除：评分 {factsImpact.metricCount}、考勤 {factsImpact.attendanceCount}、事件 {factsImpact.eventCount}（其中教师处理 {factsImpact.teacherHandlingCount}）、录入运行 {factsImpact.intakeRunCount}，以及 {factsImpact.transcriptDraftCount ?? 0} 份逐字稿原文、分析历史与本课实际教学记录。</p><p className="dialog-form__hint">保留 {factsImpact.preserved.communications} 条沟通、{factsImpact.preserved.feedbackPlans} 份计划，以及公共材料和共同课关联。清空后可重新上传同一文件。</p></>}<div className="dialog-form__actions"><Button variant="secondary" onClick={() => setFactsTarget(null)} disabled={clearingFacts}>取消</Button><Button variant="danger" onClick={() => void confirmClearFacts()} disabled={clearingFacts || !factsImpact}>{clearingFacts ? "正在备份并清空…" : "确认清空事实"}</Button></div></div></Dialog>
+<Dialog open={Boolean(factsTarget)} title="清空课次已录入事实" onClose={() => { if (!clearingFacts) setFactsTarget(null); }}><div className="dialog-form">{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}{!factsImpact ? <LoadingState label="正在统计事实…" /> : <><StatusBanner tone="danger">此操作会先创建并校验数据库备份，然后清空当前事实。计划快照与已经生成的反馈不会改变。</StatusBanner><p><strong>{factsImpact.session.code}</strong> 将清除：评分 {factsImpact.metricCount}、考勤 {factsImpact.attendanceCount}、事件 {factsImpact.eventCount}（其中教师处理 {factsImpact.teacherHandlingCount}）、录入运行 {factsImpact.intakeRunCount}，以及 {factsImpact.transcriptDraftCount ?? 0} 份逐字稿原文、分析历史与本课实际教学记录。</p><p className="dialog-form__hint">保留 {factsImpact.preserved.communications} 条沟通、{factsImpact.preserved.feedbackPlans} 份计划、{factsImpact.preserved.sheets} 批答题卡、{factsImpact.preserved.responses} 条作答、{factsImpact.preserved.recordings} 份录音、{factsImpact.preserved.elements} 条元素卡记录，以及公共材料和共同课关联。清空后可重新上传同一文件。</p></>}<div className="dialog-form__actions"><Button variant="secondary" onClick={() => setFactsTarget(null)} disabled={clearingFacts}>取消</Button><Button variant="danger" onClick={() => void confirmClearFacts()} disabled={clearingFacts || !factsImpact}>{clearingFacts ? "正在备份并清空…" : "确认清空事实"}</Button></div></div></Dialog>
   </div>;
 }

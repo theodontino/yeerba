@@ -5,6 +5,7 @@ async function main() {
   const result = await createDatabaseBackup();
   console.log(`备份完成: ${result.backupPath}`);
   console.log(`SHA-256: ${result.manifest.sha256}`);
+  console.log("媒体文件", result.manifest.media?.files.length, "反馈附件", result.manifest.attachments?.files.length);
   console.log(`学生数: ${result.manifest.verification.rowCounts.Student}`);
 }
 

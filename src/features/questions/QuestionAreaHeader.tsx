@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { Archive, BookOpen, Grid2X2, ListTree, Wrench } from "lucide-react";
+import { Archive, BookOpen, Grid2X2, ListTree, Wrench, ChartNoAxesColumn } from "lucide-react";
 import type { ReactNode } from "react";
 import styles from "./QuestionArea.module.css";
 
-export type QuestionAreaView = "browse" | "assets" | "maintenance" | "matrix";
+export type QuestionAreaView = "browse" | "assets" | "maintenance" | "matrix" | "exams";
 
 export default function QuestionAreaHeader({ view, matrixHref = "/questions", libraryHref = "/questions/library", onViewChange, actions }: {
   view: QuestionAreaView;
@@ -15,6 +15,7 @@ export default function QuestionAreaHeader({ view, matrixHref = "/questions", li
   const tabs = [
     { id: "browse", label: "浏览选题", icon: ListTree },
     { id: "assets", label: "题库总览", icon: Archive },
+    { id: "exams", label: "考情研究", icon: ChartNoAxesColumn },
     { id: "matrix", label: "作答矩阵", icon: Grid2X2 },
     { id: "maintenance", label: "题库维护", icon: Wrench },
   ] as const;

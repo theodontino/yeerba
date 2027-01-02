@@ -3,10 +3,9 @@ import { blockProgramIntake } from "@/services/intake-policy";
 import { agentCanFindMaterial } from "@/services/bank-search-entries";
 import { docx, intakeSheet, changeIntake, publishReviewed } from "@/services/question-intake";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
-import { companions, reviewKey, updateReview } from "@/services/material-review";
-import { after, NextResponse } from "next/server";
-import { localWorkAction } from "@/lib/contracts/question-intake";
-import { findLocalIntake, readIntakeProgress, pauseIntakeWork, startIntakeWork, intakeActivity } from "@/services/intake-work";
+import { companions, originalWordParagraphs, reviewKey, updateReview } from "@/services/material-review";
+import { NextResponse } from "next/server";
+import { findLocalIntake, readIntakeProgress, offerIntake, pauseIntakeWork, intakeActivity } from "@/services/intake-work";
 import { prisma } from "@/lib/prisma";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import { parseStoredMaterialMeta } from "@/services/question-capture-service";
@@ -20,6 +19,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     if(new URL(_request.url).searchParams.get("preview")==="structure")
       blockProgramIntake();
     const p=new URL(_request.url).searchParams;
+    if (p.get("view") === "word") {
+      if (_request.headers.has("authorization") || _request.headers.get("x-st-caller-kind") === "agent")
+        return NextResponse.json({error:"原段落仅供教师本机核对"},{status:403});
+      return NextResponse.json(await originalWordParagraphs(id,p.get("revision")), {
+        headers:{"Cache-Control":"no-store"},
+      });
+    }
     if(p.has("find")){
       if(_request.headers.has("authorization")||_request.headers.get("x-st-caller-kind")==="agent")return NextResponse.json({error:"请用收题工具查询"},{status:403});
       const offset=Number(p.get("offset"));
@@ -134,14 +140,16 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       return NextResponse.json({ error: "请在题库核对页面操作" }, { status: 403 });
     if (_request.headers.get("content-type")?.includes("application/json")) {
       const body = await _request.json().catch(() => null);
-      if(body?.action==="runLocal"||body?.action==="pauseWork"){
+      if(body?.action==="pauseWork"||body?.action==="offer"){
         const origin=_request.headers.get("origin");
         if(!origin||!/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(origin)||
            new URL(origin).host!==_request.headers.get("host")||_request.headers.get("x-st-material-source")!=="local")
           return NextResponse.json({error:"请从本机 叶儿粑 题库发起整理"},{status:403});
-        const input=localWorkAction.parse(body);
-        if(input.action==="pauseWork")pauseIntakeWork(id);
-        else after(await startIntakeWork(id,input.revision,{ coordinator:true, batch:input.batch }));
+        if(body.action==="offer"){
+          await requireB5Actor(_request.headers);
+          return NextResponse.json(await offerIntake(id,body.revision),{headers:{"Cache-Control":"no-store"}});
+        }
+        pauseIntakeWork(id);
         return NextResponse.json(intakeActivity(id),{headers:{"Cache-Control":"no-store"}});
       }
       if (body?.action === "publish") {

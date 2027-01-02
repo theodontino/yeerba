@@ -32,7 +32,7 @@ const file = z.object({
 });
 const request = z.discriminatedUnion("action", [
   search.extend({ action: z.literal("wcgFind") }),
-  search.extend({ action: z.literal("wcgReceive"), selection: file.strict(), reader: z.literal("qwen").optional() }),
+  search.extend({ action: z.literal("wcgReceive"), selection: file.strict() }),
 ]);
 const fail = () => new ServiceError("WCG 文件不可用或已变化，请重新搜索后选择", 409);
 const maxSize = 64 * 1024 * 1024;
